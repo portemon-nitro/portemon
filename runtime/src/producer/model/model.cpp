@@ -599,6 +599,9 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
     auto sbc = decode_model_sbc(model, header.value().sbc_offset, header.value().material_offset);
     if (!sbc)
         return Result<std::vector<DynamicDrawBatch>>::failure(sbc.error());
+    auto materials = decode_model_materials(model, header.value().material_offset);
+    if (!materials)
+        return Result<std::vector<DynamicDrawBatch>>::failure(materials.error());
 
     std::vector<InverseBindMatrix> inverse_bind_matrices;
     if (sbc.value().opcode_counts[0x09] != 0U) {
@@ -622,6 +625,7 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
 
     std::vector<DynamicDrawBatch> batches;
     batches.reserve(draws.value().size());
+    std::optional<nitro::gx::EngineState> carried;
     for (std::size_t draw_index = 0; draw_index < draws.value().size(); ++draw_index) {
         const EvaluatedDraw& draw = draws.value()[draw_index];
         const auto shape = std::find_if(
@@ -630,21 +634,34 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
         if (shape == shapes.value().end())
             return Result<std::vector<DynamicDrawBatch>>::failure(
                 invalid("dynamic SBC draw references an absent shape"));
-        auto segments = nitro::gx::decode_dynamic_display_list(shape->display_list);
-        if (!segments)
-            return Result<std::vector<DynamicDrawBatch>>::failure(segments.error());
-        for (std::size_t segment_index = 0; segment_index < segments.value().size();
-             ++segment_index) {
-            auto& segment = segments.value()[segment_index];
+        const auto material = std::find_if(materials.value().begin(), materials.value().end(),
+                                           [&draw](const MaterialRecord& candidate) {
+                                               return candidate.index == draw.material_index;
+                                           });
+        if (material == materials.value().end())
+            return Result<std::vector<DynamicDrawBatch>>::failure(
+                invalid("dynamic SBC draw references an absent material"));
+        // A billboard draw's pose-independent matrix bakes into its
+        // vertices; every other draw keeps its pose-dependent matrix out
+        // of the geometry.
+        nitro::gx::DecodeStart start;
+        start.state = draw_start_state(*material, draw.material_reapplied, carried);
+        if (draw.billboard)
+            std::ranges::copy(draw.matrix, start.matrix.begin());
+        auto decoded = nitro::gx::decode_dynamic_display_list(shape->display_list, start);
+        if (!decoded)
+            return Result<std::vector<DynamicDrawBatch>>::failure(decoded.error());
+        carried = decoded.value().final_state;
+        auto& segments = decoded.value().segments;
+        for (std::size_t segment_index = 0; segment_index < segments.size(); ++segment_index) {
+            auto& segment = segments[segment_index];
             if (segment.geometry.indices.empty())
                 continue;
             batches.push_back(DynamicDrawBatch{
                 static_cast<std::uint32_t>(draw_index), static_cast<std::uint32_t>(segment_index),
                 static_cast<std::uint8_t>(draw.shape_index), draw.node_index, draw.material_index,
-                draw.material_reapplied, draw.billboard,
-                draw.billboard ? std::optional{draw.matrix} : std::nullopt, draw.base_transform,
-                segment.restore_slot, std::move(segment.straddle_sources),
-                std::move(segment.geometry)});
+                draw.billboard, draw.base_transform, segment.restore_slot,
+                std::move(segment.straddle_sources), std::move(segment.geometry)});
         }
     }
     return Result<std::vector<DynamicDrawBatch>>::success(std::move(batches));
@@ -830,15 +847,12 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
     if (!dynamic_batches)
         return Result<DynamicGeometryBank>::failure(dynamic_batches.error());
 
-    constexpr std::array<float, 16> identity_matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    std::vector<ShapeReference> bank_shapes;
-    std::vector<EvaluatedDraw> bank_draws;
+    std::vector<DecodedDraw> bank_draws;
     DynamicGeometryBank result{};
     result.draw_indices.reserve(dynamic_batches.value().size());
-    bank_shapes.reserve(dynamic_batches.value().size());
     bank_draws.reserve(dynamic_batches.value().size());
     for (std::size_t index = 0; index < dynamic_batches.value().size(); ++index) {
-        const DynamicDrawBatch& batch = dynamic_batches.value()[index];
+        DynamicDrawBatch& batch = dynamic_batches.value()[index];
         if (batch.material_index >= materials.value().size() ||
             materials.value()[batch.material_index].index != batch.material_index)
             return Result<DynamicGeometryBank>::failure(invalid("dynamic draw material is absent"));
@@ -851,17 +865,10 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
             result.draw_indices.push_back(std::nullopt);
             continue;
         }
-        const std::uint32_t bank_shape_index = static_cast<std::uint32_t>(bank_shapes.size());
-        bank_shapes.push_back(ShapeReference{bank_shape_index, {}, 0, {}, batch.geometry});
-        const auto bank_draw_index = static_cast<std::uint32_t>(bank_draws.size());
-        result.draw_indices.push_back(bank_draw_index);
-        const auto& matrix = batch.billboard_matrix.value_or(identity_matrix);
-        bank_draws.push_back(EvaluatedDraw{batch.node_index, batch.material_index, bank_shape_index,
-                                           batch.material_reapplied, matrix, batch.billboard,
-                                           batch.base_transform});
+        result.draw_indices.push_back(static_cast<std::uint32_t>(bank_draws.size()));
+        bank_draws.push_back(DecodedDraw{std::move(batch.geometry), batch.material_index});
     }
-    auto bytes = compile_static_model_bank(bank_shapes, bank_draws, materials.value(),
-                                           decoded_textures.value());
+    auto bytes = compile_static_model_bank(bank_draws, materials.value(), decoded_textures.value());
     if (!bytes)
         return Result<DynamicGeometryBank>::failure(bytes.error());
     result.bytes = std::move(bytes).value();
@@ -1280,25 +1287,28 @@ static std::string static_polygon_mode_name(std::uint32_t attr) {
     }
 }
 
-Result<std::vector<nitro::g3d::EvaluatedDraw>> static static_bank_draws(
+// Indices of the draws the field draws at all: a material that culls both
+// faces contributes no geometry.
+Result<std::vector<std::size_t>> static static_bank_draws(
     std::span<const nitro::g3d::EvaluatedDraw> evaluated,
     std::span<const nitro::g3d::MaterialRecord> materials) {
     using namespace nitro::g3d;
-    std::vector<EvaluatedDraw> bank_draws;
-    bank_draws.reserve(evaluated.size());
-    for (const EvaluatedDraw& draw : evaluated) {
+    std::vector<std::size_t> drawn;
+    drawn.reserve(evaluated.size());
+    for (std::size_t index = 0; index < evaluated.size(); ++index) {
+        const EvaluatedDraw& draw = evaluated[index];
         const auto material = std::find_if(materials.begin(), materials.end(),
                                            [&draw](const MaterialRecord& candidate) {
                                                return candidate.index == draw.material_index;
                                            });
         if (material == materials.end())
-            return Result<std::vector<nitro::g3d::EvaluatedDraw>>::failure(
+            return Result<std::vector<std::size_t>>::failure(
                 invalid("field-cell draw material is absent"));
         if (static_cull_mode(material->polygon_attribute_raw & material->polygon_attribute_mask) !=
             "all")
-            bank_draws.push_back(draw);
+            drawn.push_back(index);
     }
-    return Result<std::vector<EvaluatedDraw>>::success(std::move(bank_draws));
+    return Result<std::vector<std::size_t>>::success(std::move(drawn));
 }
 
 Result<std::optional<FieldCellSrt>> static static_material_srt(
@@ -1524,7 +1534,7 @@ Result<StaticModelProjection> compile_static_model_projection(
     auto nodes = decode_model_nodes(model, header.value().info.scaling_rule);
     if (!nodes)
         return Result<StaticModelProjection>::failure(nodes.error());
-    auto shapes = decode_model_shapes(model, header.value().shape_offset);
+    auto shapes = decode_model_shape_sources(model, header.value().shape_offset);
     if (!shapes)
         return Result<StaticModelProjection>::failure(shapes.error());
     auto materials = decode_model_materials(model, header.value().material_offset);
@@ -1540,12 +1550,19 @@ Result<StaticModelProjection> compile_static_model_projection(
     if (!decoded_textures)
         return Result<StaticModelProjection>::failure(decoded_textures.error());
 
+    auto decoded_draws = decode_static_draws(shapes.value(), evaluated.value(), materials.value());
+    if (!decoded_draws)
+        return Result<StaticModelProjection>::failure(decoded_draws.error());
     auto bank_draws = static_bank_draws(evaluated.value(), materials.value());
     if (!bank_draws)
         return Result<StaticModelProjection>::failure(bank_draws.error());
+    std::vector<DecodedDraw> bank_inputs;
+    bank_inputs.reserve(bank_draws.value().size());
+    for (const std::size_t draw_index : bank_draws.value())
+        bank_inputs.push_back(std::move(decoded_draws.value()[draw_index]));
 
-    auto bank = compile_static_model_bank(shapes.value(), bank_draws.value(), materials.value(),
-                                          decoded_textures.value(), terrain_boundary_repair);
+    auto bank = compile_static_model_bank(bank_inputs, materials.value(), decoded_textures.value(),
+                                          terrain_boundary_repair);
     if (!bank)
         return Result<StaticModelProjection>::failure(bank.error());
     const std::string bank_key = codec::sha1_hex(bank.value());
@@ -1567,8 +1584,12 @@ Result<StaticModelProjection> compile_static_model_projection(
         return Result<StaticModelProjection>::failure(compiled_materials.error());
     projection.materials = std::move(compiled_materials).value();
 
+    std::vector<EvaluatedDraw> batch_draws;
+    batch_draws.reserve(bank_draws.value().size());
+    for (const std::size_t draw_index : bank_draws.value())
+        batch_draws.push_back(evaluated.value()[draw_index]);
     auto batches =
-        static_batch_values(bank_draws.value(), materials.value(), projection.materials, bank_path);
+        static_batch_values(batch_draws, materials.value(), projection.materials, bank_path);
     if (!batches)
         return Result<StaticModelProjection>::failure(batches.error());
     projection.batches = std::move(batches).value();
@@ -2147,10 +2168,6 @@ static void bank_append_u64(std::vector<std::byte>& output, std::uint64_t value)
 
 static std::size_t bank_align4(std::size_t value) { return (value + 3U) & ~std::size_t{3}; }
 
-static std::uint8_t bank_rgb5(std::uint16_t value) {
-    return static_cast<std::uint8_t>((static_cast<unsigned>(value) * 255U + 15U) / 31U);
-}
-
 struct BankDraw final {
     std::vector<std::byte> vertices;
     std::vector<std::byte> indices;
@@ -2162,32 +2179,69 @@ struct BankDraw final {
     std::size_t index_offset;
 };
 
-struct BankColorState final {
-    std::array<std::uint8_t, 4> color;
-    std::uint8_t source;
-};
-
 struct BankTransformedDraw final {
     nitro::gx::Geometry geometry;
+    // Reciprocal texel extent applied to the texel-unit UVs when packing.
+    std::array<double, 2> uv_scale;
     bool terrain_eligible;
 };
 
-Result<std::vector<BankTransformedDraw>> static transform_bank_draws(
-    std::span<const nitro::g3d::ShapeReference> shapes,
-    std::span<const nitro::g3d::EvaluatedDraw> draws,
-    std::span<const nitro::g3d::MaterialRecord> materials,
-    std::span<const std::optional<nitro::g3d::DecodedTexture>> textures, bool conform_terrain) {
+nitro::gx::EngineState draw_start_state(const nitro::g3d::MaterialRecord& material,
+                                        bool material_reapplied,
+                                        const std::optional<nitro::gx::EngineState>& carried) {
+    if (carried && !material_reapplied)
+        return *carried;
+    nitro::gx::EngineState seed;
+    if ((material.diffuse_ambient_raw & 0x8000U) != 0U) {
+        // The field policy clears diffuse ownership, so the seed source is
+        // the field diffuse and the bytes come from the raw diffuse word.
+        const std::uint16_t diffuse = static_cast<std::uint16_t>(material.diffuse_ambient_raw);
+        seed.color = nitro::gx::rgb555_to_rgb888(diffuse);
+        seed.color_source = 2;
+    }
+    return seed;
+}
+
+Result<std::vector<DecodedDraw>>
+decode_static_draws(std::span<const nitro::g3d::ShapeSource> shapes,
+                    std::span<const nitro::g3d::EvaluatedDraw> draws,
+                    std::span<const nitro::g3d::MaterialRecord> materials) {
     using namespace nitro::g3d;
-    std::optional<BankColorState> carried_color;
-    std::vector<BankTransformedDraw> transformed_draws;
-    transformed_draws.reserve(draws.size());
+    std::vector<DecodedDraw> decoded;
+    decoded.reserve(draws.size());
+    std::optional<nitro::gx::EngineState> carried;
     for (const EvaluatedDraw& draw : draws) {
         const auto shape =
-            std::find_if(shapes.begin(), shapes.end(), [&](const ShapeReference& candidate) {
+            std::find_if(shapes.begin(), shapes.end(), [&](const ShapeSource& candidate) {
                 return candidate.index == draw.shape_index;
             });
         if (shape == shapes.end())
-            return bank_failure<std::vector<BankTransformedDraw>>("NATIVE_GX_DRAW_SHAPE_NOT_FOUND");
+            return bank_failure<std::vector<DecodedDraw>>("NATIVE_GX_DRAW_SHAPE_NOT_FOUND");
+        const auto material =
+            std::find_if(materials.begin(), materials.end(), [&](const MaterialRecord& candidate) {
+                return candidate.index == draw.material_index;
+            });
+        if (material == materials.end())
+            return bank_failure<std::vector<DecodedDraw>>("NATIVE_GX_DRAW_MATERIAL_NOT_FOUND");
+        nitro::gx::DecodeStart start;
+        start.state = draw_start_state(*material, draw.material_reapplied, carried);
+        std::ranges::copy(draw.matrix, start.matrix.begin());
+        auto list = nitro::gx::decode_display_list(shape->display_list, start);
+        if (!list)
+            return Result<std::vector<DecodedDraw>>::failure(list.error());
+        carried = list.value().final_state;
+        decoded.push_back(DecodedDraw{std::move(list.value().geometry), draw.material_index});
+    }
+    return Result<std::vector<DecodedDraw>>::success(std::move(decoded));
+}
+
+static Result<std::vector<BankTransformedDraw>> transform_bank_draws(
+    std::span<const DecodedDraw> draws, std::span<const nitro::g3d::MaterialRecord> materials,
+    std::span<const std::optional<nitro::g3d::DecodedTexture>> textures, bool conform_terrain) {
+    using namespace nitro::g3d;
+    std::vector<BankTransformedDraw> transformed_draws;
+    transformed_draws.reserve(draws.size());
+    for (const DecodedDraw& draw : draws) {
         const auto material =
             std::find_if(materials.begin(), materials.end(), [&](const MaterialRecord& candidate) {
                 return candidate.index == draw.material_index;
@@ -2195,17 +2249,6 @@ Result<std::vector<BankTransformedDraw>> static transform_bank_draws(
         if (material == materials.end())
             return bank_failure<std::vector<BankTransformedDraw>>(
                 "NATIVE_GX_DRAW_MATERIAL_NOT_FOUND");
-        if (draw.material_reapplied) {
-            const std::uint16_t diffuse =
-                static_cast<std::uint16_t>(material->diffuse_ambient_raw & 0x7fffU);
-            if ((material->diffuse_ambient_raw & 0x8000U) != 0)
-                carried_color =
-                    BankColorState{{bank_rgb5(diffuse & 31U), bank_rgb5((diffuse >> 5U) & 31U),
-                                    bank_rgb5((diffuse >> 10U) & 31U), 255},
-                                   2};
-            else
-                carried_color.reset();
-        }
         if (draw.material_index >= textures.size())
             return bank_failure<std::vector<BankTransformedDraw>>(
                 "NATIVE_GX_TEXTURE_MATERIAL_INDEX_OUT_OF_RANGE");
@@ -2214,68 +2257,33 @@ Result<std::vector<BankTransformedDraw>> static transform_bank_draws(
         if (texture && (texture->width == 0 || texture->height == 0))
             return bank_failure<std::vector<BankTransformedDraw>>(
                 "NATIVE_GX_TEXTURE_DIMENSIONS_INVALID");
-        const std::size_t vertex_count = shape->geometry.vertices.size();
-        const std::size_t index_count = shape->geometry.indices.size();
+        const std::size_t vertex_count = draw.geometry.vertices.size();
+        const std::size_t index_count = draw.geometry.indices.size();
         if (vertex_count == 0 || index_count == 0 || index_count % 3U != 0 ||
             vertex_count > std::numeric_limits<std::uint32_t>::max() ||
             index_count > std::numeric_limits<std::uint32_t>::max())
             return bank_failure<std::vector<BankTransformedDraw>>(
                 "NATIVE_GX_DRAW_GEOMETRY_INVALID");
-        nitro::gx::Geometry geometry;
-        geometry.vertices.reserve(vertex_count);
-        geometry.indices.assign(shape->geometry.indices.begin(), shape->geometry.indices.end());
-        for (const nitro::gx::Vertex& source_vertex : shape->geometry.vertices) {
-            BankColorState state{source_vertex.color, source_vertex.color_source};
-            if (source_vertex.color_source_explicit)
-                carried_color = state;
-            else if (carried_color)
-                state = *carried_color;
-            else
-                return bank_failure<std::vector<BankTransformedDraw>>(
-                    "NATIVE_GX_VERTEX_COLOR_SOURCE_UNRESOLVED");
-            const float x = (draw.matrix[0] * source_vertex.position[0] +
-                             draw.matrix[4] * source_vertex.position[1] +
-                             draw.matrix[8] * source_vertex.position[2] + draw.matrix[12]) /
-                            16.0F;
-            const float y = (draw.matrix[1] * source_vertex.position[0] +
-                             draw.matrix[5] * source_vertex.position[1] +
-                             draw.matrix[9] * source_vertex.position[2] + draw.matrix[13]) /
-                            16.0F;
-            const float z = (draw.matrix[2] * source_vertex.position[0] +
-                             draw.matrix[6] * source_vertex.position[1] +
-                             draw.matrix[10] * source_vertex.position[2] + draw.matrix[14]) /
-                            16.0F;
-            float nx = draw.matrix[0] * source_vertex.normal[0] +
-                       draw.matrix[4] * source_vertex.normal[1] +
-                       draw.matrix[8] * source_vertex.normal[2];
-            float ny = draw.matrix[1] * source_vertex.normal[0] +
-                       draw.matrix[5] * source_vertex.normal[1] +
-                       draw.matrix[9] * source_vertex.normal[2];
-            float nz = draw.matrix[2] * source_vertex.normal[0] +
-                       draw.matrix[6] * source_vertex.normal[1] +
-                       draw.matrix[10] * source_vertex.normal[2];
-            const float normal_length = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (normal_length > 0.0F) {
-                nx /= normal_length;
-                ny /= normal_length;
-                nz /= normal_length;
-            }
-            const float u = source_vertex.texture_coordinate[0] / (texture ? texture->width : 1.0F);
-            const float v =
-                source_vertex.texture_coordinate[1] / (texture ? texture->height : 1.0F);
-            geometry.vertices.push_back(nitro::gx::Vertex{
-                {x, y, z}, {u, v}, {nx, ny, nz}, state.color, state.source, true});
-        }
-        for (const std::uint32_t index : geometry.indices) {
+        for (const std::uint32_t index : draw.geometry.indices) {
             if (index >= vertex_count)
                 return bank_failure<std::vector<BankTransformedDraw>>(
                     "NATIVE_GX_INDEX_OUT_OF_RANGE");
         }
+        nitro::gx::Geometry geometry = draw.geometry;
+        // Model units to tiles.
+        for (nitro::gx::Vertex& vertex : geometry.vertices)
+            for (double& coordinate : vertex.position)
+                coordinate *= 1.0 / 16.0;
         const std::uint32_t polygon_attr =
             material->polygon_attribute_raw & material->polygon_attribute_mask;
         const bool terrain_eligible = conform_terrain && ((polygon_attr >> 6U) & 3U) != 0U &&
                                       ((polygon_attr >> 16U) & 31U) != 0U;
-        transformed_draws.push_back(BankTransformedDraw{std::move(geometry), terrain_eligible});
+        const std::array<double, 2> uv_scale =
+            texture ? std::array<double, 2>{1.0 / static_cast<double>(texture->width),
+                                            1.0 / static_cast<double>(texture->height)}
+                    : std::array<double, 2>{1.0, 1.0};
+        transformed_draws.push_back(
+            BankTransformedDraw{std::move(geometry), uv_scale, terrain_eligible});
     }
     return Result<std::vector<BankTransformedDraw>>::success(std::move(transformed_draws));
 }
@@ -2302,24 +2310,26 @@ Result<std::vector<BankDraw>> static pack_bank_draws(
             0};
         packed.vertices.reserve(vertex_count * 13U * 4U);
         for (const nitro::gx::Vertex& vertex : geometry.vertices) {
-            const auto emit_float = [&packed](float value) {
-                bank_append_u32(packed.vertices, std::bit_cast<std::uint32_t>(value));
+            const auto emit_float = [&packed](double value) {
+                bank_append_u32(packed.vertices,
+                                std::bit_cast<std::uint32_t>(static_cast<float>(value)));
             };
-            for (const float value :
+            for (const double value :
                  {vertex.position[0], vertex.position[1], vertex.position[2],
-                  vertex.texture_coordinate[0], vertex.texture_coordinate[1], vertex.normal[0],
-                  vertex.normal[1], vertex.normal[2], static_cast<float>(vertex.color[0]) / 255.0F,
-                  static_cast<float>(vertex.color[1]) / 255.0F,
-                  static_cast<float>(vertex.color[2]) / 255.0F,
-                  static_cast<float>(vertex.color[3]) / 255.0F,
-                  static_cast<float>(vertex.color_source)})
+                  vertex.texture_coordinate[0] * draw.uv_scale[0],
+                  vertex.texture_coordinate[1] * draw.uv_scale[1], vertex.normal[0],
+                  vertex.normal[1], vertex.normal[2], static_cast<double>(vertex.color[0]) / 255.0,
+                  static_cast<double>(vertex.color[1]) / 255.0,
+                  static_cast<double>(vertex.color[2]) / 255.0,
+                  static_cast<double>(vertex.color[3]) / 255.0,
+                  static_cast<double>(vertex.color_source)})
                 emit_float(value);
-            packed.bounds[0] = std::min(packed.bounds[0], static_cast<double>(vertex.position[0]));
-            packed.bounds[1] = std::max(packed.bounds[1], static_cast<double>(vertex.position[0]));
-            packed.bounds[2] = std::min(packed.bounds[2], static_cast<double>(vertex.position[1]));
-            packed.bounds[3] = std::max(packed.bounds[3], static_cast<double>(vertex.position[1]));
-            packed.bounds[4] = std::min(packed.bounds[4], static_cast<double>(vertex.position[2]));
-            packed.bounds[5] = std::max(packed.bounds[5], static_cast<double>(vertex.position[2]));
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                packed.bounds[axis * 2U] =
+                    std::min(packed.bounds[axis * 2U], vertex.position[axis]);
+                packed.bounds[axis * 2U + 1U] =
+                    std::max(packed.bounds[axis * 2U + 1U], vertex.position[axis]);
+            }
         }
         for (const std::uint32_t index : geometry.indices) {
             if (index >= vertex_count)
@@ -2337,15 +2347,11 @@ Result<std::vector<BankDraw>> static pack_bank_draws(
     return Result<std::vector<BankDraw>>::success(std::move(bank_draws));
 }
 
-Result<std::vector<std::byte>>
-compile_static_model_bank(std::span<const nitro::g3d::ShapeReference> shapes,
-                          std::span<const nitro::g3d::EvaluatedDraw> draws,
-                          std::span<const nitro::g3d::MaterialRecord> materials,
-                          std::span<const std::optional<nitro::g3d::DecodedTexture>> textures,
-                          bool conform_terrain) {
+Result<std::vector<std::byte>> compile_static_model_bank(
+    std::span<const DecodedDraw> draws, std::span<const nitro::g3d::MaterialRecord> materials,
+    std::span<const std::optional<nitro::g3d::DecodedTexture>> textures, bool conform_terrain) {
     using namespace nitro::g3d;
-    auto transformed_draws =
-        transform_bank_draws(shapes, draws, materials, textures, conform_terrain);
+    auto transformed_draws = transform_bank_draws(draws, materials, textures, conform_terrain);
     if (!transformed_draws)
         return bank_failure<std::vector<std::byte>>(transformed_draws.error().context);
     if (conform_terrain) {

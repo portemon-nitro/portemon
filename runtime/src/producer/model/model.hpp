@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/nitro/gx/gx.hpp"
 #include "runtime/src/producer/operation.hpp"
 
 #include <array>
@@ -30,9 +31,7 @@ struct DynamicDrawBatch final {
     std::uint8_t shape_index;
     std::uint8_t node_index;
     std::uint8_t material_index;
-    bool material_reapplied;
     bool billboard;
-    std::optional<std::array<float, 16>> billboard_matrix;
     std::optional<std::array<float, 16>> base_transform;
     std::optional<std::uint8_t> restore_slot;
     std::vector<std::optional<std::uint8_t>> straddle_sources;
@@ -111,9 +110,33 @@ decode_build_model_animation_list(std::span<const std::byte> source);
 [[nodiscard]] Result<nitro::g3d::EncodedTextureBank>
 encode_texture_bank(std::string_view texture_name, std::optional<std::string_view> palette_name,
                     const nitro::g3d::DecodedTexture& texture);
+
+// The geometry-engine state an SBC draw's display list starts from: the
+// field material's seed when the draw reapplied it (or nothing was carried
+// yet), otherwise the state the previous draw's list left behind. A
+// material that sets vertex colour seeds the diffuse colour as the field
+// diffuse source; any other material seeds nothing, so its list must issue
+// COLOR or NORMAL before its first vertex.
+[[nodiscard]] nitro::gx::EngineState
+draw_start_state(const nitro::g3d::MaterialRecord& material, bool material_reapplied,
+                 const std::optional<nitro::gx::EngineState>& carried);
+
+// One SBC draw's display list decoded in model space with the draw's SBC
+// matrix baked in, under the state it inherits.
+struct DecodedDraw final {
+    nitro::gx::Geometry geometry;
+    std::uint32_t material_index;
+};
+
+// Decodes every draw (in submission order, so each list inherits the
+// previous list's final state) with its SBC matrix baked in.
+[[nodiscard]] Result<std::vector<DecodedDraw>>
+decode_static_draws(std::span<const nitro::g3d::ShapeSource> shapes,
+                    std::span<const nitro::g3d::EvaluatedDraw> draws,
+                    std::span<const nitro::g3d::MaterialRecord> materials);
+
 [[nodiscard]] Result<std::vector<std::byte>>
-compile_static_model_bank(std::span<const nitro::g3d::ShapeReference> shapes,
-                          std::span<const nitro::g3d::EvaluatedDraw> draws,
+compile_static_model_bank(std::span<const DecodedDraw> draws,
                           std::span<const nitro::g3d::MaterialRecord> materials,
                           std::span<const std::optional<nitro::g3d::DecodedTexture>> textures,
                           bool conform_terrain = false);

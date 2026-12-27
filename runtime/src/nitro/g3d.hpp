@@ -2,7 +2,6 @@
 #pragma once
 
 #include "runtime/src/error.hpp"
-#include "runtime/src/nitro/gx/gx.hpp"
 
 #include <array>
 #include <cstddef>
@@ -100,14 +99,6 @@ struct Node final {
 struct InverseBindMatrix final {
     std::array<float, 16> inverse_position;
     std::array<float, 16> inverse_normal;
-};
-
-struct ShapeReference final {
-    std::uint32_t index;
-    std::string name;
-    std::size_t display_list_offset;
-    std::span<const std::byte> display_list;
-    gx::Geometry geometry;
 };
 
 struct ShapeSource final {
@@ -345,8 +336,6 @@ decode_nsbma(std::span<const std::byte> source);
                                                            std::uint8_t scaling_rule);
 [[nodiscard]] Result<std::vector<InverseBindMatrix>>
 decode_inverse_bind_matrices(std::span<const std::byte> source);
-[[nodiscard]] Result<std::vector<ShapeReference>> decode_model_shapes(const ModelReference& model,
-                                                                      std::uint32_t shape_offset);
 [[nodiscard]] Result<std::vector<ShapeSource>>
 decode_model_shape_sources(const ModelReference& model, std::uint32_t shape_offset);
 [[nodiscard]] Result<std::vector<MaterialRecord>>

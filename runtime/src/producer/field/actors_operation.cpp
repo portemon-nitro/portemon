@@ -5,6 +5,7 @@
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/nitro/gx/gx.hpp"
+#include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/blob.hpp"
@@ -51,16 +52,6 @@ Result<std::vector<std::span<const std::byte>>> narc_member_views(const rom::Sou
 
 std::uint8_t byte_at(std::span<const std::byte> bytes, std::size_t offset) {
     return static_cast<std::uint8_t>(bytes[offset]);
-}
-
-std::uint32_t rgb5_to_byte(std::uint32_t channel) {
-    return static_cast<std::uint32_t>(
-        std::floor(static_cast<double>(channel) * 255.0 / 31.0 + 0.5));
-}
-
-std::array<std::uint32_t, 3> rgb555_bytes(std::uint32_t value) {
-    return {rgb5_to_byte(value & 31U), rgb5_to_byte((value >> 5U) & 31U),
-            rgb5_to_byte((value >> 10U) & 31U)};
 }
 
 constexpr std::size_t k_max_records = 4096;
@@ -531,7 +522,6 @@ namespace portemon::runtime::producer::actors {
 namespace {
 
 using nitro::g3d::MaterialRecord;
-using nitro::g3d::ShapeReference;
 using nitro::g3d::TexturePack;
 using operation_detail::literal_array;
 using operation_detail::literal_boolean;
@@ -587,110 +577,11 @@ struct CompiledModel final {
     std::vector<MaterialRecord> materials;
 };
 
-struct ColorState final {
-    std::optional<std::array<std::uint32_t, 3>> color = std::nullopt;
-    std::optional<std::uint32_t> source = std::nullopt;
-};
-
-std::size_t dl_param_count(std::uint8_t opcode) {
-    switch (opcode) {
-    case 0x00:
-    case 0x41:
-    case 0x11:
-    case 0x15:
-        return 0;
-    case 0x10:
-    case 0x12:
-    case 0x13:
-    case 0x14:
-    case 0x40:
-    case 0x20:
-    case 0x21:
-    case 0x22:
-    case 0x24:
-    case 0x25:
-    case 0x26:
-    case 0x27:
-    case 0x28:
-    case 0x29:
-    case 0x2a:
-    case 0x2b:
-    case 0x30:
-    case 0x31:
-    case 0x32:
-    case 0x33:
-        return 1;
-    case 0x34:
-        return 32;
-    case 0x16:
-    case 0x18:
-        return 16;
-    case 0x17:
-    case 0x19:
-        return 12;
-    case 0x1a:
-        return 9;
-    case 0x1b:
-    case 0x1c:
-        return 3;
-    case 0x23:
-        return 2;
-    default:
-        return static_cast<std::size_t>(-1);
-    }
-}
-
-// Mirrors the Lua static display-list color seeding: COLOR/NORMAL state is
-// tracked per emitted vertex starting from the material seed (or the state
-// carried from the previous draw), so vertices that issue neither command
-// keep the seeded diffuse color and its field/literal source.
-Result<std::pair<std::vector<ColorState>, ColorState>>
-scan_dl_colors(std::span<const std::byte> display_list, const ColorState& initial) {
-    std::vector<ColorState> states;
-    ColorState current = initial;
-    std::size_t position = 0;
-    while (position < display_list.size()) {
-        if (display_list.size() - position < 4U)
-            return Result<std::pair<std::vector<ColorState>, ColorState>>::failure(
-                invalid("field-actor display list has a truncated opcode group"));
-        std::array<std::uint8_t, 4> opcodes{};
-        for (std::size_t index = 0; index < opcodes.size(); ++index)
-            opcodes[index] = byte_at(display_list, position + index);
-        std::size_t parameter_offset = position + 4U;
-        for (const std::uint8_t opcode : opcodes) {
-            const std::size_t count = dl_param_count(opcode);
-            if (count == static_cast<std::size_t>(-1))
-                return Result<std::pair<std::vector<ColorState>, ColorState>>::failure(
-                    invalid("field-actor display list uses an unsupported opcode"));
-            if (parameter_offset + count * 4U > display_list.size())
-                return Result<std::pair<std::vector<ColorState>, ColorState>>::failure(
-                    invalid("field-actor display list parameters are out of bounds"));
-            const std::uint32_t word = count > 0U ? u32(display_list, parameter_offset) : 0U;
-            if (opcode == 0x20U) {
-                current.color = rgb555_bytes(word);
-                current.source = 0U;
-            } else if (opcode == 0x21U) {
-                current.source = 1U;
-            } else if (opcode >= 0x23U && opcode <= 0x28U) {
-                if (!current.source)
-                    return Result<std::pair<std::vector<ColorState>, ColorState>>::failure(
-                        invalid("field-actor vertex has no resolved color source"));
-                states.push_back(current);
-            }
-            parameter_offset += count * 4U;
-        }
-        position = parameter_offset;
-    }
-    return Result<std::pair<std::vector<ColorState>, ColorState>>::success(
-        {std::move(states), current});
-}
-
 constexpr std::uint32_t k_meaningful_poly_attr = 0x3F1FF8FFU;
 constexpr std::uint32_t k_meaningful_tex_param = 0x000F0000U;
 
 struct ResolvedMaterialFacts final {
     std::uint32_t resolved_poly_attr = 0;
-    ColorState seed;
 };
 
 Result<ResolvedMaterialFacts> resolve_material(const MaterialRecord& material) {
@@ -704,12 +595,6 @@ Result<ResolvedMaterialFacts> resolve_material(const MaterialRecord& material) {
     if (mode > 1U)
         return Result<ResolvedMaterialFacts>::failure(
             invalid("field-actor material uses an unsupported polygon mode"));
-    if ((material.diffuse_ambient_raw & 0x8000U) != 0U) {
-        // The field policy clears diffuse ownership, so the seed source is
-        // the field diffuse and the bytes come from the raw diffuse word.
-        facts.seed.color = rgb555_bytes(material.diffuse_ambient_raw & 0x7FFFU);
-        facts.seed.source = 2U;
-    }
     return Result<ResolvedMaterialFacts>::success(facts);
 }
 
@@ -742,7 +627,7 @@ Result<CompiledModel> compile_model_batches(std::span<const std::byte> model_byt
     auto nodes = decode_model_nodes(model, header.value().info.scaling_rule);
     if (!nodes)
         return Result<CompiledModel>::failure(nodes.error());
-    auto shapes = decode_model_shapes(model, header.value().shape_offset);
+    auto shapes = decode_model_shape_sources(model, header.value().shape_offset);
     if (!shapes)
         return Result<CompiledModel>::failure(shapes.error());
     auto materials = decode_model_materials(model, header.value().material_offset);
@@ -759,34 +644,20 @@ Result<CompiledModel> compile_model_batches(std::span<const std::byte> model_byt
     compiled.model_name = model.name;
     compiled.materials = materials.value();
     const double tile_scale = 1.0 / static_cast<double>(units_per_tile);
-    std::optional<ColorState> carried;
-    for (const EvaluatedDraw& draw : draws.value()) {
-        const auto shape = std::find_if(shapes.value().begin(), shapes.value().end(),
-                                        [&draw](const ShapeReference& candidate) {
-                                            return candidate.index == draw.shape_index;
-                                        });
-        if (shape == shapes.value().end())
-            return Result<CompiledModel>::failure(
-                invalid("field-actor draw references an absent shape"));
+    auto decoded_draws =
+        producer::model::decode_static_draws(shapes.value(), draws.value(), materials.value());
+    if (!decoded_draws)
+        return Result<CompiledModel>::failure(decoded_draws.error());
+    for (std::size_t draw_index = 0; draw_index < draws.value().size(); ++draw_index) {
+        const EvaluatedDraw& draw = draws.value()[draw_index];
+        const nitro::gx::Geometry& geometry = decoded_draws.value()[draw_index].geometry;
         const auto material = std::find_if(materials.value().begin(), materials.value().end(),
                                            [&draw](const MaterialRecord& candidate) {
                                                return candidate.index == draw.material_index;
                                            });
-        if (material == materials.value().end())
-            return Result<CompiledModel>::failure(
-                invalid("field-actor draw references an absent material"));
         auto resolved = resolve_material(*material);
         if (!resolved)
             return Result<CompiledModel>::failure(resolved.error());
-        const ColorState initial =
-            (draw.material_reapplied || !carried) ? resolved.value().seed : *carried;
-        auto scanned = scan_dl_colors(shape->display_list, initial);
-        if (!scanned)
-            return Result<CompiledModel>::failure(scanned.error());
-        if (scanned.value().first.size() != shape->geometry.vertices.size())
-            return Result<CompiledModel>::failure(
-                invalid("field-actor display list vertex count disagrees with its geometry"));
-        carried = scanned.value().second;
         BatchOut batch;
         batch.material_index = draw.material_index;
         batch.billboard = draw.billboard;
@@ -794,53 +665,24 @@ Result<CompiledModel> compile_model_batches(std::span<const std::byte> model_byt
         if (draw.base_transform)
             batch.base_transform =
                 matrix_to_tiles(*draw.base_transform, static_cast<double>(units_per_tile));
-        const auto& matrix = draw.matrix;
-        for (std::size_t index = 0; index < shape->geometry.vertices.size(); ++index) {
-            const auto& source = shape->geometry.vertices[index];
-            const ColorState& state = scanned.value().first[index];
+        for (const nitro::gx::Vertex& source : geometry.vertices) {
             VertexOut vertex;
-            const double px = static_cast<double>(source.position[0]);
-            const double py = static_cast<double>(source.position[1]);
-            const double pz = static_cast<double>(source.position[2]);
-            vertex.x = (static_cast<double>(matrix[0]) * px + static_cast<double>(matrix[4]) * py +
-                        static_cast<double>(matrix[8]) * pz + static_cast<double>(matrix[12])) *
-                       tile_scale;
-            vertex.y = (static_cast<double>(matrix[1]) * px + static_cast<double>(matrix[5]) * py +
-                        static_cast<double>(matrix[9]) * pz + static_cast<double>(matrix[13])) *
-                       tile_scale;
-            vertex.z = (static_cast<double>(matrix[2]) * px + static_cast<double>(matrix[6]) * py +
-                        static_cast<double>(matrix[10]) * pz + static_cast<double>(matrix[14])) *
-                       tile_scale;
-            vertex.u = static_cast<double>(source.texture_coordinate[0]);
-            vertex.v = static_cast<double>(source.texture_coordinate[1]);
-            double nx = static_cast<double>(matrix[0]) * source.normal[0] +
-                        static_cast<double>(matrix[4]) * source.normal[1] +
-                        static_cast<double>(matrix[8]) * source.normal[2];
-            double ny = static_cast<double>(matrix[1]) * source.normal[0] +
-                        static_cast<double>(matrix[5]) * source.normal[1] +
-                        static_cast<double>(matrix[9]) * source.normal[2];
-            double nz = static_cast<double>(matrix[2]) * source.normal[0] +
-                        static_cast<double>(matrix[6]) * source.normal[1] +
-                        static_cast<double>(matrix[10]) * source.normal[2];
-            const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (length > 0.0) {
-                nx /= length;
-                ny /= length;
-                nz /= length;
-            }
-            vertex.nx = nx;
-            vertex.ny = ny;
-            vertex.nz = nz;
-            const std::array<std::uint32_t, 3> color =
-                state.color.value_or(std::array<std::uint32_t, 3>{255, 255, 255});
-            vertex.r = color[0];
-            vertex.g = color[1];
-            vertex.b = color[2];
+            vertex.x = source.position[0] * tile_scale;
+            vertex.y = source.position[1] * tile_scale;
+            vertex.z = source.position[2] * tile_scale;
+            vertex.u = source.texture_coordinate[0];
+            vertex.v = source.texture_coordinate[1];
+            vertex.nx = source.normal[0];
+            vertex.ny = source.normal[1];
+            vertex.nz = source.normal[2];
+            vertex.r = source.color[0];
+            vertex.g = source.color[1];
+            vertex.b = source.color[2];
             vertex.a = 255;
-            vertex.color_source = state.source.value_or(0U);
+            vertex.color_source = source.color_source;
             batch.vertices.push_back(vertex);
         }
-        batch.indices = shape->geometry.indices;
+        batch.indices = geometry.indices;
         compiled.batches.push_back(std::move(batch));
     }
     return Result<CompiledModel>::success(std::move(compiled));

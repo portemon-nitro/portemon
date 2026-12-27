@@ -8,6 +8,7 @@
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/nitro/g2d.hpp"
 #include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/nitro/gx/gx.hpp"
 #include "runtime/src/rom/overlay.hpp"
 
 #include <algorithm>
@@ -24,6 +25,34 @@ namespace portemon::runtime::rom {
 namespace {
 const char* as_chars(const std::byte* bytes) noexcept {
     return static_cast<const char*>(static_cast<const void*>(bytes));
+}
+
+// A shape's display list decoded standalone, in model space, under a literal
+// colour state: the inspection shows the geometry, not any field material's
+// colouring.
+struct InspectedShape final {
+    std::uint32_t index;
+    std::string name;
+    nitro::gx::Geometry geometry;
+};
+
+Result<std::vector<InspectedShape>> inspect_shapes(const nitro::g3d::ModelReference& model,
+                                                   std::uint32_t shape_offset) {
+    auto sources = nitro::g3d::decode_model_shape_sources(model, shape_offset);
+    if (!sources)
+        return Result<std::vector<InspectedShape>>::failure(sources.error());
+    nitro::gx::DecodeStart start;
+    start.state.color_source = 0;
+    std::vector<InspectedShape> shapes;
+    shapes.reserve(sources.value().size());
+    for (const auto& source : sources.value()) {
+        auto decoded = nitro::gx::decode_display_list(source.display_list, start);
+        if (!decoded)
+            return Result<std::vector<InspectedShape>>::failure(decoded.error());
+        shapes.push_back(
+            InspectedShape{source.index, source.name, std::move(decoded.value().geometry)});
+    }
+    return Result<std::vector<InspectedShape>>::success(std::move(shapes));
 }
 
 struct NsbmdProjection final {
@@ -55,7 +84,7 @@ Result<NsbmdProjection> project_nsbmd(std::span<const std::byte> bytes) {
             nitro::g3d::decode_model_materials(reference, header.value().material_offset);
         if (!materials)
             return Result<NsbmdProjection>::failure(materials.error());
-        auto shapes = nitro::g3d::decode_model_shapes(reference, header.value().shape_offset);
+        auto shapes = inspect_shapes(reference, header.value().shape_offset);
         if (!shapes)
             return Result<NsbmdProjection>::failure(shapes.error());
         auto sbc = nitro::g3d::decode_model_sbc(reference, header.value().sbc_offset,
@@ -80,16 +109,17 @@ Result<NsbmdProjection> project_nsbmd(std::span<const std::byte> bytes) {
                 continue;
             if (!has_bounds) {
                 for (std::size_t axis = 0; axis < 3; ++axis) {
-                    model_bounds.min[axis] = shape.geometry.bounds[axis];
-                    model_bounds.max[axis] = shape.geometry.bounds[axis + 3U];
+                    model_bounds.min[axis] = static_cast<float>(shape.geometry.bounds[axis]);
+                    model_bounds.max[axis] = static_cast<float>(shape.geometry.bounds[axis + 3U]);
                 }
                 has_bounds = true;
             } else {
                 for (std::size_t axis = 0; axis < 3; ++axis) {
-                    model_bounds.min[axis] =
-                        std::min(model_bounds.min[axis], shape.geometry.bounds[axis]);
+                    model_bounds.min[axis] = std::min(
+                        model_bounds.min[axis], static_cast<float>(shape.geometry.bounds[axis]));
                     model_bounds.max[axis] =
-                        std::max(model_bounds.max[axis], shape.geometry.bounds[axis + 3U]);
+                        std::max(model_bounds.max[axis],
+                                 static_cast<float>(shape.geometry.bounds[axis + 3U]));
                 }
             }
         }
@@ -110,10 +140,12 @@ Result<NsbmdProjection> project_nsbmd(std::span<const std::byte> bytes) {
                 shape.geometry.vertices.empty()
                     ? std::nullopt
                     : std::optional<MemberDetailInspection::NsbmdBounds>(
-                          {{{shape.geometry.bounds[0], shape.geometry.bounds[1],
-                             shape.geometry.bounds[2]}},
-                           {{shape.geometry.bounds[3], shape.geometry.bounds[4],
-                             shape.geometry.bounds[5]}}})});
+                          {{{static_cast<float>(shape.geometry.bounds[0]),
+                             static_cast<float>(shape.geometry.bounds[1]),
+                             static_cast<float>(shape.geometry.bounds[2])}},
+                           {{static_cast<float>(shape.geometry.bounds[3]),
+                             static_cast<float>(shape.geometry.bounds[4]),
+                             static_cast<float>(shape.geometry.bounds[5])}}})});
         }
         const auto project_associations = [](const auto& input, auto& output) {
             output.reserve(input.size());

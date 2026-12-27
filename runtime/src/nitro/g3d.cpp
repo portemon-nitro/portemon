@@ -1245,23 +1245,6 @@ Result<std::vector<ShapeSource>> decode_model_shape_sources(const ModelReference
     return Result<std::vector<ShapeSource>>::success(std::move(shapes));
 }
 
-Result<std::vector<ShapeReference>> decode_model_shapes(const ModelReference& model,
-                                                        std::uint32_t shape_offset) {
-    auto sources = decode_model_shape_sources(model, shape_offset);
-    if (!sources)
-        return Result<std::vector<ShapeReference>>::failure(sources.error());
-    std::vector<ShapeReference> shapes;
-    shapes.reserve(sources.value().size());
-    for (const ShapeSource& source : sources.value()) {
-        auto geometry = nitro::gx::decode_display_list(source.display_list);
-        if (!geometry)
-            return Result<std::vector<ShapeReference>>::failure(geometry.error());
-        shapes.push_back(ShapeReference{source.index, source.name, source.display_list_offset,
-                                        source.display_list, std::move(geometry).value()});
-    }
-    return Result<std::vector<ShapeReference>>::success(std::move(shapes));
-}
-
 namespace {
 
 Result<MaterialRecord> decode_model_material(const codec::Reader& reader, std::size_t material_base,

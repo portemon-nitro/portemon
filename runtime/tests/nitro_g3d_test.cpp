@@ -726,6 +726,29 @@ std::vector<std::byte> packed_gx(std::span<const GxCommand> commands) {
     return bytes;
 }
 
+// Decodes under a literal colour state and the identity matrix.
+nitro::gx::DecodeStart literal_start() {
+    nitro::gx::DecodeStart start;
+    start.state.color_source = 0;
+    return start;
+}
+
+Result<nitro::gx::Geometry> decode_literal(std::span<const std::byte> bytes) {
+    auto decoded = nitro::gx::decode_display_list(bytes, literal_start());
+    if (!decoded)
+        return Result<nitro::gx::Geometry>::failure(decoded.error());
+    return Result<nitro::gx::Geometry>::success(std::move(decoded.value().geometry));
+}
+
+Result<std::vector<nitro::gx::DynamicSegment>>
+decode_dynamic_literal(std::span<const std::byte> bytes) {
+    auto decoded = nitro::gx::decode_dynamic_display_list(bytes, literal_start());
+    if (!decoded)
+        return Result<std::vector<nitro::gx::DynamicSegment>>::failure(decoded.error());
+    return Result<std::vector<nitro::gx::DynamicSegment>>::success(
+        std::move(decoded.value().segments));
+}
+
 std::vector<std::byte> mdl0_dynamic_restore_fixture() {
     auto bytes = mdl0_fixture();
     constexpr std::size_t section_offset = 20;
@@ -942,8 +965,6 @@ void dynamic_model_projection_preserves_billboard_base_transform() {
     if (batches.value().empty())
         return;
     PORTEMON_CHECK(batches.value()[0].billboard);
-    PORTEMON_CHECK(batches.value()[0].material_reapplied);
-    PORTEMON_CHECK(batches.value()[0].billboard_matrix.has_value());
     PORTEMON_CHECK(batches.value()[0].base_transform.has_value());
     PORTEMON_CHECK(batches.value()[0].geometry.vertices.size() == 3);
 }
@@ -1508,7 +1529,7 @@ void gx_display_list_decodes_fixture_triangle_positions_and_defaults() {
     auto bytes = std::vector<std::byte>(display_list.begin(), display_list.end());
     put_u32(bytes, 16, 2U << 12U);
     put_u32(bytes, 24, 3U << 28U);
-    const auto decoded = nitro::gx::decode_display_list(bytes);
+    const auto decoded = decode_literal(bytes);
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -1529,14 +1550,14 @@ void gx_display_list_decodes_fixture_triangle_positions_and_defaults() {
 void gx_static_display_list_rejects_restore_and_explicit_matrix_mode() {
     const std::array<GxCommand, 5> restore_commands{
         {{0x14, {3}}, {0x40, {0}}, {0x23, {0, 0}}, {0x23, {1U << 12U, 0}}, {0x23, {1U << 28U, 0}}}};
-    PORTEMON_CHECK(!nitro::gx::decode_display_list(packed_gx(restore_commands)));
+    PORTEMON_CHECK(!decode_literal(packed_gx(restore_commands)));
     const std::array<GxCommand, 6> mode_commands{{{0x10, {1}},
                                                   {0x1c, {8192, 0, 0}},
                                                   {0x40, {0}},
                                                   {0x23, {0, 0}},
                                                   {0x23, {1U << 12U, 0}},
                                                   {0x23, {1U << 28U, 0}}}};
-    PORTEMON_CHECK(!nitro::gx::decode_display_list(packed_gx(mode_commands)));
+    PORTEMON_CHECK(!decode_literal(packed_gx(mode_commands)));
 }
 
 void gx_dynamic_display_list_carries_straddling_triangle_across_restore_boundary() {
@@ -1547,7 +1568,7 @@ void gx_dynamic_display_list_carries_straddling_triangle_across_restore_boundary
                                              {0x23, {3U << 16U, 0}},
                                              {0x41, {}}}};
     const auto display_list = packed_gx(commands);
-    const auto decoded = nitro::gx::decode_dynamic_display_list(display_list);
+    const auto decoded = decode_dynamic_literal(display_list);
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -1580,7 +1601,7 @@ void gx_dynamic_display_list_numbers_index_less_segments_and_carries_the_last_ve
                                               gx_vtx16(5, 0, 0),
                                               {0x41, {}},
                                               {0x00, {}}}};
-    const auto decoded = nitro::gx::decode_dynamic_display_list(packed_gx(commands));
+    const auto decoded = decode_dynamic_literal(packed_gx(commands));
     PORTEMON_CHECK(decoded);
     if (!decoded || decoded.value().size() != 3)
         return;
@@ -1607,7 +1628,7 @@ void gx_dynamic_display_list_carries_straddling_quad_across_restore_boundary() {
                                              {0x23, {1U << 28U, 0}},
                                              {0x41, {}}}};
     const auto display_list = packed_gx(commands);
-    const auto decoded = nitro::gx::decode_dynamic_display_list(display_list);
+    const auto decoded = decode_dynamic_literal(display_list);
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -1635,7 +1656,7 @@ void gx_dynamic_display_list_replays_configured_quad_attributes_and_vertex_forms
                                              {0x41, {}},
                                              {0x00, {}}}};
     const auto display_list = packed_gx(commands);
-    const auto decoded = nitro::gx::decode_dynamic_display_list(display_list);
+    const auto decoded = decode_dynamic_literal(display_list);
     PORTEMON_CHECK(decoded);
     if (!decoded || decoded.value().empty())
         return;
@@ -1644,7 +1665,7 @@ void gx_dynamic_display_list_replays_configured_quad_attributes_and_vertex_forms
     PORTEMON_CHECK(geometry.vertices.size() == 4);
     PORTEMON_CHECK(geometry.indices == std::vector<std::uint32_t>({0, 1, 2, 0, 2, 3}));
     if (geometry.vertices.size() == 4) {
-        PORTEMON_CHECK(geometry.vertices[0].normal[1] == 511.0F / 512.0F);
+        PORTEMON_CHECK(geometry.vertices[0].normal[1] == 1.0);
         PORTEMON_CHECK(geometry.vertices[0].texture_coordinate[0] == 2.0F);
         PORTEMON_CHECK(geometry.vertices[0].texture_coordinate[1] == 3.0F);
         PORTEMON_CHECK(geometry.vertices[2].position[1] == 1.0F);
@@ -1660,7 +1681,7 @@ void gx_display_list_preserves_quad_and_strip_winding() {
         GxCommand{0x40, {1}},    gx_vtx16(0, 0, 0),    gx_vtx16(4096, 0, 0),
         gx_vtx16(4096, 4096, 0), gx_vtx16(0, 4096, 0), GxCommand{0x41, {}},
     };
-    const auto quad = nitro::gx::decode_display_list(packed_gx(quad_commands));
+    const auto quad = decode_literal(packed_gx(quad_commands));
     PORTEMON_CHECK(quad);
     if (quad)
         PORTEMON_CHECK((quad.value().indices == std::vector<std::uint32_t>{0, 1, 2, 0, 2, 3}));
@@ -1669,7 +1690,7 @@ void gx_display_list_preserves_quad_and_strip_winding() {
         GxCommand{0x40, {2}}, gx_vtx16(0, 0, 0),       gx_vtx16(4096, 0, 0),
         gx_vtx16(0, 4096, 0), gx_vtx16(4096, 4096, 0), GxCommand{0x41, {}},
     };
-    const auto strip = nitro::gx::decode_display_list(packed_gx(strip_commands));
+    const auto strip = decode_literal(packed_gx(strip_commands));
     PORTEMON_CHECK(strip);
     if (strip)
         PORTEMON_CHECK((strip.value().indices == std::vector<std::uint32_t>{0, 1, 2, 2, 1, 3}));
@@ -1686,14 +1707,14 @@ void gx_display_list_carries_texture_normal_and_color_state_to_vertices() {
         gx_vtx16(0, 4096, 0),
         GxCommand{0x41, {}},
     };
-    const auto decoded = nitro::gx::decode_display_list(packed_gx(commands));
+    const auto decoded = decode_literal(packed_gx(commands));
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
     for (const auto& vertex : decoded.value().vertices) {
         PORTEMON_CHECK(vertex.texture_coordinate[0] == 1.0F);
         PORTEMON_CHECK(vertex.texture_coordinate[1] == 2.0F);
-        PORTEMON_CHECK(vertex.normal[1] == 0.5F);
+        PORTEMON_CHECK(vertex.normal[1] == 1.0);
         PORTEMON_CHECK((vertex.color == std::array<std::uint8_t, 4>{255, 0, 0, 255}));
         PORTEMON_CHECK(vertex.color_source == 1);
     }
@@ -1711,7 +1732,7 @@ void gx_display_list_keeps_state_per_vertex_across_color_changes() {
         gx_vtx16(0, 4096, 0),
         GxCommand{0x41, {}},
     };
-    const auto decoded = nitro::gx::decode_display_list(packed_gx(commands));
+    const auto decoded = decode_literal(packed_gx(commands));
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -1721,7 +1742,7 @@ void gx_display_list_keeps_state_per_vertex_across_color_changes() {
     PORTEMON_CHECK(decoded.value().vertices[1].color[0] == 0);
     PORTEMON_CHECK(decoded.value().vertices[1].color[1] == 255);
     PORTEMON_CHECK(decoded.value().vertices[2].color[1] == 255);
-    PORTEMON_CHECK(decoded.value().vertices[1].normal[1] == 0.5F);
+    PORTEMON_CHECK(decoded.value().vertices[1].normal[1] == 1.0);
     PORTEMON_CHECK(decoded.value().vertices[2].texture_coordinate[1] == 2.0F);
 }
 
@@ -1734,7 +1755,7 @@ void gx_display_list_applies_position_matrix_translation() {
         gx_vtx16(0, 4096, 0),
         GxCommand{0x41, {}},
     };
-    const auto decoded = nitro::gx::decode_display_list(packed_gx(commands));
+    const auto decoded = decode_literal(packed_gx(commands));
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -1751,7 +1772,7 @@ void gx_display_list_snapshots_and_pops_matrix_stack_state() {
         GxCommand{0x40, {0}},          gx_vtx16(0, 0, 0),   gx_vtx16(4096, 0, 0),
         gx_vtx16(0, 4096, 0),          GxCommand{0x41, {}},
     };
-    const auto decoded = nitro::gx::decode_display_list(packed_gx(commands));
+    const auto decoded = decode_literal(packed_gx(commands));
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
@@ -2005,7 +2026,7 @@ void static_model_bank_compiles_sbc_draws_and_material_seed_to_g4gx() {
     const auto nodes =
         nitro::g3d::decode_model_nodes(models.value()[0], header.value().info.scaling_rule);
     const auto shapes =
-        nitro::g3d::decode_model_shapes(models.value()[0], header.value().shape_offset);
+        nitro::g3d::decode_model_shape_sources(models.value()[0], header.value().shape_offset);
     const auto materials =
         nitro::g3d::decode_model_materials(models.value()[0], header.value().material_offset);
     const auto sbc = nitro::g3d::decode_model_sbc(models.value()[0], header.value().sbc_offset,
@@ -2031,8 +2052,13 @@ void static_model_bank_compiles_sbc_draws_and_material_seed_to_g4gx() {
     PORTEMON_CHECK(textures);
     if (!textures)
         return;
+    const auto decoded_draws =
+        producer::model::decode_static_draws(shapes.value(), draws.value(), materials.value());
+    PORTEMON_CHECK(decoded_draws);
+    if (!decoded_draws)
+        return;
     const auto bank = producer::model::compile_static_model_bank(
-        shapes.value(), draws.value(), materials.value(), textures.value());
+        decoded_draws.value(), materials.value(), textures.value());
     PORTEMON_CHECK(bank);
     if (!bank)
         return;
@@ -2078,14 +2104,14 @@ void model_projection_emits_reader_bound_geometry_and_texture_banks() {
     }
 }
 
-void static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds() {
-    const nitro::gx::Geometry geometry{
-        {{{1, 2, 3}, {8, 4}, {0, 1, 0}, {255, 255, 255, 255}, 0, false},
-         {{2, 2, 3}, {0, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0, false},
-         {{1, 3, 3}, {0, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0, false}},
-        {0, 1, 2},
-        {1, 2, 3, 1, 3, 3}};
-    const nitro::g3d::ShapeReference shape{0, "shape", 0, {}, geometry};
+void static_g4gx_draw_scales_positions_and_uvs_and_keeps_vertex_state() {
+    const producer::model::DecodedDraw draw{
+        nitro::gx::Geometry{{{{32, 64, 96}, {8, 4}, {0, 1, 0}, {255, 0, 0, 255}, 2},
+                             {{33, 64, 96}, {0, 0}, {0, 1, 0}, {255, 0, 0, 255}, 2},
+                             {{32, 65, 96}, {0, 0}, {0, 1, 0}, {255, 0, 0, 255}, 2}},
+                            {0, 1, 2},
+                            {32, 64, 96, 33, 65, 96}},
+        0};
     const nitro::g3d::MaterialRecord material{0,
                                               "material",
                                               0,
@@ -2108,17 +2134,9 @@ void static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds() {
     const auto texture = nitro::g3d::DecodedTexture{
         8, 4, std::vector<std::byte>(static_cast<std::size_t>(8U * 4U * 4U)), false, false, true};
     const std::array<std::optional<nitro::g3d::DecodedTexture>, 1> textures{texture};
-    nitro::g3d::EvaluatedDraw draw{};
-    draw.node_index = 0;
-    draw.material_index = 0;
-    draw.shape_index = 0;
-    draw.material_reapplied = true;
-    draw.matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 31, 62, 93, 1};
-    const std::array shapes{shape};
     const std::array draws{draw};
     const std::array materials{material};
-    const auto bank =
-        producer::model::compile_static_model_bank(shapes, draws, materials, textures);
+    const auto bank = producer::model::compile_static_model_bank(draws, materials, textures);
     PORTEMON_CHECK(bank);
     if (!bank)
         return;
@@ -2141,6 +2159,61 @@ void static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds() {
                        static_cast<std::uint64_t>(read_u32(bank.value(), 16U + 20U)) |
                        (static_cast<std::uint64_t>(read_u32(bank.value(), 16U + 24U)) << 32U)) ==
                    2.0);
+}
+
+void static_draws_start_from_the_material_seed_or_the_previous_lists_final_state() {
+    const auto triangle = [](std::span<const GxCommand> leading) {
+        std::vector<GxCommand> commands(leading.begin(), leading.end());
+        commands.push_back(GxCommand{0x40, {0}});
+        commands.push_back(gx_vtx16(0, 0, 0));
+        commands.push_back(gx_vtx16(4096, 0, 0));
+        commands.push_back(gx_vtx16(0, 4096, 0));
+        commands.push_back(GxCommand{0x41, {}});
+        return packed_gx(commands);
+    };
+    // Shape 0 colours red, shape 1 draws with whatever it inherits.
+    const std::array<GxCommand, 1> red{{{0x20, {0x1f}}}};
+    const auto red_list = triangle(red);
+    const auto plain_list = triangle({});
+    const std::array<nitro::g3d::ShapeSource, 2> shapes{
+        nitro::g3d::ShapeSource{0, "red", 0, red_list},
+        nitro::g3d::ShapeSource{1, "plain", 0, plain_list}};
+    const auto material = [](std::uint32_t index, std::uint32_t diffuse_ambient) {
+        return nitro::g3d::MaterialRecord{
+            index,        "material",   0, 0, diffuse_ambient, 0, 0, 0, 0, 0, 0, 0, 8, 4, 1, 1,
+            std::nullopt, std::nullopt, {}};
+    };
+    // Material 0 seeds the field diffuse (0x03e0, green); material 1 seeds nothing.
+    const std::array materials{material(0, 0x83e0U), material(1, 0)};
+    const auto draw = [](std::uint8_t material_index, std::uint32_t shape_index, bool reapplied) {
+        nitro::g3d::EvaluatedDraw evaluated{};
+        evaluated.material_index = material_index;
+        evaluated.shape_index = shape_index;
+        evaluated.material_reapplied = reapplied;
+        evaluated.matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 16, 0, 0, 1};
+        return evaluated;
+    };
+    // red, then plain carrying red, then plain re-seeded from material 0.
+    const std::array draws{draw(1, 0, true), draw(1, 1, false), draw(0, 1, true)};
+    const auto decoded = producer::model::decode_static_draws(shapes, draws, materials);
+    PORTEMON_CHECK(decoded);
+    if (!decoded || decoded.value().size() != 3)
+        return;
+    const auto& first = decoded.value()[0].geometry.vertices[0];
+    const auto& carried = decoded.value()[1].geometry.vertices[0];
+    const auto& seeded = decoded.value()[2].geometry.vertices[0];
+    PORTEMON_CHECK((first.color == std::array<std::uint8_t, 4>{255, 0, 0, 255}));
+    PORTEMON_CHECK(first.color_source == 0);
+    PORTEMON_CHECK((carried.color == std::array<std::uint8_t, 4>{255, 0, 0, 255}));
+    PORTEMON_CHECK(carried.color_source == 0);
+    PORTEMON_CHECK((seeded.color == std::array<std::uint8_t, 4>{0, 255, 0, 255}));
+    PORTEMON_CHECK(seeded.color_source == 2);
+    // The SBC matrix is baked into the decoded positions.
+    PORTEMON_CHECK(first.position[0] == 16.0);
+
+    // A draw that neither seeds nor inherits a colour source cannot resolve its vertices.
+    const std::array unseeded{draw(1, 1, true)};
+    PORTEMON_CHECK(!producer::model::decode_static_draws(shapes, unseeded, materials));
 }
 
 void mdl0_directory_preserves_named_model_order_and_borrowed_ranges() {
@@ -2203,7 +2276,7 @@ void mdl0_directory_preserves_named_model_order_and_borrowed_ranges() {
     }
     if (header) {
         const auto shapes =
-            nitro::g3d::decode_model_shapes(models.value()[0], header.value().shape_offset);
+            nitro::g3d::decode_model_shape_sources(models.value()[0], header.value().shape_offset);
         PORTEMON_CHECK(shapes);
         if (shapes) {
             PORTEMON_CHECK(shapes.value().size() == 1);
@@ -2211,11 +2284,7 @@ void mdl0_directory_preserves_named_model_order_and_borrowed_ranges() {
             PORTEMON_CHECK(shapes.value()[0].display_list_offset == 442);
             PORTEMON_CHECK(shapes.value()[0].display_list.size() == 36);
             PORTEMON_CHECK(shapes.value()[0].display_list.data() == source.data() + 462);
-            PORTEMON_CHECK(shapes.value()[0].geometry.vertices.size() == 3);
-            PORTEMON_CHECK(shapes.value()[0].geometry.indices.size() == 3);
-            PORTEMON_CHECK(shapes.value()[0].geometry.bounds[3] == 2.0F);
-            PORTEMON_CHECK(shapes.value()[0].geometry.bounds[4] == 3.0F);
-            const auto geometry = nitro::gx::decode_display_list(shapes.value()[0].display_list);
+            const auto geometry = decode_literal(shapes.value()[0].display_list);
             PORTEMON_CHECK(geometry);
             if (geometry) {
                 PORTEMON_CHECK(geometry.value().vertices.size() == 3);
@@ -2273,8 +2342,8 @@ void mdl0_directory_rejects_missing_section_and_invalid_model_ranges() {
             const auto header = nitro::g3d::decode_model_header_info(models.value()[0]);
             PORTEMON_CHECK(header);
             if (header)
-                PORTEMON_CHECK(!nitro::g3d::decode_model_shapes(models.value()[0],
-                                                                header.value().shape_offset));
+                PORTEMON_CHECK(!nitro::g3d::decode_model_shape_sources(
+                    models.value()[0], header.value().shape_offset));
         }
     }
 
@@ -2291,8 +2360,8 @@ void mdl0_directory_rejects_missing_section_and_invalid_model_ranges() {
 }
 
 void terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone() {
-    const auto vertex = [](float x, float z, float u) {
-        return nitro::gx::Vertex{{x, 0, z}, {u, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0, true};
+    const auto vertex = [](double x, double z, double u) {
+        return nitro::gx::Vertex{{x, 0, z}, {u, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0};
     };
     nitro::gx::Geometry coarse{{vertex(0, 0, 0), vertex(2, 0, 2), vertex(0, 2, 0)}, {0, 1, 2}, {}};
     nitro::gx::Geometry fine{{vertex(0, 0, 0), vertex(1, 0, 1), vertex(2, 0, 2), vertex(1, 2, 1)},
@@ -2547,7 +2616,8 @@ void nitro_g3d_tests() {
     model_shape_source_view_preserves_display_list_without_gx_projection();
     evp_matrix_decoder_projects_position_and_normal_matrices();
     sbc_nodemix_blends_evpmatrices_into_the_destination_slot();
-    static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds();
+    static_g4gx_draw_scales_positions_and_uvs_and_keeps_vertex_state();
+    static_draws_start_from_the_material_seed_or_the_previous_lists_final_state();
     terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone();
     mdl0_directory_preserves_named_model_order_and_borrowed_ranges();
     mdl0_directory_rejects_missing_section_and_invalid_model_ranges();

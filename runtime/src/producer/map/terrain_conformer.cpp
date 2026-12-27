@@ -41,10 +41,9 @@ struct SplitEvent final {
 
 using Position = std::array<double, 3>;
 
-std::array<std::uint32_t, 3> position_key(const Position& position) {
-    return {std::bit_cast<std::uint32_t>(static_cast<float>(position[0])),
-            std::bit_cast<std::uint32_t>(static_cast<float>(position[1])),
-            std::bit_cast<std::uint32_t>(static_cast<float>(position[2]))};
+std::array<std::uint64_t, 3> position_key(const Position& position) {
+    return {std::bit_cast<std::uint64_t>(position[0]), std::bit_cast<std::uint64_t>(position[1]),
+            std::bit_cast<std::uint64_t>(position[2])};
 }
 
 std::optional<double> split_param(const std::vector<Position>& positions, std::uint32_t a_id,
@@ -165,7 +164,7 @@ Result<std::monostate> validate_terrain_batches(std::span<nitro::gx::Geometry* c
                     invalid_terrain("terrain batch index references a missing vertex"));
         }
         for (const nitro::gx::Vertex& vertex : batch->vertices) {
-            const auto finite = [](float value) { return std::isfinite(value); };
+            const auto finite = [](double value) { return std::isfinite(value); };
             if (!finite(vertex.position[0]) || !finite(vertex.position[1]) ||
                 !finite(vertex.position[2]) || !finite(vertex.texture_coordinate[0]) ||
                 !finite(vertex.texture_coordinate[1]) || !finite(vertex.normal[0]) ||
@@ -180,7 +179,7 @@ Result<std::monostate> validate_terrain_batches(std::span<nitro::gx::Geometry* c
 void assign_terrain_positions(std::span<nitro::gx::Geometry* const> batches,
                               std::vector<Position>& positions,
                               std::vector<std::vector<std::uint32_t>>& batch_position_ids) {
-    std::map<std::array<std::uint32_t, 3>, std::uint32_t> position_ids_by_key;
+    std::map<std::array<std::uint64_t, 3>, std::uint32_t> position_ids_by_key;
     // Assign one id per distinct position, in first-seen order.
     for (std::size_t batch_index = 0; batch_index < batches.size(); ++batch_index) {
         const auto& vertices = batches[batch_index]->vertices;
@@ -375,20 +374,17 @@ Result<std::monostate> apply_terrain_splits(std::span<nitro::gx::Geometry* const
                 const nitro::gx::Vertex vb = batch.vertices[first.ib];
                 nitro::gx::Vertex inserted{};
                 const Position& point_position = positions[br.point];
-                inserted.position = {static_cast<float>(point_position[0]),
-                                     static_cast<float>(point_position[1]),
-                                     static_cast<float>(point_position[2])};
+                inserted.position = point_position;
                 for (std::size_t axis = 0; axis < 2; ++axis)
-                    inserted.texture_coordinate[axis] = static_cast<float>(
+                    inserted.texture_coordinate[axis] =
                         va.texture_coordinate[axis] +
-                        (vb.texture_coordinate[axis] - va.texture_coordinate[axis]) * br.t);
+                        (vb.texture_coordinate[axis] - va.texture_coordinate[axis]) * br.t;
                 for (std::size_t axis = 0; axis < 3; ++axis)
-                    inserted.normal[axis] = static_cast<float>(
-                        va.normal[axis] + (vb.normal[axis] - va.normal[axis]) * br.t);
+                    inserted.normal[axis] =
+                        va.normal[axis] + (vb.normal[axis] - va.normal[axis]) * br.t;
                 for (std::size_t channel = 0; channel < 4; ++channel)
                     inserted.color[channel] = lerp_byte(va.color[channel], vb.color[channel], br.t);
                 inserted.color_source = va.color_source;
-                inserted.color_source_explicit = true;
                 const auto owner = std::find_if(
                     triangles.begin(), triangles.end(), [&start, edge_finish](const auto& tri) {
                         const auto has = [](const auto& tri, std::uint32_t value) {

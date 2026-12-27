@@ -14,12 +14,10 @@
 namespace portemon::runtime::nitro::gx {
 namespace {
 
-using Matrix = std::array<float, 16>;
-
-float fx12(std::uint16_t value) {
+double fx12(std::uint16_t value) {
     const std::int32_t signed_value =
         value <= 0x7fffU ? value : static_cast<std::int32_t>(value) - 0x10000;
-    return static_cast<float>(signed_value) / 4096.0F;
+    return static_cast<double>(signed_value) / 4096.0;
 }
 
 std::int32_t signed10(std::uint32_t value) {
@@ -51,6 +49,12 @@ std::int32_t signed16(std::uint32_t value) {
 
 Matrix identity_matrix() { return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; }
 
+// The linear part of a position matrix: the matrix that transforms normals.
+Matrix linear_part(const Matrix& matrix) {
+    return {matrix[0], matrix[1], matrix[2],  0, matrix[4], matrix[5], matrix[6], 0,
+            matrix[8], matrix[9], matrix[10], 0, 0,         0,         0,         1};
+}
+
 Matrix multiply_matrix(const Matrix& left, const Matrix& right) {
     Matrix result{};
     for (std::size_t column = 0; column < 4; ++column)
@@ -60,12 +64,12 @@ Matrix multiply_matrix(const Matrix& left, const Matrix& right) {
     return result;
 }
 
-float fx32(std::uint32_t value) {
+double fx32(std::uint32_t value) {
     const std::int32_t signed_value =
         value <= 0x7fffffffU
             ? static_cast<std::int32_t>(value)
             : static_cast<std::int32_t>(static_cast<std::int64_t>(value) - 0x100000000LL);
-    return static_cast<float>(signed_value) / 4096.0F;
+    return static_cast<double>(signed_value) / 4096.0;
 }
 
 } // namespace
@@ -86,10 +90,16 @@ struct DisplayListDecoder final {
         std::optional<std::uint8_t> source;
     };
 
-    DisplayListDecoder(std::span<const std::byte> source, bool dynamic)
-        : source_(source), dynamic_(dynamic) {
+    DisplayListDecoder(std::span<const std::byte> source, bool dynamic, const DecodeStart& start)
+        : source_(source), dynamic_(dynamic), position_matrix_(start.matrix),
+          vector_matrix_(linear_part(start.matrix)), color_(start.state.color),
+          normal_(start.state.normal), color_source_(start.state.color_source) {
         if (dynamic_)
             mtx_mode_ = 2;
+    }
+
+    [[nodiscard]] EngineState engine_state() const {
+        return EngineState{color_, normal_, color_source_};
     }
 
     std::optional<Error> run() {
@@ -118,7 +128,7 @@ struct DisplayListDecoder final {
 
     Geometry finish_static() {
         if (geometry_.vertices.empty()) {
-            geometry_.bounds = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+            geometry_.bounds = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         } else {
             auto minimum = geometry_.vertices.front().position;
             auto maximum = geometry_.vertices.front().position;
@@ -215,20 +225,18 @@ struct DisplayListDecoder final {
             const auto rgb = rgb555_to_rgb888(static_cast<std::uint16_t>(words[0]));
             color_ = {rgb[0], rgb[1], rgb[2]};
             color_source_ = 0;
-            color_source_explicit_ = true;
             return std::nullopt;
         }
         if (opcode == 0x21) {
-            normal_ = {static_cast<float>(signed10(words[0])) / 512.0F,
-                       static_cast<float>(signed10(words[0] >> 10U)) / 512.0F,
-                       static_cast<float>(signed10(words[0] >> 20U)) / 512.0F};
+            normal_ = {static_cast<double>(signed10(words[0])) / 512.0,
+                       static_cast<double>(signed10(words[0] >> 10U)) / 512.0,
+                       static_cast<double>(signed10(words[0] >> 20U)) / 512.0};
             color_source_ = 1;
-            color_source_explicit_ = true;
             return std::nullopt;
         }
         if (opcode == 0x22) {
-            texture_coordinate_ = {static_cast<float>(signed16(words[0])) / 16.0F,
-                                   static_cast<float>(signed16(words[0] >> 16U)) / 16.0F};
+            texture_coordinate_ = {static_cast<double>(signed16(words[0])) / 16.0,
+                                   static_cast<double>(signed16(words[0] >> 16U)) / 16.0};
             return std::nullopt;
         }
         if (opcode == 0x10)
@@ -406,9 +414,9 @@ struct DisplayListDecoder final {
                                  fx12(static_cast<std::uint16_t>(words[0] >> 16U)),
                                  fx12(static_cast<std::uint16_t>(words[1]))};
         } else if (opcode == 0x24) {
-            current_position_ = {static_cast<float>(signed10(words[0])) / 64.0F,
-                                 static_cast<float>(signed10(words[0] >> 10U)) / 64.0F,
-                                 static_cast<float>(signed10(words[0] >> 20U)) / 64.0F};
+            current_position_ = {static_cast<double>(signed10(words[0])) / 64.0,
+                                 static_cast<double>(signed10(words[0] >> 10U)) / 64.0,
+                                 static_cast<double>(signed10(words[0] >> 20U)) / 64.0};
         } else if (opcode == 0x25) {
             current_position_[0] = fx12(static_cast<std::uint16_t>(words[0]));
             current_position_[1] = fx12(static_cast<std::uint16_t>(words[0] >> 16U));
@@ -419,21 +427,21 @@ struct DisplayListDecoder final {
             current_position_[1] = fx12(static_cast<std::uint16_t>(words[0]));
             current_position_[2] = fx12(static_cast<std::uint16_t>(words[0] >> 16U));
         } else {
-            current_position_[0] += static_cast<float>(signed10(words[0])) / 4096.0F;
-            current_position_[1] += static_cast<float>(signed10(words[0] >> 10U)) / 4096.0F;
-            current_position_[2] += static_cast<float>(signed10(words[0] >> 20U)) / 4096.0F;
+            current_position_[0] += static_cast<double>(signed10(words[0])) / 4096.0;
+            current_position_[1] += static_cast<double>(signed10(words[0] >> 10U)) / 4096.0;
+            current_position_[2] += static_cast<double>(signed10(words[0] >> 20U)) / 4096.0;
         }
     }
 
-    static std::array<float, 3> transform_point(const Matrix& matrix,
-                                                const std::array<float, 3>& point) {
+    static std::array<double, 3> transform_point(const Matrix& matrix,
+                                                 const std::array<double, 3>& point) {
         return {matrix[0] * point[0] + matrix[4] * point[1] + matrix[8] * point[2] + matrix[12],
                 matrix[1] * point[0] + matrix[5] * point[1] + matrix[9] * point[2] + matrix[13],
                 matrix[2] * point[0] + matrix[6] * point[1] + matrix[10] * point[2] + matrix[14]};
     }
 
-    static std::array<float, 3> transform_vector(const Matrix& matrix,
-                                                 const std::array<float, 3>& vector) {
+    static std::array<double, 3> transform_vector(const Matrix& matrix,
+                                                  const std::array<double, 3>& vector) {
         return {matrix[0] * vector[0] + matrix[4] * vector[1] + matrix[8] * vector[2],
                 matrix[1] * vector[0] + matrix[5] * vector[1] + matrix[9] * vector[2],
                 matrix[2] * vector[0] + matrix[6] * vector[1] + matrix[10] * vector[2]};
@@ -468,13 +476,21 @@ struct DisplayListDecoder final {
                                        const std::array<std::uint32_t, 32>& words) {
         if (!inside_primitive_)
             return make_error("GX_VERTEX_OUTSIDE_PRIMITIVE");
+        if (!color_source_)
+            return make_error("GX_UNRESOLVED_VERTEX_COLOR_SOURCE");
         update_position(opcode, words);
+        // The normal's direction carries the meaning; the engine lights it
+        // downstream, so its magnitude is normalized away here.
+        auto normal = transform_vector(vector_matrix_, normal_);
+        const double length =
+            std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        if (length > 0.0)
+            normal = {normal[0] / length, normal[1] / length, normal[2] / length};
         Vertex vertex{transform_point(position_matrix_, current_position_),
                       texture_coordinate_,
-                      transform_vector(vector_matrix_, normal_),
+                      normal,
                       {color_[0], color_[1], color_[2], 255},
-                      color_source_,
-                      color_source_explicit_};
+                      *color_source_};
         run_.push_back(static_cast<std::uint32_t>(geometry_.vertices.size()));
         run_sources_.push_back(position_source_);
         geometry_.vertices.push_back(vertex);
@@ -570,15 +586,14 @@ struct DisplayListDecoder final {
 
     std::uint8_t primitive_ = 0;
     bool inside_primitive_ = false;
-    std::array<float, 2> texture_coordinate_{0.0F, 0.0F};
-    std::array<float, 3> normal_{0.0F, 1.0F, 0.0F};
-    std::array<float, 3> current_position_{0.0F, 0.0F, 0.0F};
-    std::array<std::uint8_t, 3> color_{255, 255, 255};
-    std::uint8_t color_source_ = 0;
-    bool color_source_explicit_ = false;
+    std::array<double, 2> texture_coordinate_{0.0, 0.0};
+    std::array<double, 3> current_position_{0.0, 0.0, 0.0};
 
-    Matrix position_matrix_ = identity_matrix();
-    Matrix vector_matrix_ = identity_matrix();
+    Matrix position_matrix_;
+    Matrix vector_matrix_;
+    std::array<std::uint8_t, 3> color_;
+    std::array<double, 3> normal_;
+    std::optional<std::uint8_t> color_source_;
     std::uint8_t mtx_mode_ = 0;
     std::vector<PushFrame> stack_;
     std::array<std::optional<Matrix>, 32> matrix_slots_{};
@@ -586,18 +601,23 @@ struct DisplayListDecoder final {
 
 } // namespace
 
-Result<Geometry> decode_display_list(std::span<const std::byte> source) {
-    DisplayListDecoder decoder(source, false);
+Result<DecodedList> decode_display_list(std::span<const std::byte> source,
+                                        const DecodeStart& start) {
+    DisplayListDecoder decoder(source, false, start);
     if (auto failed = decoder.run())
-        return Result<Geometry>::failure(*failed);
-    return Result<Geometry>::success(decoder.finish_static());
+        return Result<DecodedList>::failure(*failed);
+    return Result<DecodedList>::success(
+        DecodedList{decoder.finish_static(), decoder.engine_state()});
 }
 
-Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const std::byte> source) {
-    DisplayListDecoder decoder(source, true);
+Result<DecodedDynamicList> decode_dynamic_display_list(std::span<const std::byte> source,
+                                                       const DecodeStart& start) {
+    DisplayListDecoder decoder(source, true, start);
     if (auto failed = decoder.run())
-        return Result<std::vector<DynamicSegment>>::failure(*failed);
-    return Result<std::vector<DynamicSegment>>::success(decoder.finish_dynamic());
+        return Result<DecodedDynamicList>::failure(*failed);
+    auto segments = decoder.finish_dynamic();
+    return Result<DecodedDynamicList>::success(
+        DecodedDynamicList{std::move(segments), decoder.engine_state()});
 }
 
 namespace {
