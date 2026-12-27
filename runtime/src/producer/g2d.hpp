@@ -188,20 +188,21 @@ struct RenderedAnimationFrameData final {
     std::uint16_t loop_start_frame_idx = 0;
 };
 
-[[nodiscard]] Result<RenderedAnimationFrameData>
-render_animation_frame_image(std::span<const std::byte> character,
-                             std::span<const std::byte> palette, const CellBank& cells,
-                             const AnimationSequence& sequence, std::size_t frame_index,
-                             std::optional<std::uint8_t> palette_override = std::nullopt,
-                             std::optional<std::uint32_t> mapping_override = std::nullopt,
-                             const std::optional<PaletteRemap>& remap = std::nullopt);
+// Animation renders take the palette override and the OBJ VRAM mapping
+// explicitly: an empty mapping_override renders under the cell bank's own
+// mapping, a value replaces it (sources that render under mapping 0).
+[[nodiscard]] Result<RenderedAnimationFrameData> render_animation_frame_image(
+    std::span<const std::byte> character, std::span<const std::byte> palette, const CellBank& cells,
+    const AnimationSequence& sequence, std::size_t frame_index,
+    std::optional<std::uint8_t> palette_override, std::optional<std::uint32_t> mapping_override,
+    const std::optional<PaletteRemap>& remap = std::nullopt);
 
 [[nodiscard]] Result<RenderedAnimationFrame>
 render_animation_frame(std::span<const std::byte> character, std::span<const std::byte> palette,
                        const CellBank& cells, const AnimationSequence& sequence,
                        std::size_t frame_index, std::shared_ptr<storage::ByteAccounting> accounting,
-                       std::optional<std::uint8_t> palette_override = std::nullopt,
-                       std::optional<std::uint32_t> mapping_override = std::nullopt,
+                       std::optional<std::uint8_t> palette_override,
+                       std::optional<std::uint32_t> mapping_override,
                        const std::optional<PaletteRemap>& remap = std::nullopt);
 
 // One frame of a union-canvas sequence render: every frame shares the
@@ -222,8 +223,7 @@ struct UnionRenderedFrameImage final {
 [[nodiscard]] Result<std::vector<UnionRenderedFrameImage>> render_animation_sequence_union_image(
     std::span<const std::byte> character, std::span<const std::byte> palette, const CellBank& cells,
     const AnimationSequence& sequence, std::span<const std::size_t> frame_ids,
-    std::optional<std::uint8_t> palette_override = std::nullopt,
-    std::optional<std::uint32_t> mapping_override = std::nullopt,
+    std::optional<std::uint8_t> palette_override, std::optional<std::uint32_t> mapping_override,
     const std::optional<PaletteRemap>& remap = std::nullopt);
 
 // Union-canvas sequence render (the intro/nojumpoak oracle semantics):
@@ -235,8 +235,7 @@ struct UnionRenderedFrameImage final {
     std::span<const std::byte> character, std::span<const std::byte> palette, const CellBank& cells,
     const AnimationSequence& sequence, std::span<const std::size_t> frame_ids,
     const std::shared_ptr<storage::ByteAccounting>& accounting,
-    std::optional<std::uint8_t> palette_override = std::nullopt,
-    std::optional<std::uint32_t> mapping_override = std::nullopt,
+    std::optional<std::uint8_t> palette_override, std::optional<std::uint32_t> mapping_override,
     const std::optional<PaletteRemap>& remap = std::nullopt);
 
 [[nodiscard]] Result<std::vector<AnimationSequence>>

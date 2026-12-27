@@ -178,9 +178,9 @@ render_sequence(std::span<const std::byte> character, std::span<const std::byte>
             result.frames.push_back(std::move(frame_result));
             continue;
         }
-        auto rendered =
-            g2d::render_animation_frame_image(character, palette, bank.cells, sequence, frame_id,
-                                              std::nullopt, std::nullopt, std::nullopt);
+        // Source OBJ VRAM mapping 0, not the cell bank's own mapping.
+        auto rendered = g2d::render_animation_frame_image(character, palette, bank.cells, sequence,
+                                                          frame_id, std::nullopt, 0U, std::nullopt);
         if (!rendered)
             return Result<FollowerModelTextureSequenceResult>::failure(rendered.error());
         const raster::Image& dimensions = rendered.value().sprite.image;

@@ -729,7 +729,7 @@ local function endingFamilies(version)
         cells = introMember(cellRef[1], cellRef[2]),
         animation = introMember(animRef[1], animRef[2]),
       },
-      parameters = { sequenceId = seqNo, emptyCell = "blank" },
+      parameters = { sequenceId = seqNo, emptyCell = "blank", mapping = 0 },
       outputs = {
         frames = {
           kind = "sha1_file",
@@ -2064,7 +2064,7 @@ local function openingFamilies(version)
             cells = wrappedMember(bank.cell),
             animation = wrappedMember(bank.animation),
           },
-          parameters = { sequenceId = sequence, emptyCell = "transparent_pixel" },
+          parameters = { sequenceId = sequence, emptyCell = "transparent_pixel", mapping = 0 },
           outputs = {
             atlas = { kind = "file", path = root .. "/sprites/" .. bank.name .. "-seq" .. sequence .. ".g4im" },
           },

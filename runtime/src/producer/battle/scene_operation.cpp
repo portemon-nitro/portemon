@@ -816,7 +816,7 @@ build_terrain_sprite(const OperationExecutionContext& context,
             invalid("battle scene terrain sprite bank is malformed"));
     auto color_frame = g2d::render_animation_frame(
         char_member.value().plain, members.terrain_palette.plain, cell_bank.value(),
-        anim_bank.value().front(), 0U, context.accounting);
+        anim_bank.value().front(), 0U, context.accounting, std::nullopt, std::nullopt);
     if (!color_frame)
         return Result<TerrainSprite>::failure(color_frame.error());
     std::vector<g2d::PaletteEntryOverride> identity;
