@@ -1,6 +1,6 @@
 -- Synthetic audio bundle and cache fixtures for the asset/cache contract
 -- tests and the NDS/HGSS audio runtime tests. The bundle follows the
--- writer-input shape (marker/index/sequences/banks/samples/sampleMetadata)
+-- writer-input shape (index/sequences/banks/samples/sampleMetadata)
 -- with assets matching the frozen audio shapes:
 -- zero-based sequence/bank ids, content-addressed samples, semantic
 -- instruction IR with index branch targets, direct/key_split/drum_set
@@ -92,7 +92,6 @@ local AudioFixture = {}
 ---@field bankBySymbol table<string, integer>
 
 ---@class AudioFixture.Bundle
----@field marker string
 ---@field index AudioFixture.Index
 ---@field sequences table<integer, AudioFixture.Sequence>
 ---@field banks table<integer, AudioFixture.Bank>
@@ -273,7 +272,6 @@ function AudioFixture.bundle()
   local pcmA = AudioFixture.pcm16le({ 1000, 2000, 3000, 4000 })
   local pcmB = AudioFixture.pcm16le({ 5000, 6000 })
   local bundle = {
-    marker = AudioCache.marker("rom-sha", "dep-sha"),
     index = {
       schema = AudioCache.INDEX_SCHEMA,
       version = "heartgold",

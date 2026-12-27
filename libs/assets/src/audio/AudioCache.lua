@@ -14,7 +14,6 @@ local AudioCache = {}
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
 
-AudioCache.FORMAT = Contract.audio.cacheFormat
 AudioCache.INDEX_SCHEMA = Contract.audio.indexSchema
 AudioCache.SEQUENCE_SCHEMA = Contract.audio.sequenceSchema
 AudioCache.BANK_SCHEMA = Contract.audio.bankSchema
@@ -44,10 +43,6 @@ end
 
 function AudioCache.sampleMetadataPath(key)
   return string.format("%s/sample-metadata/%s.lua", DATA_DIR, key)
-end
-
-function AudioCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", AudioCache.FORMAT, romSha1, depHash)
 end
 
 return AudioCache

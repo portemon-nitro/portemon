@@ -19,7 +19,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local Errors = require("libs.errors.src.Errors")
 local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
 
-FieldMessageCache.FORMAT = Contract.messages.cacheFormat
 FieldMessageCache.SCHEMA = Contract.messages.schema
 FieldMessageCache.INDEX_SCHEMA = Contract.messages.indexSchema
 
@@ -35,10 +34,6 @@ end
 function FieldMessageCache.bankPath(bankId)
   assert(Validate.isNonNegativeInteger(bankId), "bankId must be a non-negative integer")
   return string.format("%s/banks/%04d.g4msg", DATA_DIR, bankId)
-end
-
-function FieldMessageCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldMessageCache.FORMAT, romSha1, depHash)
 end
 
 -- One bank's payload bytes for a bounded readiness probe: a resident reader

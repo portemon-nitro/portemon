@@ -4,8 +4,8 @@
 // word banks, template banks and interface banks decode through the
 // shared message mechanics, token records reconstruct from the
 // normalized word streams, species eligibility joins the supplied
-// native-id map, and the catalog/provenance/marker LiteralValues stay
-// deep-equal to the Lua oracle. Presentation assets and manifests are
+// native-id map, and the catalog LiteralValue stays deep-equal to the Lua
+// oracle. Presentation assets and manifests are
 // not this owner's concern.
 #pragma once
 
@@ -24,17 +24,12 @@
 namespace portemon::runtime::producer::easy_chat_data {
 
 struct Artifacts final {
-    // Catalog record without marker/provenance/dependencyHash fields.
     LiteralValue catalog;
-    // Provenance record including dependencyHash.
-    LiteralValue provenance;
-    std::string marker;
 };
 
 [[nodiscard]] Result<Artifacts>
 assemble_catalog(const EasyChatDataOperation& operation,
-                 std::span<const std::vector<std::byte>> members, std::string_view archive_sha1,
-                 const std::map<std::uint32_t, std::string>& species_by_native_id,
-                 std::string_view rom_sha1);
+                 std::span<const std::vector<std::byte>> members,
+                 const std::map<std::uint32_t, std::string>& species_by_native_id);
 
 } // namespace portemon::runtime::producer::easy_chat_data

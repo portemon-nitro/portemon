@@ -52,8 +52,8 @@ struct PictureScriptResult final {
 // Easy Chat semantic data catalog (hgss.easy_chat_data): the retail
 // dictionary/word/template extraction plus catalog encoding. All
 // source selections are Lua-supplied; the species join consumes the
-// typed MonCatalogResult dependency natively. Emits the catalog,
-// provenance and completion marker files; no result projection.
+// typed MonCatalogResult dependency natively. Emits the catalog file; no
+// result projection.
 struct EasyChatWordBankSelection final {
     std::uint32_t message_bank;
     std::uint32_t first_word_id;
@@ -97,9 +97,7 @@ struct EasyChatMessageSelection final {
 struct EasyChatDataOperation final {
     std::string version_id;
     std::string messages_path;
-    std::string cache_format;
     std::string catalog_schema;
-    LiteralValue provenance_source;
     std::vector<FieldMessageGlyph> glyphs;
     std::vector<FieldMessageControlName> control_names;
     std::vector<EasyChatWordBankSelection> word_banks;
@@ -127,8 +125,6 @@ struct EasyChatDataOperation final {
     std::vector<std::vector<std::uint32_t>> avatar_choices;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> avatar_rows;
     FileOutput catalog_output;
-    FileOutput provenance_output;
-    FileOutput marker_output;
 };
 
 // Pokedex semantic data selections (hgss.pokedex_data): the Lua recipe
@@ -190,9 +186,7 @@ struct PokedexAreaRecordSelection final {
 struct PokedexDataOperation final {
     std::string version_id;
     std::string language;
-    std::string cache_format;
     std::string catalog_schema;
-    LiteralValue provenance_source;
     std::string measures_base_path;
     std::string measures_origin_path;
     std::string slider_path;
@@ -238,8 +232,6 @@ struct PokedexDataOperation final {
     std::vector<std::string> shape_option_order;
     std::vector<std::string> area_order;
     FileOutput catalog_output;
-    FileOutput provenance_output;
-    FileOutput marker_output;
 };
 
 // Footprint atlas (hgss.mon_footprint_atlas): packs one footprint per

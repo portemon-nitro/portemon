@@ -390,8 +390,7 @@ std::vector<std::vector<std::byte>> pokedex_portrait_y_alt() {
 
 auto pokedex_assemble(const producer::PokedexDataOperation& operation,
                       const std::vector<std::vector<std::byte>>& base_members,
-                      const std::map<std::string, producer::pokedex_data::SpeciesFacts>& species,
-                      const std::string& rom_sha1) {
+                      const std::map<std::string, producer::pokedex_data::SpeciesFacts>& species) {
     const auto origin_members = pokedex_measures();
     const auto slider_members = pokedex_slider();
     const auto habitat_members = pokedex_habitat(operation);
@@ -401,24 +400,13 @@ auto pokedex_assemble(const producer::PokedexDataOperation& operation,
     producer::pokedex_data::Archives archives{
         base_members,    origin_members,   slider_members,      habitat_members,
         inverse_members, portrait_members, portrait_alt_members};
-    const std::vector<producer::pokedex_data::ArchiveInput> inputs{
-        {operation.measures_base_path, std::string(40U, 'a'), operation.measures_member_count},
-        {operation.measures_origin_path, std::string(40U, 'b'), operation.measures_member_count},
-        {operation.slider_path, std::string(40U, 'c'), operation.slider_member_count},
-        {operation.habitat_path, std::string(40U, 'e'), operation.habitat_member_count},
-        {operation.johto_inverse_path, std::string(40U, 'f'), operation.inverse_member_count},
-        {operation.portrait_y_path, std::string(40U, '1'), operation.portrait_y_member_count},
-        {operation.portrait_y_alt_path, std::string(40U, '2'),
-         operation.portrait_y_alt_member_count},
-    };
-    return producer::pokedex_data::assemble_catalog(operation, archives, inputs, species, rom_sha1);
+    return producer::pokedex_data::assemble_catalog(operation, archives, species);
 }
 
 void pokedex_catalog_checks(
     const producer::PokedexDataOperation& operation,
-    const std::map<std::string, producer::pokedex_data::SpeciesFacts>& species,
-    const std::string& rom_sha1) {
-    const auto artifacts = pokedex_assemble(operation, pokedex_measures(), species, rom_sha1);
+    const std::map<std::string, producer::pokedex_data::SpeciesFacts>& species) {
+    const auto artifacts = pokedex_assemble(operation, pokedex_measures(), species);
     PORTEMON_CHECK(artifacts);
     PORTEMON_CHECK(producer::validate_profile(profile_with(producer::Operation{operation})));
     if (artifacts) {
@@ -489,24 +477,21 @@ void pokedex_catalog_checks(
             projection.native_language == "english" && projection.species_order.size() == 3U &&
             projection.species_order[0] == "BB" && projection.region_bounds.size() == 2U &&
             projection.back_y_offset.size() == 5U && projection.text_bindings.value.index() == 4U);
-        PORTEMON_CHECK(artifacts.value().marker.rfind("g4-pokedex-v1:" + rom_sha1 + ":", 0) == 0);
         PORTEMON_CHECK(producer::validate_operation_result(producer::Operation{operation},
                                                            producer::OperationResult{projection}));
         PORTEMON_CHECK(producer::validate_operation_result_paths(
-            producer::OperationResult{projection},
-            {"data/generated/pokedex/catalog.lua", "data/generated/pokedex/data.provenance.lua",
-             "data/generated/pokedex/data.complete"}));
+            producer::OperationResult{projection}, {"data/generated/pokedex/catalog.lua"}));
     }
     // Rejects: truncated measures, inverse mismatch, used slot 494.
     {
         auto broken = pokedex_measures();
         broken[0] = pokedex_u32_list({0, 10});
-        PORTEMON_CHECK(!pokedex_assemble(operation, broken, species, rom_sha1));
+        PORTEMON_CHECK(!pokedex_assemble(operation, broken, species));
     }
     {
         auto broken = pokedex_measures();
         broken[12] = pokedex_u16_list({2, 1});
-        PORTEMON_CHECK(!pokedex_assemble(operation, broken, species, rom_sha1));
+        PORTEMON_CHECK(!pokedex_assemble(operation, broken, species));
     }
 }
 
@@ -514,11 +499,7 @@ void pokedex_data_operation_tests() {
     producer::PokedexDataOperation operation;
     operation.version_id = "heartgold";
     operation.language = "english";
-    operation.cache_format = "g4-pokedex-v1";
     operation.catalog_schema = "hgss-pokedex-catalog-v1";
-    operation.provenance_source =
-        literal_table({{producer::LiteralKey{std::string("romAudit")},
-                        producer::LiteralValue{std::string("retail ROM")}}});
     operation.measures_base_path = "a/2/1/4";
     operation.measures_origin_path = "a/0/7/4";
     operation.slider_path = "a/0/7/5";
@@ -579,17 +560,13 @@ void pokedex_data_operation_tests() {
     operation.entry_text = literal_table({});
     operation.form_names = literal_table({});
     operation.catalog_output = producer::FileOutput{"data/generated/pokedex/catalog.lua"};
-    operation.provenance_output =
-        producer::FileOutput{"data/generated/pokedex/data.provenance.lua"};
-    operation.marker_output = producer::FileOutput{"data/generated/pokedex/data.complete"};
 
     const std::map<std::string, producer::pokedex_data::SpeciesFacts> species{
         {"AA", {1, 0, {0}}},
         {"BB", {2, 254, {0, 1}}},
         {"CC", {3, 127, {0}}},
     };
-    const std::string rom_sha1(40U, 'd');
-    pokedex_catalog_checks(operation, species, rom_sha1);
+    pokedex_catalog_checks(operation, species);
 }
 
 void mon_indexed_portrait_operation_tests() {

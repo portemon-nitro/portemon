@@ -249,18 +249,9 @@ static Result<std::monostate> decode_easy_chat_identity(const InputValue& source
         operation.messages_path.empty() ||
         !input_string(field(parameter_table, "versionId"), operation.version_id) ||
         (operation.version_id != "heartgold" && operation.version_id != "soulsilver") ||
-        !input_string(field(parameter_table, "cacheFormat"), operation.cache_format) ||
-        operation.cache_format.empty() ||
         !input_string(field(parameter_table, "catalogSchema"), operation.catalog_schema) ||
         operation.catalog_schema.empty())
         return Result<std::monostate>::failure(invalid("easy-chat data identity is invalid"));
-    auto provenance_source = decode_plain_literal(*field(parameter_table, "provenanceSource"));
-    if (!provenance_source ||
-        !std::holds_alternative<LiteralValue::TableOwner>(provenance_source.value().value))
-        return Result<std::monostate>::failure(
-            provenance_source ? invalid("easy-chat data provenance source is invalid")
-                              : provenance_source.error());
-    operation.provenance_source = std::move(provenance_source).value();
     return Result<std::monostate>::success();
 }
 
@@ -523,17 +514,35 @@ static Result<std::monostate> decode_easy_chat_grid_avatar(const InputValue::Tab
 
 Result<Operation> decode_easy_chat_data(const InputValue& sources, const InputValue& parameters,
                                         const InputValue& outputs) {
-    constexpr std::array<std::string_view, 29> parameter_names{
-        "versionId",      "cacheFormat",    "catalogSchema",      "provenanceSource",
-        "charmap",        "wordBanks",      "templateBanks",      "templateMessages",
-        "interfaceBanks", "groupLabelBank", "categoryEmpty",      "tabs",
-        "buttons",        "promptAnswer",   "promptIncomplete",   "promptQuit",
-        "ordinary",       "greetingBase",   "greetingCount",      "trendyBase",
-        "trendyCount",    "seenMaxWordId",  "gameClearMaxWordId", "groups",
-        "initials",       "gridCells",      "primoWords",         "avatarChoices",
-        "avatarRows"};
+    constexpr std::array<std::string_view, 27> parameter_names{"versionId",
+                                                               "catalogSchema",
+                                                               "charmap",
+                                                               "wordBanks",
+                                                               "templateBanks",
+                                                               "templateMessages",
+                                                               "interfaceBanks",
+                                                               "groupLabelBank",
+                                                               "categoryEmpty",
+                                                               "tabs",
+                                                               "buttons",
+                                                               "promptAnswer",
+                                                               "promptIncomplete",
+                                                               "promptQuit",
+                                                               "ordinary",
+                                                               "greetingBase",
+                                                               "greetingCount",
+                                                               "trendyBase",
+                                                               "trendyCount",
+                                                               "seenMaxWordId",
+                                                               "gameClearMaxWordId",
+                                                               "groups",
+                                                               "initials",
+                                                               "gridCells",
+                                                               "primoWords",
+                                                               "avatarChoices",
+                                                               "avatarRows"};
     if (!exact_fields(sources, {"messages"}) || !exact_fields(parameters, parameter_names) ||
-        !exact_fields(outputs, {"catalog", "provenance", "marker"}))
+        !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(
             invalid("easy-chat data inputs or parameters are invalid"));
     EasyChatDataOperation operation;
@@ -551,16 +560,9 @@ Result<Operation> decode_easy_chat_data(const InputValue& sources, const InputVa
     if (auto step = decode_easy_chat_grid_avatar(parameter_table, operation); !step)
         return Result<Operation>::failure(step.error());
     auto catalog_output = decode_named_file_output(outputs, "catalog");
-    auto provenance_output = decode_named_file_output(outputs, "provenance");
-    auto marker_output = decode_named_file_output(outputs, "marker");
-    if (!catalog_output || !provenance_output || !marker_output ||
-        catalog_output.value().path == provenance_output.value().path ||
-        catalog_output.value().path == marker_output.value().path ||
-        provenance_output.value().path == marker_output.value().path)
+    if (!catalog_output)
         return Result<Operation>::failure(invalid("easy-chat data outputs are invalid"));
     operation.catalog_output = std::move(catalog_output).value();
-    operation.provenance_output = std::move(provenance_output).value();
-    operation.marker_output = std::move(marker_output).value();
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 static Result<std::monostate> decode_pokedex_identity(const InputValue& sources,
@@ -581,8 +583,6 @@ static Result<std::monostate> decode_pokedex_identity(const InputValue& sources,
         (operation.version_id != "heartgold" && operation.version_id != "soulsilver") ||
         !input_string(field(parameter_table, "language"), operation.language) ||
         operation.language.empty() ||
-        !input_string(field(parameter_table, "cacheFormat"), operation.cache_format) ||
-        operation.cache_format.empty() ||
         !input_string(field(parameter_table, "catalogSchema"), operation.catalog_schema) ||
         operation.catalog_schema.empty() ||
         !input_u32(field(parameter_table, "measuresMemberCount"),
@@ -625,8 +625,7 @@ static Result<std::monostate> decode_pokedex_tables(const InputValue::Table& par
         output = std::move(decoded).value();
         return true;
     };
-    if (!read_literal_table("provenanceSource", operation.provenance_source) ||
-        !read_literal_table("evaluation", operation.evaluation) ||
+    if (!read_literal_table("evaluation", operation.evaluation) ||
         !read_literal_table("textBindings", operation.text_bindings) ||
         !read_literal_table("searchText", operation.search_text) ||
         !read_literal_table("entryText", operation.entry_text) ||
@@ -751,11 +750,9 @@ static Result<std::monostate> decode_pokedex_policies(const InputValue::Table& p
 
 Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValue& parameters,
                                       const InputValue& outputs) {
-    constexpr std::array<std::string_view, 36> parameter_names{"versionId",
+    constexpr std::array<std::string_view, 34> parameter_names{"versionId",
                                                                "language",
-                                                               "cacheFormat",
                                                                "catalogSchema",
-                                                               "provenanceSource",
                                                                "measuresMemberCount",
                                                                "sliderMemberCount",
                                                                "habitatMemberCount",
@@ -789,8 +786,7 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
                                                                "formNames"};
     if (!exact_fields(sources, {"measuresBase", "measuresOrigin", "slider", "habitat",
                                 "johtoInverse", "portraitY", "portraitYAlt"}) ||
-        !exact_fields(parameters, parameter_names) ||
-        !exact_fields(outputs, {"catalog", "provenance", "marker"}))
+        !exact_fields(parameters, parameter_names) || !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(invalid("pokedex data inputs or parameters are invalid"));
     PokedexDataOperation operation;
     const auto& parameter_table = parameters.as_table();
@@ -848,16 +844,9 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
         operation.area_dungeon.size() != 25U)
         return Result<Operation>::failure(invalid("pokedex area records are invalid"));
     auto catalog_output = decode_named_file_output(outputs, "catalog");
-    auto provenance_output = decode_named_file_output(outputs, "provenance");
-    auto marker_output = decode_named_file_output(outputs, "marker");
-    if (!catalog_output || !provenance_output || !marker_output ||
-        catalog_output.value().path == provenance_output.value().path ||
-        catalog_output.value().path == marker_output.value().path ||
-        provenance_output.value().path == marker_output.value().path)
+    if (!catalog_output)
         return Result<Operation>::failure(invalid("pokedex data outputs are invalid"));
     operation.catalog_output = std::move(catalog_output).value();
-    operation.provenance_output = std::move(provenance_output).value();
-    operation.marker_output = std::move(marker_output).value();
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 Result<Operation> decode_phonebook(const InputValue& sources, const InputValue& parameters,
@@ -1256,7 +1245,7 @@ Result<std::monostate> validate_message_bank_selected_result(const OperationSele
 Result<std::monostate>
 validate_pokedex_data_result_paths(const OperationResult&,
                                    const std::vector<std::string>& output_paths) {
-    if (output_paths.size() != 3U)
+    if (output_paths.size() != 1U)
         return Result<std::monostate>::failure(invalid("pokedex output paths are invalid"));
     std::set<std::string> seen;
     for (const std::string& path : output_paths) {
@@ -1977,15 +1966,12 @@ Result<PreparedArtifact> execute_easy_chat_data(const EasyChatDataOperation& eas
     auto artifacts = easy_chat_data::assemble_catalog(
         easy_operation,
         std::span<const std::vector<std::byte>>(members.value().data(), members.value().size()),
-        codec::sha1_hex(archive_bytes.value()->bytes()), species_by_native_id,
-        context.source_owner->sha1());
+        species_by_native_id);
     if (!artifacts)
         return Result<PreparedArtifact>::failure(artifacts.error());
     auto catalog_bytes = codec::encode_lua_data(artifacts.value().catalog);
-    auto provenance_bytes = codec::encode_lua_data(artifacts.value().provenance);
-    if (!catalog_bytes || !provenance_bytes)
-        return Result<PreparedArtifact>::failure(!catalog_bytes ? catalog_bytes.error()
-                                                                : provenance_bytes.error());
+    if (!catalog_bytes)
+        return Result<PreparedArtifact>::failure(catalog_bytes.error());
     std::vector<PreparedOutput> outputs;
     std::vector<std::string> output_paths;
     const auto append_output =
@@ -2004,14 +1990,6 @@ Result<PreparedArtifact> execute_easy_chat_data(const EasyChatDataOperation& eas
                                   make_buffer(catalog_bytes.value(), context.accounting));
     if (!appended)
         return Result<PreparedArtifact>::failure(appended.error());
-    appended = append_output(easy_operation.provenance_output.path,
-                             make_buffer(provenance_bytes.value(), context.accounting));
-    if (!appended)
-        return Result<PreparedArtifact>::failure(appended.error());
-    appended = append_output(easy_operation.marker_output.path,
-                             make_buffer(artifacts.value().marker, context.accounting));
-    if (!appended)
-        return Result<PreparedArtifact>::failure(appended.error());
     OperationResult result{std::monostate{}};
     auto valid_paths = validate_operation_result_paths(result, output_paths);
     if (!valid_paths)
@@ -2022,7 +2000,6 @@ Result<PreparedArtifact> execute_easy_chat_data(const EasyChatDataOperation& eas
 struct LoadedPokedexArchives final {
     std::array<std::pair<storage::ImmutableBuffer, std::vector<std::vector<std::byte>>>, 7> loaded;
     pokedex_data::Archives archives;
-    std::vector<pokedex_data::ArchiveInput> inputs;
 };
 
 static Result<LoadedPokedexArchives>
@@ -2068,22 +2045,6 @@ load_pokedex_archives(const PokedexDataOperation& pokedex_operation,
                                       loaded.loaded[2].second, loaded.loaded[3].second,
                                       loaded.loaded[4].second, loaded.loaded[5].second,
                                       loaded.loaded[6].second};
-    const auto make_input =
-        [](const std::string& path,
-           const std::pair<storage::ImmutableBuffer, std::vector<std::vector<std::byte>>>& loaded) {
-            return pokedex_data::ArchiveInput{path, codec::sha1_hex(loaded.first->bytes()),
-                                              static_cast<std::uint32_t>(loaded.second.size())};
-        };
-    auto& inputs = loaded.inputs;
-    inputs = std::vector<pokedex_data::ArchiveInput>{
-        make_input(pokedex_operation.measures_base_path, loaded.loaded[0]),
-        make_input(pokedex_operation.measures_origin_path, loaded.loaded[1]),
-        make_input(pokedex_operation.slider_path, loaded.loaded[2]),
-        make_input(pokedex_operation.habitat_path, loaded.loaded[3]),
-        make_input(pokedex_operation.johto_inverse_path, loaded.loaded[4]),
-        make_input(pokedex_operation.portrait_y_path, loaded.loaded[5]),
-        make_input(pokedex_operation.portrait_y_alt_path, loaded.loaded[6]),
-    };
     return Result<LoadedPokedexArchives>::success(std::move(loaded));
 }
 
@@ -2118,16 +2079,12 @@ Result<PreparedArtifact> execute_pokedex_data(const PokedexDataOperation& pokede
                                              loaded.loaded[4].second, loaded.loaded[5].second,
                                              loaded.loaded[6].second};
     auto& archives = loaded.archives;
-    auto& inputs = loaded.inputs;
-    auto artifacts = pokedex_data::assemble_catalog(pokedex_operation, archives, inputs, species,
-                                                    context.source_owner->sha1());
+    auto artifacts = pokedex_data::assemble_catalog(pokedex_operation, archives, species);
     if (!artifacts)
         return Result<PreparedArtifact>::failure(artifacts.error());
     auto catalog_bytes = codec::encode_lua_data(artifacts.value().catalog);
-    auto provenance_bytes = codec::encode_lua_data(artifacts.value().provenance);
-    if (!catalog_bytes || !provenance_bytes)
-        return Result<PreparedArtifact>::failure(!catalog_bytes ? catalog_bytes.error()
-                                                                : provenance_bytes.error());
+    if (!catalog_bytes)
+        return Result<PreparedArtifact>::failure(catalog_bytes.error());
     OperationResult result{artifacts.value().projection};
     std::vector<PreparedOutput> outputs;
     std::vector<std::string> output_paths;
@@ -2145,14 +2102,6 @@ Result<PreparedArtifact> execute_pokedex_data(const PokedexDataOperation& pokede
     };
     auto appended = append_output(pokedex_operation.catalog_output.path,
                                   make_buffer(catalog_bytes.value(), context.accounting));
-    if (!appended)
-        return Result<PreparedArtifact>::failure(appended.error());
-    appended = append_output(pokedex_operation.provenance_output.path,
-                             make_buffer(provenance_bytes.value(), context.accounting));
-    if (!appended)
-        return Result<PreparedArtifact>::failure(appended.error());
-    appended = append_output(pokedex_operation.marker_output.path,
-                             make_buffer(artifacts.value().marker, context.accounting));
     if (!appended)
         return Result<PreparedArtifact>::failure(appended.error());
     auto valid_paths = validate_operation_result_paths(result, output_paths);

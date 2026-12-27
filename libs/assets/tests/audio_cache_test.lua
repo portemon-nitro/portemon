@@ -23,7 +23,6 @@ local function auditProblem(cache)
 end
 
 function T.constants_and_layout_paths_follow_the_contract()
-  Assert.equal(AudioCache.FORMAT, DerivedAssetContract.audio.cacheFormat)
   Assert.equal(AudioCache.INDEX_SCHEMA, DerivedAssetContract.audio.indexSchema)
   Assert.equal(AudioCache.SEQUENCE_SCHEMA, DerivedAssetContract.audio.sequenceSchema)
   Assert.equal(AudioCache.BANK_SCHEMA, DerivedAssetContract.audio.bankSchema)
@@ -36,10 +35,6 @@ function T.constants_and_layout_paths_follow_the_contract()
   local key = AudioFixture.key(1)
   Assert.equal(AudioCache.samplePath(key), "data/generated/audio/samples/" .. key .. ".pcm16le")
   Assert.equal(AudioCache.sampleMetadataPath(key), "data/generated/audio/sample-metadata/" .. key .. ".lua")
-end
-
-function T.marker_combines_format_rom_and_dependency_identity()
-  Assert.equal(AudioCache.marker("rom-sha", "dep-sha"), "g4-audio-cache-v1:rom-sha:dep-sha")
 end
 
 function T.complete_artifact_passes_the_audit()

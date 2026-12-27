@@ -6,27 +6,6 @@
 
 local PokedexSources = {}
 
-PokedexSources.provenance = {
-  decompRevision = "ctrl-cheeb-del/pokeheartgold@6d2947303134256e90144b6aaedc5c3cf6e92a568",
-  symbols = {
-    "filesystem.mk",
-    "include/constants/filesystem_files_def.h",
-    "src/application/pokedex/pokedex_screen_setup.c",
-    "src/application/pokedex/pokedex_main_seq.c",
-    "src/application/pokedex/pokedex_sprites.c",
-    "src/application/pokedex/pokedex_area_sprites.c",
-    "src/application/pokedex/pokedex_size_check.c",
-    "src/application/pokedex/pokedex_forms.c",
-    "src/application/pokedex/pokedex_entry_popup.c",
-    "src/application/pokedex/pokedex_windows.c",
-    "asm/pokedex_rodata.s",
-    "src/dex_mon_measures.c",
-    "src/application/pokedex/pokedex_text_util.c",
-    "src/pokemon.c",
-    "src/application/pokedex/pokedex_app.c",
-  },
-}
-
 PokedexSources.versions = { heartgold = true, soulsilver = true }
 
 -- Presentation pages the compiler must close, in staging order.

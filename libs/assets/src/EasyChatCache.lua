@@ -9,7 +9,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 
 local EasyChatCache = {}
 
-EasyChatCache.FORMAT = Contract.easyChat.cacheFormat
 EasyChatCache.CATALOG_SCHEMA = Contract.easyChat.catalogSchema
 EasyChatCache.SCHEMA = Contract.easyChat.schema
 
@@ -30,15 +29,6 @@ end
 
 function EasyChatCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
--- The native easy-chat-data operation publishes these two beside the catalog.
-function EasyChatCache.dataMarkerPath()
-  return DATA_DIR .. "/data.complete"
-end
-
-function EasyChatCache.dataProvenancePath()
-  return DATA_DIR .. "/data.provenance.lua"
 end
 
 ---@param node unknown

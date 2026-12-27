@@ -6,7 +6,6 @@
 // FieldMessageTokenizer record shapes including raw unit lists.
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/producer/ui/messages.hpp"
 
@@ -239,12 +238,10 @@ struct CatalogAssembler final {
     Tokenizer tokenizer;
     std::vector<messages::Glyph> glyphs;
     std::vector<messages::TextControl> controls;
-    std::vector<LiteralValue> dependencies;
     std::map<std::uint32_t, std::vector<messages::LabeledMessage>> decoded_banks;
 
     CatalogAssembler(const EasyChatDataOperation& operation_arg,
                      std::span<const std::vector<std::byte>> members_arg,
-                     std::string_view archive_sha1,
                      const std::map<std::uint32_t, std::string>& species_arg)
         : operation(operation_arg), members(members_arg), species_by_native_id(species_arg) {
         glyphs.reserve(operation.glyphs.size());
@@ -257,13 +254,6 @@ struct CatalogAssembler final {
             tokenizer.control_names[control.code] = control.name;
             controls.push_back(messages::TextControl{control.code, control.name});
         }
-
-        dependencies.push_back(
-            literal_string(operation.cache_format + ":" + operation.catalog_schema));
-        dependencies.push_back(literal_record({
-            {"role", literal_string("message-archive")},
-            {"sha1", literal_string(std::string(archive_sha1))},
-        }));
     }
 
     Result<std::vector<LiteralValue>> decode_bank(std::uint32_t bank_id,
@@ -286,10 +276,6 @@ struct CatalogAssembler final {
             return Result<std::vector<LiteralValue>>::failure(
                 invalid("easy-chat message bank is absent from its archive"));
         const auto& member = members[bank_id];
-        dependencies.push_back(literal_record({
-            {"role", literal_string("message-bank-" + std::to_string(bank_id))},
-            {"sha1", literal_string(codec::sha1_hex(member))},
-        }));
         auto decoded = messages::decode_labeled_bank(member, glyphs, controls);
         if (!decoded)
             return Result<std::vector<LiteralValue>>::failure(decoded.error());
@@ -565,8 +551,7 @@ struct CatalogAssembler final {
 
     Result<Artifacts> finish(std::vector<LiteralValue> words, std::vector<LiteralValue> templates,
                              std::vector<LiteralValue> groups, std::vector<LiteralValue> initials,
-                             LiteralValue interface_value, SimpleSections simple,
-                             std::string_view rom_sha1) {
+                             LiteralValue interface_value, SimpleSections simple) {
         LiteralValue catalog = literal_record({
             {"schema", literal_string(operation.catalog_schema)},
             {"versionId", literal_string(operation.version_id)},
@@ -583,44 +568,17 @@ struct CatalogAssembler final {
             {"gridCells", literal_array(std::move(simple.grid_cells))},
         });
 
-        LiteralValue provenance = literal_record({
-            {"schema", literal_string(operation.catalog_schema)},
-            {"cacheFormat", literal_string(operation.cache_format)},
-            {"family", literal_string("easy-chat-data")},
-            {"versionId", literal_string(operation.version_id)},
-            {"versionRomSha1", literal_string(std::string(rom_sha1))},
-            {"source", operation.provenance_source},
-            {"dependencies", literal_array(std::move(dependencies))},
-        });
-        auto encoded = codec::encode_lua_data(provenance);
-        if (!encoded)
-            return Result<Artifacts>::failure(encoded.error());
-        const std::string dependency_hash =
-            codec::sha1_hex(std::as_bytes(std::span(encoded.value())));
-        auto provenance_table = std::make_shared<LiteralValue::Table>();
-        {
-            const auto* owner = std::get_if<LiteralValue::TableOwner>(&provenance.value);
-            provenance_table->entries = (*owner)->entries;
-        }
-        provenance_table->entries.push_back(
-            {LiteralKey{std::string("dependencyHash")}, literal_string(dependency_hash)});
-        LiteralValue provenance_final{LiteralValue::TableOwner(std::move(provenance_table))};
-        return Result<Artifacts>::success(Artifacts{
-            std::move(catalog),
-            std::move(provenance_final),
-            operation.cache_format + ":" + std::string(rom_sha1) + ":" + dependency_hash,
-        });
+        return Result<Artifacts>::success(Artifacts{std::move(catalog)});
     }
 };
 
 } // namespace
 
-Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
-                                   std::span<const std::vector<std::byte>> members,
-                                   std::string_view archive_sha1,
-                                   const std::map<std::uint32_t, std::string>& species_by_native_id,
-                                   std::string_view rom_sha1) {
-    CatalogAssembler assembler(operation, members, archive_sha1, species_by_native_id);
+Result<Artifacts>
+assemble_catalog(const EasyChatDataOperation& operation,
+                 std::span<const std::vector<std::byte>> members,
+                 const std::map<std::uint32_t, std::string>& species_by_native_id) {
+    CatalogAssembler assembler(operation, members, species_by_native_id);
     auto words = assembler.build_words();
     if (!words)
         return Result<Artifacts>::failure(words.error());
@@ -641,7 +599,7 @@ Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
     auto simple = assembler.build_simple_sections();
     return assembler.finish(std::move(words).value(), std::move(templates).value(),
                             std::move(groups).value(), std::move(initials).value(),
-                            std::move(interface_value).value(), std::move(simple), rom_sha1);
+                            std::move(interface_value).value(), std::move(simple));
 }
 
 } // namespace portemon::runtime::producer::easy_chat_data

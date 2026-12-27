@@ -280,7 +280,6 @@ end
 function Fixture.bundle()
   local key = AudioFixture.key(1)
   local bundle = {
-    marker = AudioCache.marker("rom-sha", "radio-audio-fixture"),
     index = Fixture.index(),
     sequences = {},
     banks = {},

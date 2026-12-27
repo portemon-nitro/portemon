@@ -3,9 +3,8 @@
 // romdump/src/digest/ui/PokedexCatalogCompiler.lua: dex source tables
 // (measures, orders, slider, habitats, inverse, portrait heights)
 // decode and normalize through the supplied selections, species and
-// form joins read the typed mon-catalog facts, and the catalog,
-// provenance, marker and compact Pokedex projection stay deep-equal
-// to the Lua oracle. Presentation pages and images are not this
+// form joins read the typed mon-catalog facts, and the catalog and compact
+// Pokedex projection stay deep-equal to the Lua oracle. Presentation pages and images are not this
 // owner's concern.
 #pragma once
 
@@ -29,12 +28,6 @@ struct SpeciesFacts final {
     std::vector<std::uint32_t> form_ids;
 };
 
-struct ArchiveInput final {
-    std::string path;
-    std::string sha1;
-    std::uint32_t member_count = 0;
-};
-
 struct Archives final {
     std::span<const std::vector<std::byte>> measures_base;
     std::span<const std::vector<std::byte>> measures_origin;
@@ -47,15 +40,11 @@ struct Archives final {
 
 struct Artifacts final {
     LiteralValue catalog;
-    LiteralValue provenance;
-    std::string marker;
     PokedexResult projection;
 };
 
-[[nodiscard]] Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation,
-                                                 const Archives& archives,
-                                                 const std::vector<ArchiveInput>& inputs,
-                                                 const std::map<std::string, SpeciesFacts>& species,
-                                                 std::string_view rom_sha1);
+[[nodiscard]] Result<Artifacts>
+assemble_catalog(const PokedexDataOperation& operation, const Archives& archives,
+                 const std::map<std::string, SpeciesFacts>& species);
 
 } // namespace portemon::runtime::producer::pokedex_data

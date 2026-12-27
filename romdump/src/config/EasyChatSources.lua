@@ -16,11 +16,6 @@
 
 local EasyChatSources = {}
 
-EasyChatSources.provenance = {
-  romAudit = "retail ROM",
-  rom = { sha1 = "same per-version validated source manifests" },
-}
-
 EasyChatSources.versions = { heartgold = true, soulsilver = true }
 
 -- (bank, base, count) dictionary layout (src/easy_chat.c).

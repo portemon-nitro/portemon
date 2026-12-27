@@ -5,7 +5,6 @@
 // gender-invalid empty height slots.
 #include "runtime/src/producer/ui/pokedex_data.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 
 #include <algorithm>
@@ -79,11 +78,6 @@ struct OutdoorRect final {
     std::uint32_t y = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-};
-
-struct ProvenanceParts final {
-    LiteralValue provenance;
-    std::string marker;
 };
 
 LiteralValue literal_string_array(const std::vector<std::string>& values) {
@@ -1051,56 +1045,6 @@ struct Assembler final {
         }));
     }
 
-    [[nodiscard]] Result<ProvenanceParts> build_provenance(const std::vector<ArchiveInput>& inputs,
-                                                           std::string_view rom_sha1) {
-        std::vector<LiteralValue> input_records;
-        input_records.reserve(inputs.size());
-        for (const ArchiveInput& input : inputs) {
-            input_records.push_back(literal_record({
-                {"path", literal_string(input.path)},
-                {"sha1", literal_string(input.sha1)},
-                {"members", literal_number(input.member_count)},
-            }));
-        }
-        LiteralValue provenance = literal_record({
-            {"schema", literal_string(operation.catalog_schema)},
-            {"cacheFormat", literal_string(operation.cache_format)},
-            {"versionId", literal_string(operation.version_id)},
-            {"versionRomSha1", literal_string(std::string(rom_sha1))},
-            {"source", operation.provenance_source},
-            {"inputs", literal_array(std::move(input_records))},
-            {"dependencies", literal_array({literal_string("mon-catalog:global")})},
-        });
-        auto encoded_provenance = codec::encode_lua_data(provenance);
-        if (!encoded_provenance)
-            return Result<ProvenanceParts>::failure(encoded_provenance.error());
-        const std::string dependency_hash =
-            codec::sha1_hex(std::as_bytes(std::span(encoded_provenance.value())));
-        // The stored provenance record carries the hash and marker fields
-        // the oracle sink attaches before hashing is recomputed? No: the
-        // oracle hashes the provenance WITHOUT dependencyHash/marker
-        // (hashLua(provenance) precedes attaching both). Rebuild with the
-        // hash appended in field order, matching the oracle record shape.
-        const auto append_field = [&provenance](std::string key, LiteralValue value) {
-            const auto* table = std::get_if<LiteralValue::TableOwner>(&provenance.value);
-            if (table == nullptr || !*table)
-                return false;
-            auto rebuilt = std::make_shared<LiteralValue::Table>();
-            rebuilt->entries = (*table)->entries;
-            rebuilt->entries.push_back({LiteralKey{std::move(key)}, std::move(value)});
-            provenance = LiteralValue{LiteralValue::TableOwner(std::move(rebuilt))};
-            return true;
-        };
-        if (!append_field("dependencyHash", literal_string(dependency_hash)))
-            return Result<ProvenanceParts>::failure(invalid("pokedex provenance is malformed"));
-        const std::string marker =
-            operation.cache_format + ":" + std::string(rom_sha1) + ":" + dependency_hash;
-        if (!append_field("marker", literal_string(marker)))
-            return Result<ProvenanceParts>::failure(invalid("pokedex provenance is malformed"));
-
-        return Result<ProvenanceParts>::success(ProvenanceParts{std::move(provenance), marker});
-    }
-
     [[nodiscard]] PokedexResult build_projection() {
         PokedexResult projection;
         projection.native_language = operation.language;
@@ -1142,9 +1086,7 @@ struct Assembler final {
 } // namespace
 
 Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const Archives& archives,
-                                   const std::vector<ArchiveInput>& inputs,
-                                   const std::map<std::string, SpeciesFacts>& species,
-                                   std::string_view rom_sha1) {
+                                   const std::map<std::string, SpeciesFacts>& species) {
     Assembler assembler{operation, archives, species};
     if (auto step = assembler.check_archive_counts(); !step)
         return Result<Artifacts>::failure(step.error());
@@ -1169,13 +1111,7 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
     auto catalog = assembler.build_catalog();
     if (!catalog)
         return Result<Artifacts>::failure(catalog.error());
-    auto provenance = assembler.build_provenance(inputs, rom_sha1);
-    if (!provenance)
-        return Result<Artifacts>::failure(provenance.error());
-    auto projection = assembler.build_projection();
-    auto parts = std::move(provenance).value();
-    return Result<Artifacts>::success(Artifacts{std::move(catalog).value(),
-                                                std::move(parts.provenance),
-                                                std::move(parts.marker), std::move(projection)});
+    return Result<Artifacts>::success(
+        Artifacts{std::move(catalog).value(), assembler.build_projection()});
 }
 } // namespace portemon::runtime::producer::pokedex_data

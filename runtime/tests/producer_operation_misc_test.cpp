@@ -1218,8 +1218,8 @@ void dependency_artifact_contract_tests() {
 }
 
 template <typename ArrayEntries, typename Artifacts, typename StringField>
-void easy_chat_artifact_checks_tests(const std::string& rom_sha1, const ArrayEntries& array_entries,
-                                     const Artifacts& artifacts, const StringField& string_field) {
+void easy_chat_artifact_checks_tests(const ArrayEntries& array_entries, const Artifacts& artifacts,
+                                     const StringField& string_field) {
     if (artifacts) {
         const auto* words = array_entries(literal_field(artifacts.value().catalog, "words"));
         PORTEMON_CHECK(words != nullptr && words->size() == 3U);
@@ -1252,14 +1252,6 @@ void easy_chat_artifact_checks_tests(const std::string& rom_sha1, const ArrayEnt
         PORTEMON_CHECK(
             templates != nullptr && templates->size() == 1U &&
             std::get<double>(literal_field(templates->at(0).value, "wordCount")->value) == 2);
-        const auto* dependencies =
-            array_entries(literal_field(artifacts.value().provenance, "dependencies"));
-        PORTEMON_CHECK(dependencies != nullptr && dependencies->size() == 5U &&
-                       *string_field(dependencies->at(2).value, "role") == "message-bank-5" &&
-                       *string_field(dependencies->at(4).value, "role") == "message-bank-7");
-        const auto* hash = string_field(artifacts.value().provenance, "dependencyHash");
-        PORTEMON_CHECK(hash != nullptr &&
-                       artifacts.value().marker == "hgss-easy-chat-v1:" + rom_sha1 + ":" + *hash);
     }
 }
 
@@ -1267,7 +1259,6 @@ template <typename JoinUnits, typename MatMember, typename Sub>
 void easy_chat_rejects_tests(const producer::EasyChatDataOperation& operation,
                              const std::vector<std::vector<std::byte>>& members,
                              const std::map<std::uint32_t, std::string>& species,
-                             const std::string& archive_sha1, const std::string& rom_sha1,
                              const JoinUnits& join_units, const MatMember& mat_member,
                              const Sub& sub) {
     // Template slot overflow rejects the whole catalog.
@@ -1276,21 +1267,21 @@ void easy_chat_rejects_tests(const producer::EasyChatDataOperation& operation,
         overflow_members[6] = mat_member(
             {join_units(join_units(join_units({0x0041U}, sub(0x0100U, {0U})), sub(0x0100U, {1U})),
                         join_units(sub(0x0100U, {2U}), {0xffffU}))});
-        PORTEMON_CHECK(!producer::easy_chat_data::assemble_catalog(
-            operation, overflow_members, archive_sha1, species, rom_sha1));
+        PORTEMON_CHECK(
+            !producer::easy_chat_data::assemble_catalog(operation, overflow_members, species));
     }
     // A species identity absent from the catalog join rejects.
     {
         const std::map<std::uint32_t, std::string> short_species{{0U, "ZERO"}};
-        PORTEMON_CHECK(!producer::easy_chat_data::assemble_catalog(operation, members, archive_sha1,
-                                                                   short_species, rom_sha1));
+        PORTEMON_CHECK(
+            !producer::easy_chat_data::assemble_catalog(operation, members, short_species));
     }
     // A word-bank count mismatch rejects.
     {
         auto short_operation = operation;
         short_operation.word_banks = {{5U, 0U, 4U}};
-        PORTEMON_CHECK(!producer::easy_chat_data::assemble_catalog(
-            short_operation, members, archive_sha1, species, rom_sha1));
+        PORTEMON_CHECK(
+            !producer::easy_chat_data::assemble_catalog(short_operation, members, species));
     }
     // A truncated extended control rejects at bank decode.
     {
@@ -1298,8 +1289,8 @@ void easy_chat_rejects_tests(const producer::EasyChatDataOperation& operation,
         broken_members[5] = mat_member({{0xfffeU, 0x0201U, 0xffffU}});
         auto broken_operation = operation;
         broken_operation.word_banks = {{5U, 0U, 1U}};
-        PORTEMON_CHECK(!producer::easy_chat_data::assemble_catalog(
-            broken_operation, broken_members, archive_sha1, species, rom_sha1));
+        PORTEMON_CHECK(
+            !producer::easy_chat_data::assemble_catalog(broken_operation, broken_members, species));
     }
     // Profile validation rejects a tampered interface shape.
     {
@@ -1354,11 +1345,7 @@ void easy_chat_data_operation_tests() {
     producer::EasyChatDataOperation operation;
     operation.version_id = "heartgold";
     operation.messages_path = "a/0/2/7";
-    operation.cache_format = "hgss-easy-chat-v1";
     operation.catalog_schema = "hgss-easy-chat-catalog-v1";
-    operation.provenance_source =
-        literal_table({{producer::LiteralKey{std::string("romAudit")},
-                        producer::LiteralValue{std::string("retail ROM")}}});
     operation.glyphs = {{0x0041U, "A"}, {0x0042U, "B"}};
     operation.control_names = {{0x0100U, "STRVAR_1"}, {0x0201U, "PAUSE"}};
     operation.word_banks = {{5U, 0U, 3U}};
@@ -1386,9 +1373,6 @@ void easy_chat_data_operation_tests() {
     operation.avatar_choices = {{1U, 2U, 3U, 4U}};
     operation.avatar_rows = {{9U, 8U}};
     operation.catalog_output = producer::FileOutput{"data/generated/easy-chat/catalog.lua"};
-    operation.provenance_output =
-        producer::FileOutput{"data/generated/easy-chat/data.provenance.lua"};
-    operation.marker_output = producer::FileOutput{"data/generated/easy-chat/data.complete"};
     std::vector<std::vector<std::byte>> members(8U);
     members[5] = mat_member({
         join_units({0x0041U}, {0xfffeU, 0x0201U, 1U, 7U, 0xffffU}),
@@ -1399,11 +1383,8 @@ void easy_chat_data_operation_tests() {
                                         join_units(sub(0x0100U, {1U}), {0xffffU}))});
     members[7] = mat_member({{0x0042U, 0xffffU}});
     const std::map<std::uint32_t, std::string> species{{0U, "ZERO"}, {1U, "ONE"}};
-    const std::string archive_sha1(40U, 'c');
-    const std::string rom_sha1(40U, 'd');
     const auto assemble = [&]() {
-        return producer::easy_chat_data::assemble_catalog(operation, members, archive_sha1, species,
-                                                          rom_sha1);
+        return producer::easy_chat_data::assemble_catalog(operation, members, species);
     };
     const auto string_field = [](const producer::LiteralValue& record, std::string_view key) {
         const producer::LiteralValue* value = literal_field(record, key);
@@ -1419,9 +1400,8 @@ void easy_chat_data_operation_tests() {
     const auto artifacts = assemble();
     PORTEMON_CHECK(artifacts);
     PORTEMON_CHECK(producer::validate_profile(profile_with(producer::Operation{operation})));
-    easy_chat_artifact_checks_tests(rom_sha1, array_entries, artifacts, string_field);
-    easy_chat_rejects_tests(operation, members, species, archive_sha1, rom_sha1, join_units,
-                            mat_member, sub);
+    easy_chat_artifact_checks_tests(array_entries, artifacts, string_field);
+    easy_chat_rejects_tests(operation, members, species, join_units, mat_member, sub);
 }
 
 struct StepSpec final {

@@ -785,9 +785,7 @@ local function pokedexFamilies(version)
       parameters = {
         versionId = version.id,
         language = assert(MonSources.versionLanguages[version.id]),
-        cacheFormat = PokedexCache.FORMAT,
         catalogSchema = PokedexCache.CATALOG_SCHEMA,
-        provenanceSource = PokedexSources.provenance,
         measuresMemberCount = archives.measuresBase.memberCount,
         sliderMemberCount = archives.slider.memberCount,
         habitatMemberCount = archives.habitat.memberCount,
@@ -822,8 +820,6 @@ local function pokedexFamilies(version)
       },
       outputs = {
         catalog = { kind = "file", path = PokedexCache.catalogPath() },
-        provenance = { kind = "file", path = PokedexCache.dataProvenancePath() },
-        marker = { kind = "file", path = PokedexCache.dataMarkerPath() },
       },
       size = "normal",
     })

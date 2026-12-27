@@ -133,9 +133,7 @@ local function easyChatFamilies(version)
       },
       parameters = {
         versionId = version.id,
-        cacheFormat = EasyChatCache.FORMAT,
         catalogSchema = EasyChatCache.CATALOG_SCHEMA,
-        provenanceSource = EasyChatSources.provenance,
         charmap = martMessageCharmap(),
         wordBanks = EasyChatSources.wordBanks,
         templateBanks = EasyChatSources.logicalTemplateBanks,
@@ -171,8 +169,6 @@ local function easyChatFamilies(version)
       },
       outputs = {
         catalog = { kind = "file", path = EasyChatCache.catalogPath() },
-        provenance = { kind = "file", path = EasyChatCache.dataProvenancePath() },
-        marker = { kind = "file", path = EasyChatCache.dataMarkerPath() },
       },
       size = "normal",
     })

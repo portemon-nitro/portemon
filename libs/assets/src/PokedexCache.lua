@@ -9,7 +9,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 
 local PokedexCache = {}
 
-PokedexCache.FORMAT = Contract.pokedex.cacheFormat
 PokedexCache.CATALOG_SCHEMA = Contract.pokedex.catalogSchema
 PokedexCache.SCHEMA = Contract.pokedex.schema
 
@@ -30,15 +29,6 @@ end
 
 function PokedexCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
--- The native pokedex-data operation publishes these two beside the catalog.
-function PokedexCache.dataMarkerPath()
-  return DATA_DIR .. "/data.complete"
-end
-
-function PokedexCache.dataProvenancePath()
-  return DATA_DIR .. "/data.provenance.lua"
 end
 
 ---@param manifest table<string, unknown>
