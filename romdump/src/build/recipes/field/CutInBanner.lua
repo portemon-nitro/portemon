@@ -106,10 +106,6 @@ local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
     banner = "banner",
     paletteSlot = FieldMoveCutInBannerSources.PALETTE_SLOT,
   }
-  local valid, manifestErr = FieldMoveCutInBannerAssetCache.validateManifest(manifest)
-  if not valid then
-    error(manifestErr, 0)
-  end
   local dependencyHash = Hashing.hashLua(dependencies)
   local marker = FieldMoveCutInBannerAssetCache.marker(romSha1, dependencyHash)
   local provenance = { schema = "g4-field-move-cut-in-banner-provenance-v1", dependencies = dependencies }

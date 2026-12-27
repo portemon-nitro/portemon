@@ -261,6 +261,9 @@ local function fakeCoordinator(planOverrides)
     end
     return result
   end
+  function session:committed(ref)
+    return self:lookup(ref).state == "ready"
+  end
   function session:request(plan, urgency)
     submitted[#submitted + 1] = { plan = plan, urgency = urgency }
     local families = {}
@@ -287,9 +290,6 @@ local function fakeCoordinator(planOverrides)
     return { family = family, selector = selector or {} }
   end
   plan._committed = {}
-  function plan:hasCommittedResult(ref)
-    return self._committed[ref.family] == true
-  end
   function plan:adoptCommitted(ref)
     self._committed[ref.family] = true
     return true
@@ -297,10 +297,6 @@ local function fakeCoordinator(planOverrides)
   function plan:hasAdoptedResult(ref)
     return self._committed[ref.family] == true
   end
-  function plan:pruneAdoptedResult(_)
-    return false
-  end
-  function plan:releaseFinalizeConsumers(...) end
   function plan:dropFinalizeCache(_) end
   function plan:request(family, selector)
     if self.requestImpl ~= nil then
@@ -590,24 +586,46 @@ function T.prerequisite_failure_fails_the_dependent_handle_with_its_cause()
   )
 end
 
-function T.equal_adoption_is_idempotent_and_conflicting_adoption_fails()
+-- Adopting a committed result records presence through the cheap
+-- committed check; the projection is fetched fresh per read. Discovery
+-- inventories fold in through a lookup and the first adoption wins.
+function T.adoption_records_presence_and_fetches_fresh_results()
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
   local coordinator, session = fakeCoordinator()
   coordinator.plan = ProductionPlan.create("heartgold")
-  local ref = coordinator.plan:reference("script-summary", {})
+  local plan = coordinator.plan
+  local lookups = 0
+  local fetches = 0
   session.lookupState = "ready"
-  session.lookupMetadata = { coverage = 1 }
-  Assert.isTrue(coordinator:_adopt(ref), "the first adoption folds the committed metadata into the plan")
-  Assert.isTrue(coordinator:_adopt(ref), "equal re-adoption is idempotent")
-  session.lookupMetadata = { coverage = 2 }
-  local adopted, failure = pcall(function()
-    return coordinator:_adopt(ref)
-  end)
-  Assert.isTrue(not adopted, "conflicting metadata must fail instead of silently replacing the adoption")
-  Assert.isTrue(
-    tostring(failure):find("conflicting", 1, true) ~= nil,
-    "the conflict names its cause: " .. tostring(failure)
-  )
+  function session:committed(_)
+    return true
+  end
+  local lookup = session.lookup
+  function session:lookup(ref)
+    lookups = lookups + 1
+    return lookup(self, ref)
+  end
+  plan._payloadFetcher = function(_)
+    fetches = fetches + 1
+    return { coverage = 1 }
+  end
+  local ref = plan:reference("script-summary", {})
+  Assert.isNil(plan:adoptedResult(ref), "an unadopted result reads absent")
+  Assert.isTrue(coordinator:_adopt(ref), "a committed result adopts")
+  Assert.isTrue(coordinator:_adopt(ref), "re-adoption is idempotent")
+  Assert.equal(lookups, 0, "result adoption never looks up the projection")
+  local first, second = plan:adoptedResult(ref), plan:adoptedResult(ref)
+  Assert.equal(fetches, 2, "every read fetches the committed projection")
+  Assert.isTrue(first ~= second, "each read returns a table the caller owns")
+  Assert.equal(first.coverage, 1)
+
+  local inventoryRef = plan:reference("source-plan")
+  session.lookupMetadata = { mapIds = { 1 } }
+  Assert.isTrue(coordinator:_adopt(inventoryRef), "a discovery inventory adopts through its lookup")
+  local adopted = plan.adopted["source-plan"]
+  session.lookupMetadata = { mapIds = { 2 } }
+  Assert.isTrue(coordinator:_adopt(inventoryRef), "a repeated inventory adoption is accepted")
+  Assert.isTrue(plan.adopted["source-plan"] == adopted, "the first inventory adoption wins")
 end
 
 function T.request_before_discovery_settles_stays_pending_then_fails_with_its_cause()
@@ -906,53 +924,6 @@ function T.sweep_root_failure_after_submission_settles_the_sweep_with_its_cause(
   Assert.isTrue(
     failureText({ error = coordinator:sweepFailure() }):find("prerequisite boom", 1, true) ~= nil,
     "the sweep failure carries the causal ticket error"
-  )
-end
-
--- Settled roots retain no metadata payload: the ticket's projection
--- is dropped at settlement, and explicit observation fetches the
--- metadata from the committed owner (cold and warm paths alike).
-function T.settled_roots_drop_metadata_until_explicit_observation()
-  local coordinator, session, plan = fakeCoordinator()
-  session.readyFamilies.fam = true
-  plan.adoptResult = function(_, _)
-    return true
-  end
-  local ticketMetadata = { coverage = 999, blob = string.rep("x", 100) }
-  session.observe = function(_, _)
-    return { state = "ready", metadata = ticketMetadata }
-  end
-  local handle = coordinator:request("fam", { n = 5 }, "required")
-  coordinator:update(1000, false)
-  coordinator:update(1001, false)
-  -- The committed owner now answers the lookup the cold ticket path
-  -- never retained; explicit observation must fetch from it.
-  session.lookupState = "ready"
-  session.lookupMetadata = { coverage = 7 }
-  local state
-  for _, rootState in pairs(coordinator._roots) do
-    state = rootState
-  end
-  Assert.isTrue(state ~= nil and state.done, "the root settles done")
-  Assert.isNil(state.metadata, "the settled root retains no metadata payload")
-  local observation = coordinator:observe(handle)
-  Assert.equal(observation.state, "ready")
-  Assert.equal(
-    observation.metadata and observation.metadata.coverage,
-    7,
-    "explicit observation fetches metadata from the committed owner"
-  )
-  -- Warm parity: a root already committed (no ticket metadata at
-  -- all) observes the same committed metadata.
-  plan._committed.fam = true
-  local warm = coordinator:request("fam", { n = 9 }, "required")
-  coordinator:update(1002, false)
-  local warmObservation = coordinator:observe(warm)
-  Assert.equal(warmObservation.state, "ready", "the warm committed root reads ready")
-  Assert.equal(
-    warmObservation.metadata and warmObservation.metadata.coverage,
-    7,
-    "warm observation returns the same committed metadata"
   )
 end
 

@@ -96,7 +96,6 @@ end
 ---@field rootTicket userdata? ticket carrying this root, once submitted
 ---@field done boolean root fact committed and adopted
 ---@field failure table<string, unknown>|string|nil causal failure, retained for dependents
----@field metadata table<string, unknown>? never retained at rest; committed metadata is fetched on explicit observation
 ---@field _attemptedSettled integer?
 ---@field _attemptedAt number?
 
@@ -109,7 +108,6 @@ end
 ---@field handles ProductionSessionRequest[] sub-handles of a field composite
 ---@field logical ProductionSessionRequest? logical sub-handle of a field composite
 ---@field _ready boolean? terminal readiness latch for composite handles
----@field _readyMetadata table<string, unknown>? readiness projection for composite handles
 ---@field kind string
 ---@field key string semantic dedupe key
 ---@field selector table<string, unknown>
@@ -145,15 +143,7 @@ function ProductionSession:_committed(ref)
   if self.plan:hasAdoptedResult(ref) then
     return true
   end
-  -- Presence only: readiness polls must not decode and copy the
-  -- full metadata projection into Lua for every root. Adoption
-  -- into the plan still happens on the settlement and discovery
-  -- paths that call _adopt directly; the store refuses a second
-  -- result for the same job, so no conflict check is lost here.
-  if type(self.session.committed) == "function" then
-    return self.session:committed(ref) == true
-  end
-  return self:_adopt(ref)
+  return self.session:committed(ref) == true
 end
 
 ---@param ref table<string, unknown>
@@ -174,7 +164,6 @@ function ProductionSession:_rootState(ref)
       rootTicket = nil,
       done = false,
       failure = nil,
-      metadata = nil,
     }
     self._roots[key] = state
     if self._activeRoots == nil then
@@ -186,18 +175,14 @@ function ProductionSession:_rootState(ref)
 end
 
 -- Retire a settled root from the active polling set and release its
--- sweep in-flight slot. Settled roots keep only their minimal
--- terminal state (done/failure): the ticket's metadata projection
--- is dropped here, and explicit observation fetches the committed
--- metadata from the native owner instead. Native tickets are
--- dropped so their records are freed unless an outside holder
--- owns them.
+-- sweep in-flight slot. Settled roots keep only their minimal terminal
+-- state (done/failure); native tickets are dropped so their records are
+-- freed unless an outside holder owns them.
 ---@param state ProductionSessionRootState
 function ProductionSession:_deactivateRoot(state)
   state.rootTicket = nil
   state.tickets = {}
   state.submittedJobs = {}
-  state.metadata = nil
   if self._activeRoots ~= nil then
     self._activeRoots[state.key] = nil
   end
@@ -593,7 +578,6 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     for _, job in ipairs(submitJobs) do
       if job.finalize ~= nil then
         local jobRef = { family = job.family, selector = job.selector }
-        self.plan:releaseFinalizeConsumers(jobRef, job.depends or {})
         self.plan:dropFinalizeCache(jobRef)
       end
     end
@@ -848,7 +832,7 @@ function ProductionSession.new(options)
     if lookup == nil or lookup.state ~= "ready" then
       return nil
     end
-    return lookup.metadata
+    return lookup.metadata or {}
   end
   plan._payloadFetcher = fetchPayload
 
@@ -895,42 +879,32 @@ function ProductionSession.new(options)
   return coordinator
 end
 
--- Adopt one committed fact through a read-only lookup. Discovery metadata
--- folds into the plan's inventory; every other committed projection folds
--- in as an adopted result. Equal re-adoption is idempotent in the plan.
+-- Adopt one committed fact. Discovery metadata folds into the plan's
+-- inventory through a read-only lookup; every other family records
+-- committed presence only, and its projection is fetched on demand.
 ---@param ref table<string, unknown>
----@return boolean adoptedNow
+---@return boolean adopted
 function ProductionSession:_adopt(ref)
-  -- A committed presence marker (no metadata projection exists to
-  -- conflict) already proves adoption; metadata-bearing results still
-  -- re-adopt through the lookup so conflicting prints fail in the plan.
-  if not DISCOVERY_FAMILIES[ref.family] and self.plan:hasCommittedResult(ref) then
+  local discovery = DISCOVERY_FAMILIES[ref.family]
+  if not discovery and self.plan:hasAdoptedResult(ref) then
     return true
   end
   local status = self.session:status()
   if status == nil or status.state ~= "active" then
     return false
   end
-  local lookup = self.session:lookup(ref)
-  if lookup == nil or lookup.state ~= "ready" then
-    return false
-  end
-  local metadata = lookup.metadata
-  if metadata == nil then
-    -- Bundle definitions and monostate leaves commit without a Lua
-    -- metadata projection; their committed presence is the adoption.
-    if not DISCOVERY_FAMILIES[ref.family] then
-      self.plan:adoptCommitted(ref)
-      return true
+  if not discovery then
+    if not self.session:committed(ref) then
+      return false
     end
+    self.plan:adoptCommitted(ref)
+    return true
+  end
+  local lookup = self.session:lookup(ref)
+  if lookup == nil or lookup.state ~= "ready" or lookup.metadata == nil then
     return false
   end
-  if DISCOVERY_FAMILIES[ref.family] then
-    self.plan:adopt(ref.family, metadata)
-  else
-    self.plan:adoptResult(ref, metadata)
-    self.plan:pruneAdoptedResult(ref)
-  end
+  self.plan:adopt(ref.family, lookup.metadata)
   return true
 end
 
@@ -1356,23 +1330,8 @@ function ProductionSession:request(kind, key, urgency)
   return handle
 end
 
--- Fetch one committed root's metadata from the native owner on
--- explicit observation; settled roots retain no projection.
----@param ref table<string, unknown>
----@return table<string, unknown>?
-function ProductionSession:_committedMetadata(ref)
-  if self.session == nil or type(self.session.lookup) ~= "function" then
-    return nil
-  end
-  local lookup = self.session:lookup(ref)
-  if lookup == nil or lookup.state ~= "ready" then
-    return nil
-  end
-  return lookup.metadata
-end
-
 ---@param handle ProductionSessionRequest
----@return table<string, unknown> observation { state, error?, metadata? }
+---@return table<string, unknown> observation { state, error? }
 function ProductionSession:observe(handle)
   if type(handle) ~= "table" or self._closed then
     return { state = "pending" }
@@ -1384,7 +1343,7 @@ function ProductionSession:observe(handle)
     return self:_pollComposite(handle)
   end
   if handle._ready then
-    return { state = "ready", metadata = handle._readyMetadata }
+    return { state = "ready" }
   end
   local roots = handle._rootRefs
   if roots == nil and handle.scopeName == nil and handle.kind ~= nil then
@@ -1397,7 +1356,6 @@ function ProductionSession:observe(handle)
   -- Readiness is the conjunction of the handle's root continuations:
   -- every root must settle, and the first causal root failure settles
   -- the handle with that failure.
-  local metadata = nil
   for _, ref in ipairs(roots) do
     local state = self._roots ~= nil and self._roots[refKeyOf(ref)] or nil
     if state ~= nil and state.failure ~= nil then
@@ -1407,13 +1365,9 @@ function ProductionSession:observe(handle)
     if state == nil or not state.done then
       return { state = "pending" }
     end
-    if metadata == nil then
-      metadata = self:_committedMetadata(ref)
-    end
   end
   handle._ready = true
-  handle._readyMetadata = metadata
-  return { state = "ready", metadata = metadata }
+  return { state = "ready" }
 end
 
 ---@return table<string, unknown>|string|nil failure the first sweep failure, when present

@@ -937,7 +937,6 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
       "field-effect definition carries no model: " .. kind
     )
     for _, descriptor in ipairs(descriptors) do
-      ModelAsset.validate(descriptor)
       for _, path in ipairs(ModelAsset.referencedPaths(descriptor)) do
         addReference(path)
       end

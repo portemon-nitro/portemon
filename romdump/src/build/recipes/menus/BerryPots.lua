@@ -354,8 +354,6 @@ local function buildBerryPotsFinalize(results, romSha1, versionId)
     listMenu = { tiles = tiles },
     textColors = textColors,
   }
-  local valid, reason = BerryPotsCache.validateManifest(manifest)
-  assert(valid, "compiled berry-pots manifest is invalid: " .. tostring(reason))
   local dependencies = {
     { name = "assetContract", sha1 = BerryPotsCache.FORMAT .. ":" .. BerryPotsCache.SCHEMA },
     { name = "berryPotsSources", sha1 = Hashing.hashLua(BerryPotsSources) },

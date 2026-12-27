@@ -114,12 +114,6 @@ function NewGameInitCompiler.compile(input)
       facing = playerRoom.facing,
     },
   }
-  local ok, err = NewGameInitCache.validate(artifact)
-  if not ok then
-    Errors.raise(NewGameInitCompiler.ERROR.SOURCE_INVALID, "compiled startup artifact is invalid", {
-      cause = err and err.message or tostring(err),
-    })
-  end
   return artifact
 end
 

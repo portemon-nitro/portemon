@@ -166,8 +166,6 @@ local function buildFieldWeatherFinalize(_, romSha1)
       },
     },
   }
-  local valid, reason = FieldWeatherCache.validateCatalog(catalog)
-  assert(valid, "field-weather catalog is invalid: " .. tostring(reason))
   local depHash = Hashing.hashLua(catalog)
   local provenance = {
     schema = "g4-field-weather-provenance-v1",

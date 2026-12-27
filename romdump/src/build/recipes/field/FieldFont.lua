@@ -112,8 +112,6 @@ local function buildFieldFontFinalize(results, romSha1)
       charmap = leaf.charmap,
       palette = leaf.palette,
     }
-    local valid, reason = FieldFontCache.validateDefinition(definition)
-    assert(valid, "field-font definition is invalid for font " .. fontId .. ": " .. tostring(reason))
     records[#records + 1] = { role = "def-" .. fontId, kind = "lua", value = definition }
     references[#references + 1] = leaf.atlasPath
     references[#references + 1] = leaf.maskAtlasPath

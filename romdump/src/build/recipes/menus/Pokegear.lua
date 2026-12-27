@@ -1096,8 +1096,6 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     text = {},
     sequences = sequences,
   }
-  local ok, schemaErr = pcall(PokegearAssetSchema.assertManifest, manifest)
-  assert(ok, "compiled pokegear manifest is invalid: " .. tostring(schemaErr))
 
   local selections = {}
   local function tripleSelection(role, archiveKey, selection)

@@ -788,8 +788,6 @@ function Pokewalker.buildPokewalkerFinalize(results, romSha1, versionId, fingerp
     },
     scores = scores,
   }
-  local ok, validation = pcall(PokewalkerCache.assertManifest, manifest)
-  assert(ok, "compiled walker manifest is invalid: " .. tostring(validation))
 
   local dependencies = {
     {

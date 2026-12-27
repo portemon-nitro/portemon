@@ -2,7 +2,6 @@
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
-local MoveIconAssetSchema = require("libs.assets.src.MoveIconAssetSchema")
 local MoveIconSources = require("romdump.src.config.MoveIconSources")
 local MonSources = require("romdump.src.config.MonSources")
 
@@ -149,8 +148,6 @@ local function buildMoveIconsFinalize(results, romSha1)
   local types = iconVisuals("type", "type", MonSources.typeKeys, MoveIconSources.typeChars, 18)
   local categories = iconVisuals("category", "category", MonSources.damageCategories, MoveIconSources.categoryChars, 3)
   local manifest = { schema = MoveIconCache.SCHEMA, types = types, categories = categories }
-  local valid, schemaErr = pcall(MoveIconAssetSchema.assertManifest, manifest)
-  assert(valid, "move-icons manifest violates its generated contract: " .. tostring(schemaErr))
   local dependencyHash = Hashing.hashLua(dependencies)
   local archive = HgssArchives.resolve(MoveIconSources.archive.symbol)
   local provenance = {

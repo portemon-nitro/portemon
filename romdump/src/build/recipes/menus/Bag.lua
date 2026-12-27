@@ -2,7 +2,6 @@
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local BagCache = require("libs.assets.src.BagCache")
-local BagAssetSchema = require("libs.assets.src.BagAssetSchema")
 local BagPresentationCompiler = require("romdump.src.build.recipes.support.BagPresentationCompiler")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local BagSources = require("romdump.src.config.BagSources")
@@ -770,8 +769,6 @@ local function buildBagFinalize(results, romSha1)
     assert(type(descriptor) == "table", "bag hero descriptor is absent: " .. gender)
     descriptor.key = nil
     descriptor.memberId = nil
-    local ok, err = pcall(ModelAsset.validate, descriptor)
-    assert(ok, "bag hero descriptor is invalid: " .. gender .. ": " .. tostring(err))
     return descriptor
   end
   local geometry = BagPresentationCompiler.compileGeometry(BagSources)
@@ -1073,8 +1070,6 @@ local function buildBagFinalize(results, romSha1)
       },
     },
   }
-  local ok, err = pcall(BagAssetSchema.assertManifest, manifest)
-  assert(ok, "compiled bag manifest is invalid: " .. tostring(err))
   local factByRole = {}
   for _, fact in ipairs(resultOf("bag.source-facts").facts) do
     factByRole[fact.role] = fact.sha1

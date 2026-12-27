@@ -215,6 +215,9 @@ function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
   plan.version.sha1 = sha1
   Assert.deepEqual(plan:reference(ROOT), { family = ROOT, selector = {} },
     "new-game-init reference carries the empty selector")
+  plan._payloadFetcher = function(ref)
+    return session:lookup(ref).metadata or {}
+  end
   local leafRef = reference(LEAF)
   local pending, prerequisites = plan:request(ROOT)
   Assert.isNil(pending, "the root waits for its source leaf fact")
@@ -224,19 +227,23 @@ function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
   awaitReady(session, session:request(leafRequest, "required"))
   local metadata = session:lookup(leafRef).metadata
   Assert.isTrue(metadata ~= nil and metadata.facts ~= nil, "the source leaf projects its facts")
-  Assert.isTrue(plan:adoptResult(leafRef, metadata), "source fact adopts")
+  Assert.isTrue(plan:adoptCommitted(leafRef), "source fact adopts")
 
   local phase2 = assert(plan:request(ROOT), "the root finalizes once the leaf is adopted")
   local finalizeJob
+  local submitJobs = {}
   for _, job in ipairs(phase2.jobs) do
     if job.family == ROOT then
       finalizeJob = job
+    end
+    if not job.bundleMarker then
+      submitJobs[#submitJobs + 1] = job
     end
   end
   finalizeJob = assert(finalizeJob, "phase two carries the new-game-init finalizer job")
   Assert.isTrue(finalizeJob.finalize ~= nil, "the root carries its finalize payload")
   Assert.deepEqual(finalizeJob.depends, { leafRef }, "the root depends only on its source leaf")
-  awaitReady(session, session:request(phase2, "required"))
+  awaitReady(session, session:request({ roots = phase2.roots, jobs = submitJobs }, "required"))
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")

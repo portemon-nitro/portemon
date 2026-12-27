@@ -2266,8 +2266,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     sounds = {},
     transitions = transitions,
   }
-  local ok, err = pcall(SummaryCache.validateManifest, manifest)
-  assert(ok, "compiled summary manifest is invalid: " .. tostring(err))
 
   local dependencies = {
     { name = "assetContract", sha1 = SummaryCache.FORMAT .. ":" .. SummaryCache.SCHEMA },

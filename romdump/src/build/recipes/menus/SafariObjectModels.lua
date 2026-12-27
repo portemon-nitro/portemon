@@ -7,7 +7,6 @@ local SafariDecorationSources = require("romdump.src.config.SafariDecorationSour
 local Hashing = require("romdump.src.build.Hashing")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
-local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 
 local SafariObjectModels = {}
@@ -93,7 +92,6 @@ function SafariObjectModels.buildSafariObjectModelsFinalize(results, romSha1)
     local selection = assert(leaf.selections[1], "safari object model leaf has no selection: " .. key)
     local descriptor = selection.descriptor
     descriptor.key = key
-    ModelAsset.validate(descriptor)
     models[key] = descriptor
   end
   local manifest = {

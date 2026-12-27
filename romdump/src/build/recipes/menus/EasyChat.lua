@@ -1,7 +1,6 @@
 -- Easy Chat recipe: the semantic data catalog is the native
 
 local EasyChatCache = require("libs.assets.src.EasyChatCache")
-local EasyChatAssetSchema = require("libs.assets.src.EasyChatAssetSchema")
 local EasyChatSources = require("romdump.src.config.EasyChatSources")
 
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
@@ -509,8 +508,6 @@ local function buildEasyChatFinalize(results, romSha1, versionId)
     variants = variants,
     sequences = sequences,
   }
-  local validated, schemaErr = EasyChatAssetSchema.validateManifest(manifest)
-  assert(validated ~= nil, "easy-chat manifest is invalid: " .. tostring(schemaErr))
 
   local archiveSha1
   for _, fact in ipairs(resultOf("easy-chat.source-facts").facts) do

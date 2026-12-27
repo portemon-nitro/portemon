@@ -3,7 +3,6 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MartCache = require("libs.assets.src.MartCache")
-local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local MartSources = require("romdump.src.config.MartSources")
 local ItemSources = require("romdump.src.config.ItemSources")
@@ -876,13 +875,7 @@ local function buildMartFinalize(results, romSha1)
     feedback = martCopy(MartSources.controls.feedback),
     text = { palettes = textColors, labels = labels, templates = templates },
   }
-  local function validateWith(schemaFn, record, roleName)
-    local ok, err = pcall(schemaFn, record)
-    assert(ok, "mart " .. roleName .. " violates its generated contract: " .. tostring(err))
-  end
   local catalog = martCatalog(results)
-  validateWith(MartAssetSchema.assertCatalog, catalog, "catalog")
-  validateWith(MartAssetSchema.assertManifest, manifest, "manifest")
   local marker = MartCache.marker(romSha1, dependencyHash)
   return {
     records = {

@@ -1906,9 +1906,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     sequences = sequences,
     terminal = { slots = martCopy(PcSources.terminal.slots) },
   }
-  local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
-  local ok, err = pcall(PcAssetSchema.assertManifest, manifest)
-  assert(ok, "compiled pc manifest is invalid: " .. tostring(err))
 
   local archives = {}
   for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do

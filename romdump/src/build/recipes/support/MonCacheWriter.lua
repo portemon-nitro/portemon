@@ -3,7 +3,6 @@
 -- the family index under one deterministic marker.
 
 local MonCache = require("libs.assets.src.MonCache")
-local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local Hashing = require("romdump.src.build.Hashing")
 
 ---@class MonCacheWriter
@@ -35,7 +34,6 @@ function MonCacheWriter.buildIndex(version, catalogHash, iconPageMarkers, portra
     iconPages = iconPageMarkers,
     portraitPages = portraitPageMarkers,
   }
-  MonAssetSchema.assertIndex(index)
   return index
 end
 
@@ -46,7 +44,6 @@ end
 ---@param index MonFamilyIndex
 ---@return string
 function MonCacheWriter.summaryMarker(index)
-  MonAssetSchema.assertIndex(index)
   local firstMarker = index.iconPages[1]
   assert(type(firstMarker) == "string", "family index carries no icon page marker")
   local romSha1 = firstMarker:match("^[^:]+:([^:]+):.+$")

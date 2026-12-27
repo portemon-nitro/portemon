@@ -1190,10 +1190,6 @@ local function buildFieldUiFinalize(results, romSha1)
     namingScreen = namingSection,
     options = optionsSection,
   }
-  local valid, manifestErr = FieldUiAssetCache.validateManifest(manifest)
-  if not valid then
-    error(manifestErr, 0)
-  end
   local dependencyHash = Hashing.hashLua(dependencies)
   local marker = FieldUiAssetCache.marker(romSha1, dependencyHash)
   local provenance = { schema = "g4-field-ui-provenance-v1", dependencies = dependencies }

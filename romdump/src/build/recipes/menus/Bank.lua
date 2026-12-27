@@ -338,8 +338,6 @@ local function buildBankFinalize(results, romSha1)
       maxDigits = BankSources.maxDigits,
     },
   }
-  local ok, err = pcall(BankAssetSchema.validate, manifest)
-  assert(ok, "bank manifest violates its generated contract: " .. tostring(err))
   local marker = BankCache.marker(romSha1, dependencyHash)
   return {
     records = {

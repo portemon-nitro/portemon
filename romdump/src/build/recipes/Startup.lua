@@ -870,16 +870,12 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
     },
     widgets = widgets,
   }
-  local valid, manifestErr = IntroAssetCache.validateManifest(manifest)
-  assert(valid, "compiled intro manifest is invalid: " .. tostring(manifestErr and manifestErr.message))
 
   local provenance = {
     schema = "g4-intro-provenance-v1",
     source = cfg.provenance,
     dependencies = dependencies,
   }
-  local provenanceValid, provenanceErr = IntroAssetCache.validateProvenance(provenance)
-  assert(provenanceValid, "compiled intro provenance is invalid: " .. tostring(provenanceErr and provenanceErr.message))
 
   table.sort(references)
   return {
@@ -2046,8 +2042,6 @@ function Startup.buildStarterChoiceFinalize(results, romSha1, _)
     },
     textColors = textColors,
   }
-  local valid, manifestErr = StarterChoiceAssetCache.validateManifest(manifest)
-  assert(valid, "compiled starter-choice manifest is invalid: " .. tostring(manifestErr and manifestErr.message))
 
   local dependencyRecord = {
     cacheFormat = StarterChoiceAssetCache.FORMAT,

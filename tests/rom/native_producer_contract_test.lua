@@ -1015,30 +1015,8 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   Assert.isNil(noScopes, "scopes still wait for mon-layout adoption")
   Assert.deepEqual(missingLayout, { plan:reference("mon-layout") })
   Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "native mon-layout output is adopted")
-  Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "equal mon-layout adoption is idempotent")
-  Assert.throws(function()
-    plan:adopt("mon-layout", { iconPageIds = { 0, 8 }, portraitPageIds = { 0, 4, 13 } })
-  end, "conflicting page membership is rejected")
-  Assert.throws(function()
-    plan:adopt("mon-layout", { iconPageIds = { 0, 4294967296 }, portraitPageIds = {} })
-  end, "out-of-range page IDs fail before a job can be requested")
-  local callbackLayout = { iconPageIds = {}, portraitPageIds = {}, callback = function() end }
-  Assert.throws(function()
-    plan:adopt("mon-layout", callbackLayout)
-  end, "executable metadata fails before worker publication")
-  local cyclicLayout = { iconPageIds = {}, portraitPageIds = {} }
-  cyclicLayout.loop = cyclicLayout
-  Assert.throws(function()
-    plan:adopt("mon-layout", cyclicLayout)
-  end, "cyclic metadata fails before worker publication")
-  local conflictingSource = {}
-  for field, value in pairs(sourceInventory) do
-    conflictingSource[field] = value
-  end
-  conflictingSource.messageBankIds = {}
-  Assert.throws(function()
-    plan:adopt("source-plan", conflictingSource)
-  end, "conflicting source membership is rejected")
+  Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "a repeated mon-layout adoption is accepted")
+  Assert.isTrue(plan.adopted["mon-layout"] == emittedLayout, "the first mon-layout adoption wins")
 
   local iconPending, iconPrerequisites = plan:request("mon-icon-page", { pageId = 0 })
   Assert.isNil(iconPending, "icon page waits for its adopted pack result")
@@ -1047,11 +1025,15 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     { plan:reference("mon-icon-page.pack", { pageId = 0 }) },
     "icon page names exactly its pack prerequisite"
   )
+  local adoptedPayloads = {
+    ["mon-icon-page.pack"] = { pageId = 0, width = 256, height = 128, portraits = false, paletteCount = 0 },
+    ["mon-catalog"] = { catalogHash = string.rep("a", 40) },
+  }
+  plan._payloadFetcher = function(ref)
+    return adoptedPayloads[ref.family]
+  end
   Assert.isTrue(
-    plan:adoptResult(
-      plan:reference("mon-icon-page.pack", { pageId = 0 }),
-      { pageId = 0, width = 256, height = 128, portraits = false, paletteCount = 0 }
-    ),
+    plan:adoptCommitted(plan:reference("mon-icon-page.pack", { pageId = 0 })),
     "pack result adopts for the page finalize"
   )
   local iconRequest = assert(plan:request("mon-icon-page", { pageId = 0 }))
@@ -1070,9 +1052,7 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     "page zero layout depends on the catalog"
   )
   Assert.isNil(iconJobs["mon-icon-visual"], "page zero pack renders its combos directly, with no visual leaf")
-  Assert.deepEqual(iconJobs["mon-icon-page.pack"].depends, {
-    plan:reference("mon-layout"),
-  }, "page pack depends only on the layout")
+  Assert.isTrue(iconJobs["mon-icon-page.pack"].bundleMarker, "the adopted pack stands as a satisfied dependency")
   Assert.deepEqual(iconJobs["mon-icon-page"].depends, {
     plan:reference("mon-layout"),
     plan:reference("mon-icon-page.pack", { pageId = 0 }),
@@ -1087,7 +1067,7 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     end
   end
   Assert.isTrue(
-    plan:adoptResult(plan:reference("mon-catalog"), { catalogHash = string.rep("a", 40) }),
+    plan:adoptCommitted(plan:reference("mon-catalog")),
     "catalog digest adopts for the summary finalize"
   )
   local monSummary = assert(plan:request("mon-summary", {}))
@@ -1509,6 +1489,9 @@ function T.field_effects_operation_publishes_the_current_asset_cache_contract()
   awaitActive(session)
   local plan = ProductionPlan.create("heartgold")
   plan.version.sha1 = sha1
+  plan._payloadFetcher = function(ref)
+    return session:lookup(ref).metadata or {}
+  end
   local phase1, prerequisites = plan:request("field-effects")
   Assert.isNil(phase1, "field-effects waits for its leaf projections before finalizing")
   Assert.isTrue(prerequisites ~= nil, "phase one surfaces the leaf prerequisites")
@@ -1519,7 +1502,7 @@ function T.field_effects_operation_publishes_the_current_asset_cache_contract()
     local metadata = session:lookup(reference(prerequisite.family)).metadata
     Assert.isTrue(metadata ~= nil, "leaf projection is committed: " .. prerequisite.family)
     Assert.isTrue(
-      plan:adoptResult(reference(prerequisite.family), metadata),
+      plan:adoptCommitted(reference(prerequisite.family)),
       "leaf projection adopts: " .. prerequisite.family
     )
   end

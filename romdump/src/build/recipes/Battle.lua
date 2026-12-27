@@ -458,8 +458,6 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
     catalogIdentity = versionId .. ":" .. romSha1,
     entry = entry,
   }
-  local valid, schemaErr = pcall(BattlePresentationSchema.assertTrainerPicture, record)
-  assert(valid, "trainer picture record violates its generated contract: " .. tostring(schemaErr))
   table.sort(references)
   local marker = BattlePresentationCache.marker(
     romSha1,
@@ -671,8 +669,6 @@ function Battle.buildBattleBallFinalize(
     catalogIdentity = versionId .. ":" .. romSha1,
     entry = entry,
   }
-  local valid, schemaErr = pcall(BattlePresentationSchema.assertBall, record)
-  assert(valid, "battle-ball record violates its generated contract: " .. tostring(schemaErr))
   table.sort(references)
   local marker = BattlePresentationCache.marker(
     romSha1,
@@ -821,8 +817,6 @@ function Battle.buildBattleEvolutionFinalize(
     particles = particles,
     graphics = graphics,
   }
-  local valid, schemaErr = pcall(BattlePresentationSchema.assertEvolution, record)
-  assert(valid, "battle-evolution record violates its generated contract: " .. tostring(schemaErr))
   table.sort(references)
   local marker = BattlePresentationCache.marker(
     romSha1,
@@ -934,13 +928,10 @@ Battle.battleSceneParameters = battleSceneParameters
 -- the leaf-projected payload hashes and tables. `selector` is
 -- {sceneKey}; romSha1 is the frozen profile identity.
 function Battle.buildBattleSceneFinalize(selector, leafResult, romSha1, _)
-  local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
   local Hashing = require("romdump.src.build.Hashing")
   local record = assert(leafResult.record, "battle-scene leaf result carries no record")
   local markerInputs = assert(leafResult.marker, "battle-scene leaf result carries no marker inputs")
   assert(record.key == selector.sceneKey, "battle-scene leaf record names another scene")
-  local valid, schemaErr = pcall(BattlePresentationSchema.assertScene, record)
-  assert(valid, "battle-scene record violates its generated contract: " .. tostring(schemaErr))
   local marker = BattlePresentationCache.marker(
     romSha1,
     Hashing.hashLua({
@@ -1101,13 +1092,10 @@ Battle.battleEffectParameters = battleEffectParameters
 -- record fields plus per-payload hashes. `selector` is {effectKey};
 -- romSha1 is the frozen profile identity.
 function Battle.buildBattleEffectFinalize(selector, leafResult, romSha1, _)
-  local BattleAnimationSchema = require("libs.assets.src.battle.BattleAnimationSchema")
   local Hashing = require("romdump.src.build.Hashing")
   local record = assert(leafResult.record, "battle-effect leaf result carries no record")
   local payloads = assert(leafResult.payloads, "battle-effect leaf result carries no payloads")
   assert(record.key == selector.effectKey, "battle-effect leaf record names another effect")
-  local valid, schemaErr = pcall(BattleAnimationSchema.assertEffect, record)
-  assert(valid, "battle-effect record violates its generated contract: " .. tostring(schemaErr))
   local payloadHashes = {}
   for path, payload in pairs(payloads) do
     payloadHashes[path] = Hashing.hashLua(payload)

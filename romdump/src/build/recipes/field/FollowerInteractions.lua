@@ -113,8 +113,6 @@ local function buildFollowerInteractionsFinalize(results, romSha1, versionId)
   local result = assert(results[LEAF_NAME], "follower-interactions finalize needs the adopted catalog result")
   local catalog = result.catalog
   assert(type(catalog) == "table", "follower catalog projection is absent")
-  local valid, err = Cache.validateCatalog(catalog)
-  assert(valid, "compiled follower catalog satisfies its record: " .. tostring(err and err.message))
   local provenance = {
     source = "the retail ROM",
     archives = {

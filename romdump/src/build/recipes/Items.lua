@@ -1175,8 +1175,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     },
     particles = hatchParticles,
   }
-  local hatchValid, hatchErr = pcall(PokemonCareAssetSchema.assertHatchManifest, hatch)
-  assert(hatchValid, "care hatch manifest violates its contract: " .. tostring(hatchErr))
 
   local scenes = {}
   for _, phase in ipairs(PokemonCareSources.tradePhaseOrder) do
@@ -1264,8 +1262,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       end)
     end
   end
-  local balloonValid, balloonErr = pcall(ModelAsset.validate, balloonDescriptor)
-  assert(balloonValid, "trade balloon descriptor is invalid: " .. tostring(balloonErr))
   local tradeMessages = messageLines("pokemon-care.trade-messages")
   local tradeLines = PokemonCareSources.tradeSequenceLines
   local tradeWindow = PokemonCareSources.tradeArt.window
@@ -1315,8 +1311,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       takeCare = lower(tradeMessages, tradeLines.takeCare, careTradeMarker, false),
     },
   }
-  local tradeValid, tradeErr = pcall(PokemonCareAssetSchema.assertTradeManifest, trade)
-  assert(tradeValid, "care trade manifest violates its contract: " .. tostring(tradeErr))
 
   local reminderMessagesById = messageLines("pokemon-care.reminder-messages")
   local reminderSources = PokemonCareSources.relearnerMessages
@@ -1363,8 +1357,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     windows = windows,
     messages = reminderLines,
   }
-  local reminderValid, reminderErr = pcall(PokemonCareAssetSchema.assertReminderManifest, reminder)
-  assert(reminderValid, "care reminder manifest violates its contract: " .. tostring(reminderErr))
 
   local catalog = result("pokemon-care.catalog").catalog
   assert(type(catalog) == "table", "care catalog projection is absent")

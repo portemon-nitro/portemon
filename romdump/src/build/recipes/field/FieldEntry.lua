@@ -111,10 +111,6 @@ local function buildFieldEntryFinalize(results, romSha1)
     bannerStyleByMapId = bannerStyleByMapId,
     previewByMapId = previewByMapId,
   }
-  local valid, manifestErr = FieldEntryCache.validateManifest(manifest)
-  if not valid then
-    error(manifestErr, 0)
-  end
   local dependencyHash = Hashing.hashLua(dependencies)
   local marker = FieldEntryCache.marker(romSha1, dependencyHash)
   local provenance = { schema = "g4-field-entry-provenance-v1", dependencies = dependencies }

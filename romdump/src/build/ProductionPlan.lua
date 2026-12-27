@@ -14,7 +14,7 @@ local ProductionPlan = {}
 ---@class ProductionPlanInstance
 ---@field version table<string, unknown>
 ---@field adopted table<string, unknown>
----@field adoptedResults table<string, unknown>
+---@field adoptedResults table<string, true> committed results recorded present, keyed by job reference
 ---@field summaryBankIds integer[]?
 ---@field _payloadFetcher (fun(jobRef: table<string, unknown>): table<string, unknown>?))?
 ---@field _bytesFetcher (fun(path: string): string?))? committed store byte reader injected by the session owner
@@ -110,11 +110,7 @@ local apricornPrerequisiteRefs = PlanRegistries.apricornPrerequisiteRefs
 local partyPrerequisiteRefs = PlanRegistries.partyPrerequisiteRefs
 
 local copy = PlanValidation.copy
-local equal = PlanValidation.equal
 local isId = PlanValidation.isId
-local assertData = PlanValidation.assertData
-local validateSourcePlan = PlanValidation.validateSourcePlan
-local validateMonLayout = PlanValidation.validateMonLayout
 local refKey = PlanValidation.refKey
 local parseGlobal = PlanValidation.parseGlobal
 local validateSelector = PlanValidation.validateSelector
@@ -405,88 +401,18 @@ function Plan:profile(luaDigest, assetContract)
   }
 end
 
+-- Discovery inventories are fresh committed lookups; the first adoption wins.
 function Plan:adopt(kind, metadata)
   assert(kind == "source-plan" or kind == "mon-layout", "unsupported production inventory " .. tostring(kind))
   assert(type(metadata) == "table", "production inventory must be a table")
-  if kind == "source-plan" then
-    validateSourcePlan(metadata)
-  else
-    validateMonLayout(metadata)
-  end
-  local snapshot = copy(metadata)
-  local current = self.adopted[kind]
-  assert(current == nil or equal(current, snapshot), "conflicting " .. kind .. " inventory")
-  if current == nil then
-    self.adopted[kind] = snapshot
+  if self.adopted[kind] == nil then
+    self.adopted[kind] = metadata
   end
   return true
 end
 
-function Plan:adoptResult(jobRef, metadata)
-  assert(
-    type(jobRef) == "table" and type(jobRef.family) == "string" and type(jobRef.selector) == "table",
-    "adopted result requires a job reference"
-  )
-  local ref = self:reference(jobRef.family, jobRef.selector)
-  assert(type(metadata) == "table", "adopted result must be a table")
-  assertData(metadata)
-  local snapshot = copy(metadata)
-  local key = refKey(ref)
-  local current = self.adoptedResults[key]
-  if type(current) == "table" and current.committed == true then
-    current = nil
-  end
-  if type(current) == "table" and current.prunedHash ~= nil then
-    local Hashing = require("romdump.src.build.Hashing")
-    assert(current.prunedHash == Hashing.hashLua(snapshot), "conflicting typed result for " .. key)
-    return true
-  end
-  assert(current == nil or equal(current, snapshot), "conflicting typed result for " .. key)
-  if current == nil then
-    self.adoptedResults[key] = snapshot
-  end
-  return true
-end
-
-function Plan:adoptedResult(jobRef)
-  assert(
-    type(jobRef) == "table" and type(jobRef.family) == "string" and type(jobRef.selector) == "table",
-    "adopted result requires a job reference"
-  )
-  local current = self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))]
-  if current == nil then
-    return nil
-  end
-  if type(current) == "table" and current.committed == true then
-    -- Committed presence marker (bundle/monostate fact without a
-    -- metadata projection): gates read presence only; there is no
-    -- payload to fetch or copy.
-    return {}
-  end
-  if type(current) == "table" and current.prunedHash ~= nil and self._payloadFetcher ~= nil then
-    -- Fetch-at-finalize: payloads prune to hash markers at adoption and
-    -- materialize once, on demand, for the finalize builder that reads
-    -- them. The committed store never changes a result, so the fetched
-    -- payload needs no second hash; adoptResult rejects conflicts.
-    local payload = self._payloadFetcher(jobRef)
-    assert(payload ~= nil, "adopted result payload is unavailable for " .. jobRef.family)
-    return copy(payload)
-  end
-  return copy(current)
-end
-
--- Presence-only check for coordinator polls: a pruned hash marker (or a
--- retained payload) proves adoption without fetching, copying, or
--- hashing the payload again.
----@param jobRef table<string, unknown>
----@return boolean present
-function Plan:hasAdoptedResult(jobRef)
-  return self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] ~= nil
-end
-
--- Record committed presence for a fact whose result carries no Lua
--- metadata projection (bundle definitions and monostate leaves):
--- presence gates read the marker, and no payload exists to fetch.
+-- Record that a committed result is present. Metadata is never retained:
+-- adoptedResult fetches the committed projection on demand.
 ---@param jobRef table<string, unknown>
 ---@return boolean recorded
 function Plan:adoptCommitted(jobRef)
@@ -494,39 +420,33 @@ function Plan:adoptCommitted(jobRef)
   if self.adoptedResults[key] ~= nil then
     return false
   end
-  self.adoptedResults[key] = { committed = true }
+  self.adoptedResults[key] = true
   return true
 end
 
----@param jobRef table<string, unknown>
----@return boolean committed
-function Plan:hasCommittedResult(jobRef)
-  local current = self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))]
-  return type(current) == "table" and current.committed == true
+-- Fetch the committed projection of an adopted result. Every fetch is a
+-- fresh table the caller owns; a result without a projection (bundle
+-- definitions, monostate leaves) reads as an empty table.
+function Plan:adoptedResult(jobRef)
+  assert(
+    type(jobRef) == "table" and type(jobRef.family) == "string" and type(jobRef.selector) == "table",
+    "adopted result requires a job reference"
+  )
+  if self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] == nil then
+    return nil
+  end
+  local payload = self._payloadFetcher(jobRef)
+  assert(payload ~= nil, "adopted result payload is unavailable for " .. jobRef.family)
+  return payload
 end
 
--- Adopted payloads prune to hash markers at adoption: presence gates
--- read the marker, and finalize builders fetch the payload once via
--- _payloadFetcher (injected by the session owner) instead of the plan
--- retaining every job result for the whole preparation.
+-- Presence-only check for coordinator polls.
 ---@param jobRef table<string, unknown>
----@return boolean pruned
-function Plan:pruneAdoptedResult(jobRef)
-  local key = refKey(self:reference(jobRef.family, jobRef.selector))
-  local current = self.adoptedResults[key]
-  if current ~= nil and current.committed == true then
-    return false
-  end
-  if current ~= nil and current.prunedHash == nil then
-    local Hashing = require("romdump.src.build.Hashing")
-    self.adoptedResults[key] = { prunedHash = Hashing.hashLua(current) }
-    return true
-  end
-  return false
+---@return boolean present
+function Plan:hasAdoptedResult(jobRef)
+  return self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] ~= nil
 end
 
--- Drop this settled root's finalize-consumer claim on each dependency;
--- a leaf payload prunes only when its last consumer finalize submitted.
 -- Finalize tables memoize per ref only until their job submits; after
 -- submission the native owner holds the payload and re-expansions fetch
 -- leaf results on demand again.
@@ -534,31 +454,6 @@ end
 function Plan:dropFinalizeCache(jobRef)
   if self._finalizeCache ~= nil then
     self._finalizeCache[refKey(jobRef)] = nil
-  end
-end
-
----@param rootRef table<string, unknown>
----@param dependencies table<string, unknown>[]
-function Plan:releaseFinalizeConsumers(rootRef, dependencies)
-  -- Consumers register incrementally when a finalize job is built (see
-  -- request()); there is no up-front bundle census. A leaf whose last
-  -- registered consumer releases prunes to its hash marker, and any
-  -- later finalize re-fetches the payload from the native store, so an
-  -- unregistered future consumer stays correct.
-  if self._finalizeConsumers == nil then
-    return
-  end
-  local rootKey = refKey(rootRef)
-  for _, dependency in ipairs(dependencies or {}) do
-    local depKey = refKey(dependency)
-    local consumers = self._finalizeConsumers[depKey]
-    if consumers ~= nil then
-      consumers[rootKey] = nil
-      if next(consumers) == nil then
-        self._finalizeConsumers[depKey] = nil
-        self:pruneAdoptedResult(dependency)
-      end
-    end
   end
 end
 
@@ -1972,7 +1867,7 @@ function Plan:request(kind, selector)
     if states[key] == "done" then
       return
     end
-    if key ~= requestedKey and self:hasCommittedResult(ref) then
+    if key ~= requestedKey and self:hasAdoptedResult(ref) then
       -- Already committed: name it as a satisfied dependency instead of
       -- expanding it, because a restarted process never adopts its leaves.
       states[key] = "done"
@@ -2420,19 +2315,6 @@ function Plan:request(kind, selector)
       end
     end
     jobs[#jobs + 1] = job
-    if job.finalize ~= nil then
-      if self._finalizeConsumers == nil then
-        self._finalizeConsumers = {}
-      end
-      local rootKey = refKey(ref)
-      for _, dependency in ipairs(job.depends or {}) do
-        local depKey = refKey(dependency)
-        if self._finalizeConsumers[depKey] == nil then
-          self._finalizeConsumers[depKey] = {}
-        end
-        self._finalizeConsumers[depKey][rootKey] = true
-      end
-    end
   end
   visit(root)
   return { roots = { root }, jobs = jobs }

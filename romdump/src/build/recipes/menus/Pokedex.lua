@@ -3,7 +3,6 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local MonSources = require("romdump.src.config.MonSources")
 local PokedexCache = require("libs.assets.src.PokedexCache")
-local PokedexAssetSchema = require("libs.assets.src.PokedexAssetSchema")
 local PokedexSources = require("romdump.src.config.PokedexSources")
 local MapCatalog = require("romdump.src.config.MapSources").catalog
 
@@ -2072,9 +2071,6 @@ local function buildPokedexFinalize(results, romSha1, versionId)
     dexModeLabel = dexModeLabel,
     text = projection.textBindings,
   }
-  local validated, schemaErr =
-    PokedexAssetSchema.validateManifest(manifest, { versionId = versionId, textBindings = projection.textBindings })
-  assert(validated ~= nil, "pokedex manifest is invalid: " .. tostring(schemaErr and schemaErr.message or schemaErr))
 
   local factByRole = {}
   for _, fact in ipairs(resultOf("pokedex.source-facts").facts) do

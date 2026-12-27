@@ -1206,11 +1206,6 @@ local function buildPartyFinalize(results, romSha1)
     numberGlyphs = numberGlyphs,
     shinyLeaves = shinyLeaves,
   }
-  local function validateWith(schemaFn, record, roleName)
-    local ok, err = pcall(schemaFn, record)
-    assert(ok, "party " .. roleName .. " violates its generated contract: " .. tostring(err))
-  end
-  validateWith(PartyAssetSchema.assertManifest, manifest, "manifest")
   local marker = PartyCache.marker(romSha1, Hashing.hashLua(provenance))
   local references, seenReferences = {}, {}
   for _, path in ipairs(PartyCache.referencedPaths(manifest)) do

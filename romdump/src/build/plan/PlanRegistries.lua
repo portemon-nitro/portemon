@@ -554,7 +554,7 @@ for face = 0, 3 do
   VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.card-face-" .. face .. "-angle"
   VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.card-face-" .. face .. "-front"
 end
-for role in pairs(require("romdump.src.config.VoltorbFlipSources").tiles.memo) do
+for _, role in ipairs(sortedKeysOf(require("romdump.src.config.VoltorbFlipSources").tiles.memo)) do
   VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.memo-" .. role
 end
 for digit = 0, 9 do
@@ -569,7 +569,7 @@ end
 for digit = 0, 9 do
   VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.coin-digit-" .. digit
 end
-for role in pairs(require("romdump.src.config.VoltorbFlipSources").textInk) do
+for _, role in ipairs(sortedKeysOf(require("romdump.src.config.VoltorbFlipSources").textInk)) do
   VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.palette-" .. role
 end
 VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.messages"
