@@ -12,14 +12,16 @@ and compilation into portemon assets.
   source flags, and ROM-specific catalogs producer-side unless a generated asset has a
   concrete runtime/mod-facing semantic need for the fact.
 - `src/build` owns Lua production policy: `ProductionPlan` declares families, selectors,
-  prerequisites, and finalizers; `ProductionSession` is the coordinator demand adapter;
-  `CacheBuilder` is the headless scope driver that requests the declared closure over the
-  native session and waits for the flushed durable revision before claiming success. Native
-  operations under `runtime/` own format decoding and computation; recipes under
-  `src/build/recipes/` declare parameters, selections, and finalization only.
+  prerequisites, and finalizer builders; `ProductionSession` is the coordinator demand
+  adapter: it declares the graph to the native session once, builds finalizers in time
+  slices, and makes one `poll` per frame; `CacheBuilder` is the headless scope driver that
+  demands the declared closure and waits for the flushed durable revision before claiming
+  success. The native session owns the job graph, sweep, and readiness. Native operations
+  under `runtime/` own format decoding and computation; recipes under `src/build/recipes/`
+  declare parameters, selections, and finalization only.
 - `libs/codec` supplies generic binary primitives and `libs/nds` supplies reusable Nintendo
   format mechanics; HGSS-specific interpretation stays here.
-- Build-only source manifests and provenance belong here. Generated/mod-facing schemas belong
+- Build-only source manifests belong here. Generated/mod-facing schemas belong
   in `libs/assets` and must not need HGSS knowledge to interpret.
 
 ## Source evidence and vocabulary
@@ -49,10 +51,11 @@ and compilation into portemon assets.
   a recipe-only change reuses the verified native binary, a native-input or contract change
   refreshes the receipt through the standard runtime build.
 - Trust successful publication: ordinary warm reuse hydrates the native snapshot by identity
-  alone and never revalidates published payloads. Keep source/compiler validation and staged
-  publication checks strict on the producer path; reserve family validators and the exhaustive
-  audit for the explicit audit paths (`--check-derived-cache`, `DerivedCacheAudit`), never for
-  warm lookup, readiness, or boot.
+  alone and never revalidates published payloads. Finalizers do not schema-validate generated
+  output and there are no markers, provenance records, or dependency hashes. Keep source
+  validation strict on the producer path; family validators serve tests and the explicit
+  audit paths (`--check-derived-cache`, `DerivedCacheAudit`), never warm lookup, readiness,
+  or boot.
 - A real generated contract change updates the authoritative `DerivedAssetContract` identity
   in `libs/assets`; do not use contract versions as source-code revision counters.
 

@@ -61,19 +61,23 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   is not canonical until published and pinned. Until the first promotion the empty pin
   stands: a verified local installation is still reused without building, and a checkout
   source-builds only on a local miss or identity mismatch.
-- The native producer session is the sole authority for job admission, dependency closure,
-  committed facts, snapshot identity, and physical source/store lifetime. Lua planning mirrors
-  demand policy only; never copy native facts, readiness, or dependency edges into Lua. Job
-  publication is atomic: stage, validate the complete result, then commit; readers observe the
-  previous committed state until the commit lands.
+- The native producer session is the sole authority for the job graph, admission, dependency
+  closure, sweep order, readiness, committed facts, snapshot identity, and physical
+  source/store lifetime. Lua declares the graph once (`declare`, `sealScopes`), states demand
+  (`demand`, `setSweep`), reads one `poll` per frame, and answers the finalizer builds that poll
+  hands out with `finalize`; never copy native facts, readiness, or dependency edges into Lua.
+  The sealed graph is persisted in the snapshot under the generation identity and restored
+  with it. Job publication is atomic: stage, then commit; readers observe the previous
+  committed state until the commit lands. Generated output is not hashed or schema-validated
+  on the producer path.
 - Physical settlement, barrier acknowledgement, and heavy resident ownership are distinct
   lifetimes: dropping a front-end session handle cannot prove settlement (a strong settlement
   owner holds the shell until outstanding source I/O completes and its lease closes), and
   observing a ready barrier releases the heavy store without consuming another holder's right
   to acknowledge that same settlement.
 - Job identity is the family name plus the canonical selector encoding produced by the one
-  bridge encoder (`decode_job_ref_fields`); request, lookup, restore, and snapshot restore all
-  decode through it. Never fork a second encoding for any path. Legacy per-family selector
+  bridge encoder (`decode_job_ref_fields`); declare, demand, lookup, restore, and snapshot
+  restore all decode through it. Never fork a second encoding for any path. Legacy per-family selector
   encodings (`map:`, `cell:`, `script-member:`, `battle-ball:`, `audio-bank:`,
   `mon-icon-visual:`, and the other enumerated prefixes in the bridge decoder and
   `selector_value`) are persisted snapshot identity: do not rename or reshape them without a
@@ -87,5 +91,6 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   Do not add suppressions for whole warning classes; a named, justified
   single-check suppression is the widest exception.
 - Native operations receive the evaluated asset-contract/source-digest handshake from the
-  frozen launch receipt. Outputs must not embed source paths, physical IDs, or producer
-  provenance unless the asset contract itself requires the fact.
+  frozen launch receipt. Outputs carry no markers, provenance, or dependency hashes and must
+  not embed source paths or physical IDs unless the asset contract itself requires the fact;
+  the script generation marker and its key are the one exception.

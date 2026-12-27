@@ -43,14 +43,14 @@ Filesystem wrappers must propagate failed write, remove, rename, and create
 operations. Reporting success after persistence failed violates publication.
 
 Rebuildable cache output is the deliberate exception to "validate the complete
-stage" for external input: the producer validates the bytes it produces in
-memory, and the native snapshot is trusted once its atomic publication
-(stage, validate, commit) and persistence (write, close, replacement) report
-success. That output is not reopened, re-hashed, or semantically audited
-during play, because a damaged snapshot is detected by the next boot's normal
-input parsing and rebuilt from the verified source. This tolerance is scoped
-to generated cache persistence: saves, last-known-good user state, and bounded
-reads of external input keep the rules above.
+stage": the producer neither hashes nor schema-validates what it produces, and
+the native snapshot is trusted once its atomic publication (stage, commit) and
+persistence (write, close, replacement) report success. That output is not
+reopened, re-hashed, or semantically audited during play, because a damaged
+snapshot is detected by the next boot's normal input parsing and rebuilt from
+the verified source. This tolerance is scoped to generated cache persistence:
+saves, last-known-good user state, and bounded reads of external input keep the
+rules above.
 
 Stateful subsystems own busy and reentrancy rules. A protection or pin has one
 owner; shared protection needs explicit tokens/counting or a redesigned owner.
@@ -78,7 +78,7 @@ deleting user state by construction.
   versions describe formats and APIs, not compiler revisions.
 - Native publication is atomic at the store boundary: concurrent readers see
   the previous committed state or the new committed state, never a partial
-  stage. Handle lifetime (producer, session, store handle, source, ticket) is
+  stage. Handle lifetime (producer, session, store handle, source intake) is
   owned exactly once; retirement revokes new lookup immediately while
   already-issued bodies stay readable until their physical owner settles.
 - A generated-asset reader has one owner and one mode: a physical version root

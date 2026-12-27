@@ -41,9 +41,9 @@ contracts, not the Nintendo/HGSS source formats that produce them.
   ROM/source package.
 - Public/mod-facing fields must have a current semantic consumer. Do not preserve source
   trivia or add optional extension slots "for mods later".
-- Keep encoders/decoders and validators authoritative for producers and explicit audit.
-  Producers validate staged output before publication; explicit audit tooling may
-  revalidate published payloads. Normal runtime trusts successfully published current
+- Keep encoders/decoders and validators authoritative for tests and explicit audit. The
+  producer and its finalizers do not validate generated output; explicit audit tooling may
+  validate published payloads. Normal runtime trusts successfully published current
   artifacts and must not duplicate semantic validation: loaders return trusted
   records, and consumers assert only the fields they actually read.
 
