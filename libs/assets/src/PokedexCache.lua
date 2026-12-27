@@ -1,8 +1,7 @@
 -- Paths and readiness for the independently published Pokedex family. The
--- semantic data scope (catalog plus its provenance and completion marker)
--- and the presentation scope (manifest plus its images, provenance, and
--- completion marker) stage through non-overlapping owned files, so one
--- scope never erases the other. Trusted runtime loads check presence plus
+-- semantic data scope (catalog) and the presentation scope (manifest plus
+-- its images) stage through non-overlapping owned files, so one scope
+-- never erases the other. Trusted runtime loads check presence plus
 -- the current schema identity; whole-manifest validation stays with the
 -- producer writers, schema tests, and explicit audit.
 
@@ -33,36 +32,13 @@ function PokedexCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
 end
 
+-- The native pokedex-data operation publishes these two beside the catalog.
 function PokedexCache.dataMarkerPath()
   return DATA_DIR .. "/data.complete"
 end
 
-function PokedexCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param scope string "data" or "presentation"
----@return string
-function PokedexCache.provenancePath(scope)
-  assert(scope == "data" or scope == "presentation", "pokedex provenance scope must be data or presentation")
-  if scope == "data" then
-    return DATA_DIR .. "/data.provenance.lua"
-  end
-  return DATA_DIR .. "/presentation.provenance.lua"
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function PokedexCache.dataMarker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", PokedexCache.FORMAT, romSha1, dependencyHash)
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function PokedexCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", PokedexCache.FORMAT, romSha1, dependencyHash)
+function PokedexCache.dataProvenancePath()
+  return DATA_DIR .. "/data.provenance.lua"
 end
 
 ---@param manifest table<string, unknown>
@@ -89,45 +65,23 @@ local function hasPayload(cacheFs, path)
   return cacheFs:exists(path, "file")
 end
 
--- Producer/audit readiness for the data scope: the expected marker is
--- current and the catalog plus data provenance payloads are present. The
--- catalog's schema identity is trusted here; full validation stays with
--- the producer writer and schema tests.
+-- Audit readiness for the data scope: the catalog carries the current
+-- schema identity. Full validation stays with the producer writer and
+-- schema tests.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function PokedexCache.isDataReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or expectedMarker == "" then
-    return false
-  end
-  if cacheFs:read(PokedexCache.dataMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function PokedexCache.isDataReady(cacheFs)
   local catalog = cacheFs:loadLua(PokedexCache.catalogPath())
-  if type(catalog) ~= "table" or catalog.schema ~= PokedexCache.CATALOG_SCHEMA then
-    return false
-  end
-  return type(cacheFs:loadLua(PokedexCache.provenancePath("data"))) == "table"
+  return type(catalog) == "table" and catalog.schema == PokedexCache.CATALOG_SCHEMA
 end
 
--- Producer/audit readiness for the presentation scope: the expected
--- marker is current, the manifest carries the current schema, its
--- provenance is present, and every referenced asset file exists.
+-- Audit readiness for the presentation scope: the manifest carries the
+-- current schema and every referenced asset file exists.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function PokedexCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or expectedMarker == "" then
-    return false
-  end
-  if cacheFs:read(PokedexCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function PokedexCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(PokedexCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= PokedexCache.SCHEMA then
-    return false
-  end
-  if type(cacheFs:loadLua(PokedexCache.provenancePath("presentation"))) ~= "table" then
     return false
   end
   local ok, paths = pcall(PokedexCache.referencedPaths, manifest)

@@ -8,10 +8,6 @@
 
 local AlphInscriptionSources = {}
 
-AlphInscriptionSources.provenance = {
-  repo = "retail ROM",
-}
-
 AlphInscriptionSources.archive = {
   alias = "NARC_demo_legend",
   symbol = "NARC_demo_legend",

@@ -3,7 +3,6 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local BagCache = require("libs.assets.src.BagCache")
 local BagPresentationCompiler = require("romdump.src.build.recipes.support.BagPresentationCompiler")
-local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local BagSources = require("romdump.src.config.BagSources")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
@@ -23,10 +22,10 @@ end
 -- leaves realize the upper/lower pane surfaces (screen edits replay the
 -- audited count blocks, palette copies replay the pocket bank remaps);
 -- animation leaves realize the sprite visuals and selection clips; the
--- heroes compile through nitro.g3d.model; messages and provenance hash
--- through hgss.message_entries / hgss.source_facts. buildBagFinalize
--- assembles the geometry, text lowering, hero framing and the
--- manifest/provenance/marker emitted by the emit.bundle root.
+-- heroes compile through nitro.g3d.model; messages go through
+-- hgss.message_entries. buildBagFinalize assembles the geometry, text
+-- lowering, hero framing and the manifest emitted by the emit.bundle
+-- root.
 
 local function bagMember(path, memberId)
   return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
@@ -119,52 +118,6 @@ local function bagMoveEdits(count, origin)
     bagStampEdits(origin, edits)
   end
   return edits
-end
-
--- Provenance dependency reads in exact oracle order. Each row carries the
--- source-facts role (unique), the dependency record name/role, and the
--- fact source. The finalize builder zips rows with adopted fact hashes.
-local function bagFactSelections(archivePath, messagesPath, fontPath)
-  local rows = {}
-  local function add(role, source, depName, depRole)
-    rows[#rows + 1] = { role = role, source = source, depName = depName, depRole = depRole }
-  end
-  local function member(label, memberId, role)
-    add(role, bagMember(archivePath, memberId), label .. ":member:" .. memberId, role)
-  end
-  add("archive-narc", { kind = "rom_file", path = archivePath }, BagSources.archive.alias .. ":narc", nil)
-  member("bag_ui", BagSources.chars.upper, "upper-char")
-  member("bag_ui", BagSources.palettes.upper, "upper-palette")
-  member("bag_ui", BagSources.chars.lower, "lower-char")
-  member("bag_ui", BagSources.palettes.lower, "lower-palette")
-  for _, spec in ipairs(BagSources.screenRoles) do
-    member("bag_ui", spec.member, spec.role)
-  end
-  add("message-bank-10", bagMember(messagesPath, 10), "messages:member:10", "message-bank-10")
-  add("move-summary-bank-10", bagMember(messagesPath, 10), "messages:member:10", "move-summary-bank-10")
-  local tabs = BagSources.sprites.tabs
-  member("bag_ui", tabs.char, "tabs-char")
-  member("bag_ui", tabs.palette, "tabs-palette")
-  member("bag_ui", tabs.cell, "tabs-cell")
-  member("bag_ui", tabs.anim, "tabs-anim")
-  member("bag_ui", BagSources.palettes.tabState, "tabs-state-palette")
-  add(
-    "registration-marker-palette",
-    bagMember(fontPath, BagSources.registration.fontPalette.member),
-    "font:member:" .. BagSources.registration.fontPalette.member,
-    "registration-marker-palette"
-  )
-  member("bag_ui", BagSources.chars.registrationMarker, "registration-marker-char")
-  for _, gender in ipairs({ "male", "female" }) do
-    local selection = BagSources.hero[gender]
-    member("bag_ui", selection.model, "hero-" .. gender .. "-model")
-    for _, state in ipairs(BagSources.hero.states) do
-      member("bag_ui", selection.patternBase + state.slot, "hero-" .. gender .. "-pattern-" .. state.pocket)
-      member("bag_ui", selection.jointBase + state.slot, "hero-" .. gender .. "-joint-" .. state.pocket)
-    end
-    member("bag_ui", selection.material, "hero-" .. gender .. "-material")
-  end
-  return rows
 end
 
 local function bagFamilies(version)
@@ -493,18 +446,6 @@ local function bagFamilies(version)
     outputs = {},
     size = "normal",
   })
-  local factSelections = {}
-  for _, row in ipairs(bagFactSelections(archive.path, messages.path, font.path)) do
-    factSelections[#factSelections + 1] = { role = row.role, source = row.source }
-  end
-  add({
-    name = "bag.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = factSelections },
-    outputs = {},
-    size = "normal",
-  })
   -- Heroes: one dynamic model leaf per gender; Lua selects the model
   -- member and the pocket-indexed clip pairs plus the material clip.
   local geometryDir = bankDir(MapAssetCache.modelBankPath("probe"), "probe", ".g4gx")
@@ -553,8 +494,6 @@ local function bagFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = BagCache.manifestPath() },
-      provenance = { kind = "file", path = BagCache.provenancePath() },
-      marker = { kind = "file", path = BagCache.markerPath() },
     },
     size = "normal",
   })
@@ -570,10 +509,7 @@ local BAG_MOVE_SUBSTITUTION = FieldMessageText.STRVAR_1 + 6
 -- through STRVAR_1 field 3.
 local BAG_PLAYER_SUBSTITUTION = FieldMessageText.STRVAR_1 + 3
 
-local function buildBagFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
-  -- Fact rows are zipped by role below; their sources are recipe-side
-  -- only, so the builder passes empty paths.
+local function buildBagFinalize(results)
   local function resultOf(name)
     return assert(results[name], "bag finalize needs adopted results for " .. name)
   end
@@ -1070,61 +1006,6 @@ local function buildBagFinalize(results, romSha1)
       },
     },
   }
-  local factByRole = {}
-  for _, fact in ipairs(resultOf("bag.source-facts").facts) do
-    factByRole[fact.role] = fact.sha1
-  end
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = BagCache.FORMAT .. ":" .. BagCache.SCHEMA .. ":" .. ModelAsset.SCHEMA,
-    },
-  }
-  for _, row in ipairs(bagFactSelections("", "", "")) do
-    local dependency =
-      { name = row.depName, sha1 = assert(factByRole[row.role], "bag source fact is absent: " .. row.role) }
-    if row.depRole ~= nil then
-      dependency.role = row.depRole
-    end
-    dependencies[#dependencies + 1] = dependency
-  end
-  local dependencyRecord = {
-    cacheFormat = BagCache.FORMAT,
-    schema = BagCache.SCHEMA,
-    modelSchema = ModelAsset.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(BagSources.provenance),
-    selection = {
-      archive = martCopy(BagSources.archive),
-      moveSummary = martCopy(BagSources.moveSummary),
-      screens = martCopy(BagSources.screens),
-      chars = martCopy(BagSources.chars),
-      palettes = martCopy(BagSources.palettes),
-      sprites = martCopy(BagSources.sprites),
-      spriteStates = martCopy(BagSources.spriteStates),
-      tabPaletteState = martCopy(BagSources.tabPaletteState),
-      focusTargets = martCopy(BagSources.focusTargets),
-      itemIconCenters = martCopy(BagSources.itemIconCenters),
-      lowerLayers = martCopy(BagSources.lowerLayers),
-      browseCountBlocks = martCopy(BagSources.browseCountBlocks),
-      moveCountBlocks = martCopy(BagSources.moveCountBlocks),
-      moveOriginRows = martCopy(BagSources.moveOriginRows),
-      moveMarkerBands = martCopy(BagSources.moveMarkerBands),
-      moveTransition = martCopy(BagSources.moveTransition),
-      moveCursor = martCopy(BagSources.moveCursor),
-      selectedItem = martCopy(BagSources.selectedItem),
-      lowerMessages = martCopy(BagSources.lowerMessages),
-      feedback = martCopy(BagSources.feedback),
-      hero = martCopy(BagSources.hero),
-      messages = martCopy(BagSources.messages),
-      tossPrompt = martCopy(BagSources.tossPrompt),
-      registration = martCopy(BagSources.registration),
-    },
-    presentation = martCopy(BagSources.presentation),
-    geometry = martCopy(BagSources.geometry),
-    dependencies = dependencies,
-  }
-  local marker = BagCache.marker(romSha1, Hashing.hashLua(dependencyRecord))
   local references, seenReferences = {}, {}
   for _, path in ipairs(BagCache.referencedPaths(manifest)) do
     if not seenReferences[path] then
@@ -1136,8 +1017,6 @@ local function buildBagFinalize(results, romSha1)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = dependencyRecord },
     },
     references = references,
   }

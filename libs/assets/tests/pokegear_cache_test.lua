@@ -1,6 +1,6 @@
--- The Pokegear cache owns its family paths, marker identity, and readiness:
--- a receipt plus complete output reads ready, a stale marker or a missing
--- asset refuses without raising, and asset paths stay inside the family.
+-- The Pokegear cache owns its family paths and readiness: a complete
+-- output reads ready, a missing asset refuses without raising, and asset
+-- paths stay inside the family.
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
@@ -182,7 +182,7 @@ local function fixtureManifest()
   }
 end
 
-local function stagedCache(manifest, marker, assetManifest)
+local function stagedCache(manifest, assetManifest)
   local PokegearCache = require("libs.assets.src.PokegearCache")
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
@@ -190,32 +190,23 @@ local function stagedCache(manifest, marker, assetManifest)
     cache:write(path, "fixture asset")
   end
   cache:writeLua(PokegearCache.manifestPath(), manifest or fixtureManifest())
-  cache:writeLua(PokegearCache.provenancePath(), { staged = true })
-  cache:write(PokegearCache.markerPath(), marker)
   return cache, backend
 end
 
 function T.complete_publication_reads_ready_and_loads_its_manifest()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
-  local cache = stagedCache(nil, marker)
-  Assert.isTrue(PokegearCache.isReady(cache, marker), "a complete publication must read ready")
+  local cache = stagedCache()
+  Assert.isTrue(PokegearCache.isReady(cache), "a complete publication must read ready")
   local manifest = PokegearCache.loadManifest(cache)
   Assert.equal(manifest.schema, "g4-pokegear-assets-v9", "the loaded manifest keeps its schema identity")
 end
 
-function T.stale_markers_and_missing_assets_refuse_without_raising()
+function T.missing_assets_refuse_without_raising()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
-  local cache, backend = stagedCache(nil, marker)
-  local stale = PokegearCache.marker("rom-sha", "other-deps")
-  local staleOk, staleReady = pcall(PokegearCache.isReady, cache, stale)
-  Assert.isTrue(staleOk, "a stale marker is a readiness refusal, not an exception")
-  Assert.isFalse(staleReady, "a stale marker must not read ready")
-
+  local cache, backend = stagedCache()
   local firstPath = PokegearCache.referencedPaths(fixtureManifest())[1]
   cache:remove(firstPath)
-  local missingOk, missingReady = pcall(PokegearCache.isReady, cache, marker)
+  local missingOk, missingReady = pcall(PokegearCache.isReady, cache)
   Assert.isTrue(missingOk, "a missing asset is a readiness refusal, not an exception")
   Assert.isFalse(missingReady, "a publication missing an asset must not read ready")
   Assert.isTrue(backend ~= nil, "the fixture backend exists for the next stage")
@@ -223,20 +214,18 @@ end
 
 function T.incomplete_manifests_never_read_ready()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
-  local cache = stagedCache({ schema = "g4-pokegear-assets-v2" }, marker, fixtureManifest())
-  local ok, ready = pcall(PokegearCache.isReady, cache, marker)
+  local cache = stagedCache({ schema = "g4-pokegear-assets-v2" }, fixtureManifest())
+  local ok, ready = pcall(PokegearCache.isReady, cache)
   Assert.isTrue(ok, "an incomplete manifest is a readiness refusal, not an exception")
-  Assert.isFalse(ready, "a marker cannot make an incomplete family ready")
+  Assert.isFalse(ready, "an incomplete family is not ready")
 end
 
 function T.previous_flypoint_contract_is_not_reused_as_current()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
   local oldManifest = fixtureManifest()
   oldManifest.schema = "g4-pokegear-assets-v5"
-  local cache = stagedCache(oldManifest, marker, fixtureManifest())
-  Assert.isFalse(PokegearCache.isReady(cache, marker), "the previous flypoint schema must be regenerated")
+  local cache = stagedCache(oldManifest, fixtureManifest())
+  Assert.isFalse(PokegearCache.isReady(cache), "the previous flypoint schema must be regenerated")
   Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "the trusted runtime loader rejects the old schema too")
 end
 
@@ -255,22 +244,17 @@ end
 
 function T.predecessor_schema_manifests_never_read_ready()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
   local manifest = fixtureManifest()
   manifest.schema = "g4-pokegear-assets-v4"
-  local cache = stagedCache(manifest, marker, fixtureManifest())
-  local ok, ready = pcall(PokegearCache.isReady, cache, marker)
+  local cache = stagedCache(manifest, fixtureManifest())
+  local ok, ready = pcall(PokegearCache.isReady, cache)
   Assert.isTrue(ok, "a predecessor manifest is a readiness refusal, not an exception")
   Assert.isFalse(ready, "a v4 pokegear manifest must not read ready under the v5 contract")
   Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "a v4 pokegear manifest must not load under the v5 contract")
 end
 
-function T.marker_binds_format_and_source_identities()
+function T.paths_are_stable()
   local PokegearCache = require("libs.assets.src.PokegearCache")
-  local marker = PokegearCache.marker("rom-sha", "deps-sha")
-  Assert.equal(marker:sub(1, #PokegearCache.FORMAT + 1), PokegearCache.FORMAT .. ":", "the marker names its format")
-  Assert.isTrue(marker:find("rom-sha", 1, true) ~= nil, "the marker binds the source identity")
-  Assert.isTrue(marker:find("deps-sha", 1, true) ~= nil, "the marker binds the dependency identity")
   Assert.equal(PokegearCache.manifestPath(), "data/generated/pokegear/manifest.lua", "the manifest path is stable")
   Assert.equal(PokegearCache.assetDir(), "assets/generated/pokegear", "the asset directory is stable")
 end

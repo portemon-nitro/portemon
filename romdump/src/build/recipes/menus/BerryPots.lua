@@ -2,8 +2,8 @@
 -- Leaf jobs render both panes (clipped to the visible band), the
 -- common and per-berry plant clips, the list-menu tile strip cells,
 -- the ink palettes and bank-248 messages, and project the growth
--- records; buildBerryPotsFinalize assembles the manifest, provenance
--- and marker emitted by the emit.bundle root.
+-- records; buildBerryPotsFinalize assembles the manifest emitted by the
+-- emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -11,7 +11,6 @@ local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
 local BerryPotsSources = require("romdump.src.config.BerryPotsSources")
 local ItemSources = require("romdump.src.config.ItemSources")
 
-local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -182,8 +181,6 @@ local function berryPotsFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = BerryPotsCache.manifestPath() },
-      provenance = { kind = "file", path = BerryPotsCache.provenancePath() },
-      marker = { kind = "file", path = BerryPotsCache.markerPath() },
     },
     size = "normal",
   })
@@ -192,8 +189,7 @@ end
 
 local PLAYBACK_BY_MODE = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
 
-local function buildBerryPotsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildBerryPotsFinalize(results, versionId)
   local directory = BerryPotsCache.assetDir()
   local function result(name)
     return assert(results[name], "berry-pots finalize needs adopted results for " .. name)
@@ -268,14 +264,8 @@ local function buildBerryPotsFinalize(results, romSha1, versionId)
     return values
   end
   local growth = {}
-  local growthDependencies = {}
   for ordinal = 0, growthSource.memberCount - 1 do
     local fact = assert(growthFactsByRole["growth-" .. ordinal], "growth fact is absent: " .. ordinal)
-    growthDependencies[#growthDependencies + 1] = {
-      name = "berry-pots-growth:member:" .. ordinal,
-      role = "growth",
-      sha1 = fact.sha1,
-    }
     local member = plainGrowthBytes(fact.values)
     assert(#member == growthSource.recordBytes, "growth record is not twelve bytes")
     local multiplier = member[growthSource.multiplierOffset + 1]
@@ -354,26 +344,9 @@ local function buildBerryPotsFinalize(results, romSha1, versionId)
     listMenu = { tiles = tiles },
     textColors = textColors,
   }
-  local dependencies = {
-    { name = "assetContract", sha1 = BerryPotsCache.FORMAT .. ":" .. BerryPotsCache.SCHEMA },
-    { name = "berryPotsSources", sha1 = Hashing.hashLua(BerryPotsSources) },
-  }
-  for _, dependency in ipairs(growthDependencies) do
-    dependencies[#dependencies + 1] = dependency
-  end
-  local provenance = {
-    cacheFormat = BerryPotsCache.FORMAT,
-    schema = BerryPotsCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(BerryPotsSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = BerryPotsCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = BerryPotsCache.referencedPaths(manifest),
   }

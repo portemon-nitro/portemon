@@ -2,8 +2,8 @@
 -- generic operations. Leaf jobs render both screens (clipped to the
 -- visible band), the panel and cursor sprite sequences, the health
 -- bar tiles, the numeric printer glyphs, the ink palettes and the
--- bank messages; buildBugContestSwapFinalize assembles the manifest,
--- provenance and marker emitted by the emit.bundle root.
+-- bank messages; buildBugContestSwapFinalize assembles the manifest
+-- emitted by the emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -187,16 +187,13 @@ local function bugContestSwapFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = BugContestSwapCache.manifestPath() },
-      provenance = { kind = "file", path = BugContestSwapCache.provenancePath() },
-      marker = { kind = "file", path = BugContestSwapCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildBugContestSwapFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildBugContestSwapFinalize(results, versionId)
   local directory = BugContestSwapCache.assetDir()
   local function result(name)
     return assert(results[name], "bug-contest-swap finalize needs adopted results for " .. name)
@@ -310,23 +307,9 @@ local function buildBugContestSwapFinalize(results, romSha1, versionId)
     palette = palette,
     audio = { sequences = martCopy(BugContestSwapSources.audio.sequences) },
   }
-  local dependencies = {
-    { name = "assetContract", sha1 = BugContestSwapCache.FORMAT .. ":" .. BugContestSwapCache.SCHEMA },
-    { name = "bugContestSwapSources", sha1 = Hashing.hashLua(BugContestSwapSources) },
-  }
-  local provenance = {
-    cacheFormat = BugContestSwapCache.FORMAT,
-    schema = BugContestSwapCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(BugContestSwapSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = BugContestSwapCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = BugContestSwapCache.paths(manifest),
   }

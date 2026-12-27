@@ -177,16 +177,11 @@ function Menus.families(version)
   return families
 end
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- Explicit-audit helper: the unchanged cache owner's reader loads the
+-- manifest and walks its payload. Returns true, or false plus a
+-- diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -197,39 +192,39 @@ local function auditReady(cacheFs, family, markerPath, isReady)
 end
 
 local function validateBag(cacheFs)
-  return auditReady(cacheFs, "bag", BagCache.markerPath(), BagCache.isReady)
+  return auditReady(cacheFs, "bag", BagCache.isReady)
 end
 
 local function validateMoveIcons(cacheFs)
-  return auditReady(cacheFs, "move-icons", MoveIconCache.markerPath(), MoveIconCache.isReady)
+  return auditReady(cacheFs, "move-icons", MoveIconCache.isReady)
 end
 
 local function validateApricornBox(cacheFs)
-  return auditReady(cacheFs, "apricorn-box", ApricornBoxAssetCache.markerPath(), ApricornBoxAssetCache.isReady)
+  return auditReady(cacheFs, "apricorn-box", ApricornBoxAssetCache.isReady)
 end
 
 local function validateBank(cacheFs)
-  return auditReady(cacheFs, "bank", BankCache.markerPath(), BankCache.isReady)
+  return auditReady(cacheFs, "bank", BankCache.isReady)
 end
 
 local function validateMart(cacheFs)
-  return auditReady(cacheFs, "mart", MartCache.markerPath(), MartCache.isReady)
+  return auditReady(cacheFs, "mart", MartCache.isReady)
 end
 
 local function validateParty(cacheFs)
-  return auditReady(cacheFs, "party", PartyCache.markerPath(), PartyCache.isReady)
+  return auditReady(cacheFs, "party", PartyCache.isReady)
 end
 
 local function validatePc(cacheFs)
-  return auditReady(cacheFs, "pc", PcCache.markerPath(), PcCache.isReady)
+  return auditReady(cacheFs, "pc", PcCache.isReady)
 end
 
 local function validatePokegear(cacheFs)
-  return auditReady(cacheFs, "pokegear", PokegearCache.markerPath(), PokegearCache.isReady)
+  return auditReady(cacheFs, "pokegear", PokegearCache.isReady)
 end
 
 local function validateEasyChatData(cacheFs)
-  local ok, result = auditReady(cacheFs, "easy-chat-data", EasyChatCache.dataMarkerPath(), EasyChatCache.isDataReady)
+  local ok, result = auditReady(cacheFs, "easy-chat-data", EasyChatCache.isDataReady)
   if not ok then
     return ok, result
   end
@@ -243,11 +238,11 @@ local function validateEasyChatData(cacheFs)
 end
 
 local function validateEasyChat(cacheFs)
-  return auditReady(cacheFs, "easy-chat", EasyChatCache.markerPath(), EasyChatCache.isReady)
+  return auditReady(cacheFs, "easy-chat", EasyChatCache.isReady)
 end
 
 local function validatePokedexData(cacheFs)
-  local ok, result = auditReady(cacheFs, "pokedex-data", PokedexCache.dataMarkerPath(), PokedexCache.isDataReady)
+  local ok, result = auditReady(cacheFs, "pokedex-data", PokedexCache.isDataReady)
   if not ok then
     return ok, result
   end
@@ -264,57 +259,47 @@ local function validatePokedexData(cacheFs)
 end
 
 local function validateSafariAreaCustomizer(cacheFs)
-  return auditReady(
-    cacheFs,
-    "safari-area-customizer",
-    SafariAreaCustomizerCache.markerPath(),
-    SafariAreaCustomizerCache.isReady
-  )
+  return auditReady(cacheFs, "safari-area-customizer", SafariAreaCustomizerCache.isReady)
 end
 
 local function validateSafariDecoration(cacheFs)
-  return auditReady(cacheFs, "safari-decoration", SafariDecorationCache.markerPath(), SafariDecorationCache.isReady)
+  return auditReady(cacheFs, "safari-decoration", SafariDecorationCache.isReady)
 end
 
 local function validatePokedex(cacheFs)
-  return auditReady(cacheFs, "pokedex", PokedexCache.markerPath(), PokedexCache.isReady)
+  return auditReady(cacheFs, "pokedex", PokedexCache.isReady)
 end
 
 local function validateAlphPuzzle(cacheFs)
-  return auditReady(cacheFs, "alph-puzzle", AlphPuzzleCache.markerPath(), AlphPuzzleCache.isReady)
+  return auditReady(cacheFs, "alph-puzzle", AlphPuzzleCache.isReady)
 end
 
 local function validateAlphInscription(cacheFs)
-  return auditReady(cacheFs, "alph-inscription", AlphInscriptionCache.markerPath(), AlphInscriptionCache.isReady)
+  return auditReady(cacheFs, "alph-inscription", AlphInscriptionCache.isReady)
 end
 
 local function validateBerryPots(cacheFs)
-  return auditReady(cacheFs, "berry-pots", BerryPotsCache.markerPath(), BerryPotsCache.isReady)
+  return auditReady(cacheFs, "berry-pots", BerryPotsCache.isReady)
 end
 
 local function validateBugContestSwap(cacheFs)
-  return auditReady(cacheFs, "bug-contest-swap", BugContestSwapCache.markerPath(), BugContestSwapCache.isReady)
+  return auditReady(cacheFs, "bug-contest-swap", BugContestSwapCache.isReady)
 end
 
 local function validatePokewalker(cacheFs)
-  return auditReady(cacheFs, "pokewalker", PokewalkerCache.markerPath(), PokewalkerCache.isReady)
+  return auditReady(cacheFs, "pokewalker", PokewalkerCache.isReady)
 end
 
 local function validateUnownReport(cacheFs)
-  return auditReady(cacheFs, "unown-report", UnownReportCache.markerPath(), UnownReportCache.isReady)
+  return auditReady(cacheFs, "unown-report", UnownReportCache.isReady)
 end
 
 local function validateVoltorbFlip(cacheFs)
-  return auditReady(cacheFs, "voltorb-flip", VoltorbFlipCache.markerPath(), VoltorbFlipCache.isReady)
+  return auditReady(cacheFs, "voltorb-flip", VoltorbFlipCache.isReady)
 end
 
 local function validateSafariObjectModels(cacheFs)
-  return auditReady(
-    cacheFs,
-    "safari-object-models",
-    SafariObjectModelCache.markerPath(),
-    SafariObjectModelCache.isReady
-  )
+  return auditReady(cacheFs, "safari-object-models", SafariObjectModelCache.isReady)
 end
 
 Menus.validators = {

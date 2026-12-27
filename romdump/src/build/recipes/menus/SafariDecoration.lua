@@ -6,11 +6,9 @@
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
-local Hashing = require("romdump.src.build.Hashing")
 local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
 local SafariDecorationSources = require("romdump.src.config.SafariDecorationSources")
 
-local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -98,8 +96,6 @@ function SafariDecoration.families(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = SafariDecorationCache.manifestPath() },
-      provenance = { kind = "file", path = SafariDecorationCache.provenancePath() },
-      marker = { kind = "file", path = SafariDecorationCache.markerPath() },
     },
     size = "normal",
   })
@@ -109,9 +105,8 @@ end
 local PLAYBACK_BY_MODE = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
 
 ---@param results table<string, unknown>
----@param romSha1 string
 ---@return table<string, unknown>
-function SafariDecoration.buildSafariDecorationFinalize(results, romSha1)
+function SafariDecoration.buildSafariDecorationFinalize(results)
   local directory = SafariDecorationCache.assetDir()
   local function result(name)
     return assert(results[name], "safari-decoration finalize needs adopted result for " .. name)
@@ -230,26 +225,9 @@ function SafariDecoration.buildSafariDecorationFinalize(results, romSha1)
     objects = objects,
   }
 
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = SafariDecorationCache.FORMAT .. ":" .. SafariDecorationCache.SCHEMA,
-    },
-    { name = "safariDecorationSources", sha1 = Hashing.hashLua(SafariDecorationSources) },
-  }
-  local provenance = {
-    cacheFormat = SafariDecorationCache.FORMAT,
-    schema = SafariDecorationCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(SafariDecorationSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = SafariDecorationCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = SafariDecorationCache.referencedPaths(manifest),
   }

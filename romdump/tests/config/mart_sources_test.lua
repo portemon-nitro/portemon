@@ -9,10 +9,8 @@ local function sources()
   return require("romdump.src.config.MartSources")
 end
 
-function T.provenance_and_resources_use_semantic_aliases()
+function T.resources_use_semantic_aliases()
   local MartSources = sources()
-  Assert.equal(MartSources.provenance.repo, "retail ROM")
-
   Assert.equal(MartSources.archive.alias, "NARC_a_0_6_0")
   Assert.equal(MartSources.archive.symbol, "NARC_a_0_6_0")
   Assert.equal(MartSources.resdat.alias, "NARC_data_resdat")

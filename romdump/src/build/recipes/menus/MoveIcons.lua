@@ -8,9 +8,8 @@ local MonSources = require("romdump.src.config.MonSources")
 -- Move-icons recipe: Lua-owned composition over generic operations. One
 -- cell leaf per semantic icon renders the shared animation frame cell
 -- with the icon's palette override; the cell projections carry the
--- manifest geometry. A source-facts leaf hashes the archive and every
--- consumed member for provenance; buildMoveIconsFinalize assembles the
--- manifest, provenance and marker emitted by the emit.bundle root.
+-- manifest geometry; buildMoveIconsFinalize assembles the manifest
+-- emitted by the emit.bundle root.
 local function moveIconsFamilies(version)
   local archive = HgssArchives.resolve(MoveIconSources.archive.symbol, version.id)
   local families = {}
@@ -52,34 +51,6 @@ local function moveIconsFamilies(version)
       "category-" .. key
     )
   end
-  local factSelections = {
-    { role = "archive-narc", source = { kind = "rom_file", path = archive.path } },
-    { role = "palette", source = member(MoveIconSources.shared.palette) },
-    { role = "cell", source = member(MoveIconSources.shared.cell) },
-    { role = "animation", source = member(MoveIconSources.shared.animation) },
-  }
-  for id = 0, 17 do
-    local key = assert(MonSources.typeKeys[id], "move icon type key is missing")
-    factSelections[#factSelections + 1] = {
-      role = "type-" .. key,
-      source = member(assert(MoveIconSources.typeChars[id], "move icon type char is missing")),
-    }
-  end
-  for id = 0, 2 do
-    local key = assert(MonSources.damageCategories[id], "move icon category key is missing")
-    factSelections[#factSelections + 1] = {
-      role = "category-" .. key,
-      source = member(assert(MoveIconSources.categoryChars[id], "move icon category char is missing")),
-    }
-  end
-  add({
-    name = "move-icons.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = factSelections },
-    outputs = {},
-    size = "normal",
-  })
   add({
     name = "move-icons",
     operation = "emit.bundle",
@@ -87,8 +58,6 @@ local function moveIconsFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = MoveIconCache.manifestPath() },
-      provenance = { kind = "file", path = MoveIconCache.provenancePath() },
-      marker = { kind = "file", path = MoveIconCache.markerPath() },
     },
     size = "normal",
   })
@@ -96,44 +65,16 @@ local function moveIconsFamilies(version)
 end
 
 -- Builds the move-icons emit.bundle finalize payload from adopted leaf
--- projections, in the oracle's dependency order: the asset contract, the
--- archive itself, the shared palette/cell/animation members, then each
--- icon's character member (types first, then categories). `results` maps
--- leaf family names to their typed metadata; `romSha1` is the verified
--- source identity from the frozen profile.
-local function buildMoveIconsFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projections. `results` maps leaf family names to their typed metadata.
+local function buildMoveIconsFinalize(results)
   local function result(name)
     return assert(results[name], "move-icons finalize needs adopted results for " .. name)
   end
-  local function factSha1(role)
-    local metadata = result("move-icons.source-facts")
-    for _, fact in ipairs(metadata.facts) do
-      if fact.role == role then
-        return assert(fact.sha1, "move-icons source fact is missing its hash: " .. role)
-      end
-    end
-    error("move-icons source fact is absent: " .. role)
-  end
-  local dependencies = {
-    { name = "assetContract", sha1 = MoveIconCache.FORMAT .. ":" .. MoveIconCache.SCHEMA },
-    { name = "narc8:narc", sha1 = factSha1("archive-narc") },
-  }
-  local function addMemberDependency(memberId, role)
-    dependencies[#dependencies + 1] = {
-      name = "move-icons:member:" .. memberId,
-      role = role,
-      sha1 = factSha1(role),
-    }
-  end
-  addMemberDependency(MoveIconSources.shared.palette, "palette")
-  addMemberDependency(MoveIconSources.shared.cell, "cell")
-  addMemberDependency(MoveIconSources.shared.animation, "animation")
   local function iconVisuals(familyPrefix, imagePrefix, keys, chars, count)
     local visuals = {}
     for id = 0, count - 1 do
       local key = assert(keys[id], "move icon semantic key is missing")
-      addMemberDependency(assert(chars[id], "move icon char member is missing"), imagePrefix .. "-" .. key)
+      assert(chars[id], "move icon char member is missing")
       local metadata = result("move-icons." .. familyPrefix .. "-" .. key)
       local image = MoveIconCache.assetDir() .. "/" .. imagePrefix .. "-" .. key .. ".g4im"
       assert(metadata.path == image, "move-icons cell result path does not match its binding: " .. key)
@@ -148,24 +89,9 @@ local function buildMoveIconsFinalize(results, romSha1)
   local types = iconVisuals("type", "type", MonSources.typeKeys, MoveIconSources.typeChars, 18)
   local categories = iconVisuals("category", "category", MonSources.damageCategories, MoveIconSources.categoryChars, 3)
   local manifest = { schema = MoveIconCache.SCHEMA, types = types, categories = categories }
-  local dependencyHash = Hashing.hashLua(dependencies)
-  local archive = HgssArchives.resolve(MoveIconSources.archive.symbol)
-  local provenance = {
-    cacheFormat = MoveIconCache.FORMAT,
-    schema = MoveIconCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    dependencyHash = dependencyHash,
-    source = {
-      archive = { alias = MoveIconSources.archive.alias, narcId = archive.narcId, path = archive.path },
-    },
-    dependencies = dependencies,
-  }
-  local marker = MoveIconCache.marker(romSha1, dependencyHash)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = MoveIconCache.referencedPaths(manifest),
   }

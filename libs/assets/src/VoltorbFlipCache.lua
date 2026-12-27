@@ -1,18 +1,15 @@
 -- Paths, closed manifest validation, and readiness for the
 -- independently published Voltorb Flip presentation family. Readiness
 -- verifies the persisted manifest against the one closed role contract
--- below, its provenance-derived marker, and every referenced image
--- before the artifact reads as available; publication and runtime load
--- consume the same validation so an incomplete manifest can neither
--- publish nor read as ready.
+-- below and every referenced image before the artifact reads as
+-- available; publication and runtime load consume the same validation
+-- so an incomplete manifest can neither publish nor read as ready.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class VoltorbFlipCache
 local VoltorbFlipCache = {}
 
-VoltorbFlipCache.FORMAT = Contract.voltorbFlip.cacheFormat
 VoltorbFlipCache.SCHEMA = Contract.voltorbFlip.schema
 
 local DATA_DIR = "data/generated/voltorb-flip"
@@ -28,21 +25,6 @@ end
 
 function VoltorbFlipCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function VoltorbFlipCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function VoltorbFlipCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function VoltorbFlipCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", VoltorbFlipCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image path the manifest references, deduplicated and sorted. The
@@ -438,56 +420,12 @@ function VoltorbFlipCache.validateManifest(manifest)
   return true
 end
 
----@param provenance unknown
----@param expectedMarker string
----@return boolean
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= VoltorbFlipCache.FORMAT
-    or provenance.schema ~= VoltorbFlipCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return VoltorbFlipCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function VoltorbFlipCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or expectedMarker == "" then
-    return false
-  end
-  if cacheFs:read(VoltorbFlipCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function VoltorbFlipCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(VoltorbFlipCache.manifestPath())
   local complete = VoltorbFlipCache.validateManifest(manifest)
   if not complete then
-    return false
-  end
-  local provenance = cacheFs:loadLua(VoltorbFlipCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(VoltorbFlipCache.paths, manifest)

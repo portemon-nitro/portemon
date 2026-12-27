@@ -2,8 +2,8 @@
 -- generic operations. Leaf jobs render both panes and the hover
 -- screen, realize the four boards' tile frames with alpha-pulse
 -- masks, the cursor clips, the palette subsets and the bank-2
--- messages; buildAlphPuzzleFinalize assembles the manifest,
--- provenance and marker emitted by the emit.bundle root.
+-- messages; buildAlphPuzzleFinalize assembles the manifest emitted by
+-- the emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -180,8 +180,6 @@ local function alphPuzzleFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = AlphPuzzleCache.manifestPath() },
-      provenance = { kind = "file", path = AlphPuzzleCache.provenancePath() },
-      marker = { kind = "file", path = AlphPuzzleCache.markerPath() },
     },
     size = "normal",
   })
@@ -190,8 +188,7 @@ end
 
 local PLAYBACK_BY_MODE = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
 
-local function buildAlphPuzzleFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildAlphPuzzleFinalize(results)
   local directory = AlphPuzzleCache.assetDir()
   local function result(name)
     return assert(results[name], "alph-puzzle finalize needs adopted results for " .. name)
@@ -366,23 +363,9 @@ local function buildAlphPuzzleFinalize(results, romSha1)
     local pane = manifest.backgrounds[role]
     assert(pane.width == 256 and pane.height >= 192, "the " .. role .. " pane must publish the native 256-wide raster")
   end
-  local dependencies = {
-    { name = "assetContract", sha1 = AlphPuzzleCache.FORMAT .. ":" .. AlphPuzzleCache.SCHEMA },
-    { name = "alphPuzzleSources", sha1 = Hashing.hashLua(AlphPuzzleSources) },
-  }
-  local provenance = {
-    cacheFormat = AlphPuzzleCache.FORMAT,
-    schema = AlphPuzzleCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(AlphPuzzleSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = AlphPuzzleCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = AlphPuzzleCache.referencedPaths(manifest),
   }

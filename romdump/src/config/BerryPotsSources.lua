@@ -15,10 +15,6 @@
 
 local BerryPotsSources = {}
 
-BerryPotsSources.provenance = {
-  repo = "retail ROM",
-}
-
 BerryPotsSources.archive = {
   alias = "NARC_a_2_1_6",
   symbol = "NARC_a_2_1_6",

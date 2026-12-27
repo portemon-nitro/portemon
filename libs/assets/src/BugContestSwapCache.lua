@@ -1,18 +1,16 @@
 -- Paths, closed manifest validation, and readiness for the
 -- independently published catch comparison presentation family.
 -- Readiness verifies the persisted manifest against the one closed
--- role contract below, its provenance-derived marker, and every
--- referenced image before the artifact reads as available;
--- publication and runtime load consume the same validation so an
--- incomplete manifest can neither publish nor read as ready.
+-- role contract below and every referenced image before the artifact
+-- reads as available; publication and runtime load consume the same
+-- validation so an incomplete manifest can neither publish nor read as
+-- ready.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class BugContestSwapCache
 local BugContestSwapCache = {}
 
-BugContestSwapCache.FORMAT = Contract.bugContestSwap.cacheFormat
 BugContestSwapCache.SCHEMA = Contract.bugContestSwap.schema
 
 local DATA_DIR = "data/generated/bug-contest-swap"
@@ -28,21 +26,6 @@ end
 
 function BugContestSwapCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function BugContestSwapCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function BugContestSwapCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function BugContestSwapCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", BugContestSwapCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image path the manifest references, deduplicated and sorted. The
@@ -433,56 +416,12 @@ function BugContestSwapCache.validateManifest(manifest)
   return true
 end
 
----@param provenance unknown
----@param expectedMarker string
----@return boolean
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= BugContestSwapCache.FORMAT
-    or provenance.schema ~= BugContestSwapCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return BugContestSwapCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BugContestSwapCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or expectedMarker == "" then
-    return false
-  end
-  if cacheFs:read(BugContestSwapCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function BugContestSwapCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(BugContestSwapCache.manifestPath())
   local complete = BugContestSwapCache.validateManifest(manifest)
   if not complete then
-    return false
-  end
-  local provenance = cacheFs:loadLua(BugContestSwapCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(BugContestSwapCache.paths, manifest)

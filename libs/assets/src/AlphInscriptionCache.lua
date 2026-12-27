@@ -5,12 +5,10 @@
 -- member identity survives into this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class AlphInscriptionCache
 local AlphInscriptionCache = {}
 
-AlphInscriptionCache.FORMAT = Contract.alphInscription.cacheFormat
 AlphInscriptionCache.SCHEMA = Contract.alphInscription.schema
 
 local DATA_DIR = "data/generated/alph-inscription"
@@ -26,21 +24,6 @@ end
 
 function AlphInscriptionCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function AlphInscriptionCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function AlphInscriptionCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function AlphInscriptionCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", AlphInscriptionCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image the manifest references, family-relative and sorted.
@@ -72,49 +55,11 @@ function AlphInscriptionCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= AlphInscriptionCache.FORMAT
-    or provenance.schema ~= AlphInscriptionCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return AlphInscriptionCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function AlphInscriptionCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(AlphInscriptionCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function AlphInscriptionCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(AlphInscriptionCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= AlphInscriptionCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(AlphInscriptionCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(AlphInscriptionCache.referencedPaths, manifest)

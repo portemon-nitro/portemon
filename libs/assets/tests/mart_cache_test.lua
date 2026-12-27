@@ -198,25 +198,13 @@ end
 
 local function readyCache()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local romSha1, dependencyHash = string.rep("a", 40), string.rep("b", 40)
-  local expectedMarker = MartCache.marker(romSha1, dependencyHash)
   local presentation = manifest()
   for _, path in ipairs(MartCache.referencedPaths(presentation)) do
     cache:write(path, "image bytes")
   end
   cache:writeLua(MartCache.catalogPath(), catalog())
   cache:writeLua(MartCache.manifestPath(), presentation)
-  cache:writeLua(MartCache.provenancePath(), {
-    cacheFormat = MartCache.FORMAT,
-    catalogSchema = MartCache.CATALOG_SCHEMA,
-    schema = MartCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = {},
-    dependencies = {},
-    dependencyHash = dependencyHash,
-  })
-  cache:write(MartCache.markerPath(), expectedMarker)
-  return cache, expectedMarker, presentation
+  return cache, presentation
 end
 
 function T.catalog_requires_exactly_the_seven_apricorn_keys()
@@ -298,21 +286,16 @@ function T.manifest_requires_only_reachable_independent_focus_visuals()
   Assert.isFalse(MartAssetSchema.isValidManifest(stalePresentation), "v1 presentation is stale")
 end
 
-function T.cache_readiness_requires_matching_provenance_and_every_referenced_image()
-  local cache, marker, presentation = readyCache()
-  Assert.isTrue(MartCache.isReady(cache, marker), "complete normalized family is ready")
+function T.cache_readiness_requires_every_referenced_image()
+  local cache, presentation = readyCache()
+  Assert.isTrue(MartCache.isReady(cache), "complete normalized family is ready")
 
   local paths = MartCache.referencedPaths(presentation)
   Assert.isTrue(#paths > 0, "manifest owns referenced images")
   cache:remove(paths[1])
-  Assert.isFalse(MartCache.isReady(cache, marker), "a missing referenced image makes the family cold")
+  Assert.isFalse(MartCache.isReady(cache), "a missing referenced image makes the family cold")
   cache:write(paths[1], "image bytes")
-  Assert.isTrue(MartCache.isReady(cache, marker), "restoring the image restores readiness")
-
-  local provenance = cache:loadLua(MartCache.provenancePath())
-  provenance.dependencyHash = string.rep("c", 40)
-  cache:writeLua(MartCache.provenancePath(), provenance)
-  Assert.isFalse(MartCache.isReady(cache, marker), "provenance must identify the expected marker")
+  Assert.isTrue(MartCache.isReady(cache), "restoring the image restores readiness")
 end
 
 return { tests = T }

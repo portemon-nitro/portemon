@@ -17,7 +17,6 @@ local MonCache = require("libs.assets.src.MonCache")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDecoder")
-local Hashing = require("romdump.src.build.Hashing")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -284,8 +283,6 @@ function Pokewalker.families(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = PokewalkerCache.manifestPath() },
-      provenance = { kind = "file", path = PokewalkerCache.provenancePath() },
-      marker = { kind = "file", path = PokewalkerCache.markerPath() },
     },
     size = "normal",
   })
@@ -490,11 +487,10 @@ end
 local GENDER_KEYS = { [0] = "male", [1] = "female", [2] = "genderless" }
 
 ---@param results table<string, unknown>
----@param romSha1 string
 ---@param versionId string
 ---@param fingerprints table<string, string[]> naix:palette -> frame pixel strings
 ---@return table<string, unknown>
-function Pokewalker.buildPokewalkerFinalize(results, romSha1, versionId, fingerprints)
+function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
   local sources = sourceEntry({ id = versionId })
   local function result(name)
     return assert(results[name], "pokewalker finalize needs adopted result for " .. name)
@@ -750,23 +746,13 @@ function Pokewalker.buildPokewalkerFinalize(results, romSha1, versionId, fingerp
       pixels = table.concat(flat),
     }
   end
-  local glyphCount = 0
-  for _ in pairs(glyphs) do
-    glyphCount = glyphCount + 1
-  end
   local scores = {}
-  local checksums = {}
   local sizeBytes = wordsBytes(result("pokewalker.score-sizes").words)
   for scoreId = 0, sources.scoreCount - 1 do
     local label = "walker score " .. scoreId
     local size = string.byte(sizeBytes, scoreId + 1)
     assert(size ~= nil and size >= 2 and size % 2 == 0, label .. " size is not an even note-record length")
     local body = wordsBytes(result("pokewalker.score-body-" .. scoreId).words):sub(1, size)
-    local checksum = 0
-    for i = 1, #body do
-      checksum = (checksum + string.byte(body, i)) % 256
-    end
-    checksums[scoreId + 1] = checksum
     local terminal = string.byte(body, #body) % (PITCH_MASK + 1)
     assert(terminal >= COMMAND_REPEAT, label .. " terminal command is neither repeat nor end")
     scores[scoreId] = normalizeScore(body, label)
@@ -789,44 +775,9 @@ function Pokewalker.buildPokewalkerFinalize(results, romSha1, versionId, fingerp
     scores = scores,
   }
 
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = PokewalkerCache.FORMAT .. ":" .. PokewalkerCache.SCHEMA,
-    },
-    { name = "pokewalkerSources", sha1 = Hashing.hashLua(sources) },
-    {
-      name = "overlay:" .. sources.overlayId,
-      role = "walker-course-table",
-      sha1 = Hashing.sha1hex(courseBytes),
-    },
-  }
-  local provenance = {
-    cacheFormat = PokewalkerCache.FORMAT,
-    schema = PokewalkerCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    versionId = versionId,
-    overlay = { cpu = sources.overlayCpu, overlayId = sources.overlayId },
-    courseTableAddress = sources.courseTableAddress,
-    routeImageTableAddress = sources.routeImageTableAddress,
-    walkerIconArchive = sources.walkerIconSymbol,
-    walkerIconBaseline = "ordinary-icon-raster-v1",
-    walkerIconMemberCount = sources.walkerIconMemberCount,
-    walkerIconFrameTicks = sources.walkerIconFrameTicks,
-    messageBank = sources.messageBank,
-    lcd = {
-      rasterCount = #sources.lcdRasters,
-      glyphCount = glyphCount,
-      scoreChecksums = checksums,
-    },
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = PokewalkerCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = (function()
       local paths = PokewalkerCache.referencedPaths(manifest)

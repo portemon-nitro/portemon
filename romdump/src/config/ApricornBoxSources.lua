@@ -3,10 +3,6 @@
 
 local ApricornBoxSources = {}
 
-ApricornBoxSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- Display order of the two panes the compiler rasterizes, and the shared
 -- cursor resource sequences compiled into the manifest state map: close
 -- states, hand frames, arrows, and confirm-button states.

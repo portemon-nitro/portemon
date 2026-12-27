@@ -38,8 +38,7 @@ local function readyVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(PartyCache.markerPath())
-      if marker ~= nil and PartyCache.isReady(cacheFs, marker) then
+      if PartyCache.isReady(cacheFs) then
         versions[#versions + 1] = versionId
       end
     end

@@ -28,10 +28,8 @@ local function readyVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(MartCache.markerPath())
       if
-        marker ~= nil
-        and MartCache.isReady(cacheFs, marker)
+        MartCache.isReady(cacheFs)
         and cacheFs:read(ItemCache.iconManifestPath()) ~= nil
         and cacheFs:read(ItemCache.iconImagePath()) ~= nil
         and cacheFs:read(FieldFontCache.atlasPath(0)) ~= nil
@@ -171,7 +169,8 @@ local function draw(scope, renderer, icons, status, renderPlan, width, height)
   love.graphics.clear(0, 0, 0, 0)
   local effectivePlan = renderPlan or plan()
   if renderPlan == nil then
-    effectivePlan.content = { menuSurface = MartMenuSurface.resolve(MartMenuSurface.prepare(renderer._manifest), status) }
+    effectivePlan.content =
+      { menuSurface = MartMenuSurface.resolve(MartMenuSurface.prepare(renderer._manifest), status) }
   end
   renderer:draw(status, effectivePlan, { icons = icons })
   love.graphics.setCanvas()

@@ -2,8 +2,8 @@
 -- operations. Leaf jobs render both panes and their overlays, the
 -- book and arrow sprite clips, the twenty-eight Unown form icons,
 -- the font palette entries and bank-1 messages;
--- buildUnownReportFinalize assembles the manifest, provenance and
--- marker emitted by the emit.bundle root.
+-- buildUnownReportFinalize assembles the manifest emitted by the
+-- emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -173,8 +173,6 @@ local function unownReportFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = UnownReportCache.manifestPath() },
-      provenance = { kind = "file", path = UnownReportCache.provenancePath() },
-      marker = { kind = "file", path = UnownReportCache.markerPath() },
     },
     size = "normal",
   })
@@ -183,8 +181,7 @@ end
 
 local PLAYBACK_BY_MODE = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
 
-local function buildUnownReportFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildUnownReportFinalize(results)
   local directory = UnownReportCache.assetDir()
   local function result(name)
     return assert(results[name], "unown-report finalize needs adopted results for " .. name)
@@ -297,23 +294,9 @@ local function buildUnownReportFinalize(results, romSha1)
     },
     audio = martCopy(UnownReportSources.audio),
   }
-  local dependencies = {
-    { name = "assetContract", sha1 = UnownReportCache.FORMAT .. ":" .. UnownReportCache.SCHEMA },
-    { name = "unownReportSources", sha1 = Hashing.hashLua(UnownReportSources) },
-  }
-  local provenance = {
-    cacheFormat = UnownReportCache.FORMAT,
-    schema = UnownReportCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(UnownReportSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = UnownReportCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = UnownReportCache.referencedPaths(manifest),
   }

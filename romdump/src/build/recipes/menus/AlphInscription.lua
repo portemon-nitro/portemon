@@ -1,15 +1,14 @@
 -- Ruins of Alph inscription recipe: Lua-owned composition over generic
 -- operations. Leaf jobs render the legend screen, project its palette
 -- entries and bank-198 message words, and measure the screen layer;
--- buildAlphInscriptionFinalize assembles the manifest, provenance and
--- marker emitted by the emit.bundle root.
+-- buildAlphInscriptionFinalize assembles the manifest emitted by the
+-- emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local AlphInscriptionCache = require("libs.assets.src.AlphInscriptionCache")
 local AlphInscriptionSources = require("romdump.src.config.AlphInscriptionSources")
 
-local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martScreenLayer = require("romdump.src.build.recipes.menus.Mart").martScreenLayer
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
@@ -81,16 +80,13 @@ local function alphInscriptionFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = AlphInscriptionCache.manifestPath() },
-      provenance = { kind = "file", path = AlphInscriptionCache.provenancePath() },
-      marker = { kind = "file", path = AlphInscriptionCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildAlphInscriptionFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildAlphInscriptionFinalize(results)
   local function result(name)
     return assert(results[name], "alph-inscription finalize needs adopted results for " .. name)
   end
@@ -138,26 +134,9 @@ local function buildAlphInscriptionFinalize(results, romSha1)
       backgroundIndex = windowSource.backgroundIndex,
     },
   }
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = AlphInscriptionCache.FORMAT .. ":" .. AlphInscriptionCache.SCHEMA,
-    },
-    { name = "alphInscriptionSources", sha1 = Hashing.hashLua(AlphInscriptionSources) },
-  }
-  local provenance = {
-    cacheFormat = AlphInscriptionCache.FORMAT,
-    schema = AlphInscriptionCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(AlphInscriptionSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = AlphInscriptionCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = AlphInscriptionCache.referencedPaths(manifest),
   }

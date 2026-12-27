@@ -6,12 +6,10 @@
 -- or member identity survives into this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class SafariAreaCustomizerCache
 local SafariAreaCustomizerCache = {}
 
-SafariAreaCustomizerCache.FORMAT = Contract.safariAreaCustomizer.cacheFormat
 SafariAreaCustomizerCache.SCHEMA = Contract.safariAreaCustomizer.schema
 
 local EXIT_HIT_MASK_ROWS = 24
@@ -30,21 +28,6 @@ end
 
 function SafariAreaCustomizerCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function SafariAreaCustomizerCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function SafariAreaCustomizerCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function SafariAreaCustomizerCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", SafariAreaCustomizerCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image the manifest references, family-relative and sorted. The
@@ -100,53 +83,15 @@ function SafariAreaCustomizerCache.isValidExitHitMask(mask)
   return rows == EXIT_HIT_MASK_ROWS
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= SafariAreaCustomizerCache.FORMAT
-    or provenance.schema ~= SafariAreaCustomizerCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return SafariAreaCustomizerCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function SafariAreaCustomizerCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(SafariAreaCustomizerCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function SafariAreaCustomizerCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(SafariAreaCustomizerCache.manifestPath())
   if
     type(manifest) ~= "table"
     or manifest.schema ~= SafariAreaCustomizerCache.SCHEMA
     or not SafariAreaCustomizerCache.isValidExitHitMask(manifest.exitHitMask)
   then
-    return false
-  end
-  local provenance = cacheFs:loadLua(SafariAreaCustomizerCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(SafariAreaCustomizerCache.referencedPaths, manifest)

@@ -14,9 +14,9 @@ local martScreenLayer = require("romdump.src.build.recipes.menus.Mart").martScre
 -- family/bank/class tables, rematch rows validated against the trainer
 -- archive count, phone-script definitions, and the version records;
 -- screens, dim variants, palettes, sprite/cursor animation banks, the
--- fly list-menu tiles, source facts and resdat descriptor validation
--- are generic leaves. buildPokegearFinalize assembles the manifest,
--- provenance and marker emitted by the emit.bundle root.
+-- fly list-menu tiles, the trainer-archive count and resdat descriptor
+-- validation are generic leaves. buildPokegearFinalize assembles the
+-- manifest emitted by the emit.bundle root.
 
 local function pokegearMember(archiveKey, memberId)
   return martNarcMember(PokegearSources.archives[archiveKey].path, memberId)
@@ -442,57 +442,12 @@ local function pokegearFamilies(version)
     )
   end
 
-  for _, archiveKey in ipairs({ "shell", "map", "configure", "phone", "radio" }) do
-    local spec = PokegearSources.archives[archiveKey]
-    local facts = { { role = "archive", source = { kind = "rom_file", path = spec.path } } }
-    for memberId = spec.firstMember, spec.lastMember do
-      facts[#facts + 1] = { role = "member-" .. memberId, source = pokegearMember(archiveKey, memberId) }
-    end
-    add({
-      name = "pokegear.source-facts-" .. archiveKey,
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = { facts = facts },
-      outputs = {},
-      size = "normal",
-    })
-  end
-
-  do
-    local facts = {
-      {
-        role = "sprite-archive",
-        source = { kind = "rom_file", path = PokegearSources.spriteArchive.path },
-      },
-    }
-    for _, setName in ipairs(PokegearSources.spriteBindingOrder) do
-      local binding = PokegearSources.spriteBindings[setName]
-      for _, memberId in ipairs({ binding.char, binding.palette, binding.cell, binding.anim, binding.header }) do
-        facts[#facts + 1] = {
-          role = "member-" .. memberId,
-          source = pokegearPathMember(PokegearSources.spriteArchive.path, memberId),
-        }
-      end
-    end
-    add({
-      name = "pokegear.source-facts-sprites",
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = { facts = facts },
-      outputs = {},
-      size = "normal",
-    })
-  end
-
   add({
     name = "pokegear.source-facts-phonebook",
     operation = "hgss.source_facts",
     sources = {},
     parameters = {
-      facts = {
-        { role = "phonebook", source = { kind = "rom_file", path = PokegearSources.phonebook.path } },
-        { role = "trainer-data", source = { kind = "rom_file", path = trainerData.path } },
-      },
+      facts = { { role = "trainer-data", source = { kind = "rom_file", path = trainerData.path } } },
     },
     outputs = {},
     size = "normal",
@@ -544,8 +499,6 @@ local function pokegearFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = PokegearCache.manifestPath() },
-      provenance = { kind = "file", path = PokegearCache.provenancePath() },
-      marker = { kind = "file", path = PokegearCache.markerPath() },
     },
     size = "normal",
   })
@@ -554,20 +507,11 @@ end
 
 -- Builds the pokegear emit.bundle finalize payload from adopted leaf
 -- projections. `results` maps leaf family names to their typed
--- metadata; `romSha1` is the verified source identity from the frozen
--- profile and `versionId` the recipe version.
-local function buildPokegearFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+-- metadata and `versionId` is the recipe version.
+local function buildPokegearFinalize(results, versionId)
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local function resultOf(name)
     return assert(results[name], "pokegear finalize needs adopted results for " .. name)
-  end
-  local function factsOf(name)
-    local byRole = {}
-    for _, fact in ipairs(resultOf(name).facts) do
-      byRole[fact.role] = fact
-    end
-    return byRole
   end
   local assetDir = PokegearCache.assetDir()
   local function visualOf(image, width, height)
@@ -658,24 +602,10 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     return bySequence
   end
 
-  local entries = {}
-  for _, archiveKey in ipairs({ "shell", "map", "configure", "phone", "radio" }) do
-    local spec = PokegearSources.archives[archiveKey]
-    local facts = factsOf("pokegear.source-facts-" .. archiveKey)
-    assert(
-      facts.archive ~= nil and facts.archive.memberCount == spec.memberCount,
-      "pokegear source archive has an unexpected member count: " .. spec.path
-    )
-    for memberId = spec.firstMember, spec.lastMember do
-      local fact = assert(facts["member-" .. memberId], "pokegear archive fact for member " .. memberId)
-      entries[#entries + 1] = { path = spec.path, member = memberId, sha1 = fact.sha1 }
-    end
-  end
-
-  local catalogFacts = factsOf("pokegear.source-facts-phonebook")
-  local trainerCount =
-    assert(catalogFacts["trainer-data"].memberCount, "pokegear trainer archive fact carries its count")
-  local phonebookSha1 = assert(catalogFacts.phonebook.sha1, "pokegear phonebook fact carries its hash")
+  local trainerCount = assert(
+    resultOf("pokegear.source-facts-phonebook").facts[1].memberCount,
+    "pokegear trainer archive fact carries its count"
+  )
 
   local labels = PokegearSources.phoneClassLabels
   local function classReference(trainerClass)
@@ -945,28 +875,9 @@ local function buildPokegearFinalize(results, romSha1, versionId)
       fallbackEntry = labels.landmarkFallbackEntry,
     },
   }
-  local sourceHash = Hashing.hashLua({
-    catalog = catalog,
-    classLabels = PokegearSources.phoneClassLabels,
-    rematchTrainerCount = trainerCount,
-  })
-  entries[#entries + 1] = { name = PokegearSources.phonebook.path, sha1 = phonebookSha1 }
-  entries[#entries + 1] = { name = "pokegear-phone-catalog", sha1 = sourceHash }
-
-  local spriteFacts = factsOf("pokegear.source-facts-sprites")
-  assert(
-    spriteFacts["sprite-archive"] ~= nil
-      and spriteFacts["sprite-archive"].memberCount == PokegearSources.spriteArchive.memberCount,
-    "pokegear sprite archive has an unexpected member count"
-  )
   for _, setName in ipairs(PokegearSources.spriteBindingOrder) do
-    local binding = PokegearSources.spriteBindings[setName]
     local validated = resultOf("pokegear.resdat-" .. setName)
     assert(#validated.listRecordCounts == 4, "pokegear resdat leaf validates four lists")
-    for _, memberId in ipairs({ binding.char, binding.palette, binding.cell, binding.anim, binding.header }) do
-      local fact = assert(spriteFacts["member-" .. memberId], "pokegear sprite archive fact for member " .. memberId)
-      entries[#entries + 1] = { path = PokegearSources.spriteArchive.path, member = memberId, sha1 = fact.sha1 }
-    end
   end
 
   local function keyedVisuals(role)
@@ -1097,98 +1008,11 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     sequences = sequences,
   }
 
-  local selections = {}
-  local function tripleSelection(role, archiveKey, selection)
-    selections[role] = { path = PokegearSources.archives[archiveKey].path, members = selection }
-  end
-  for _, skin in ipairs(PokegearSources.skins) do
-    local suffix = "skin" .. skin
-    tripleSelection("shell.foreground." .. suffix, "shell", PokegearSources.shellForeground(skin))
-    tripleSelection("shell.information." .. suffix, "shell", PokegearSources.shellInformation(skin))
-    tripleSelection("configure.foreground." .. suffix, "configure", PokegearSources.configureForeground(skin))
-    tripleSelection("configure.patch." .. suffix, "configure", PokegearSources.configurePatch(skin))
-    tripleSelection("phone.foreground." .. suffix, "phone", PokegearSources.phoneForeground(skin))
-    tripleSelection("phone.upper." .. suffix, "phone", PokegearSources.phoneUpper(skin))
-    tripleSelection("radio.main." .. suffix, "radio", PokegearSources.radioMain(skin))
-    tripleSelection("radio.second." .. suffix, "radio", PokegearSources.radioSecond(skin))
-    tripleSelection("radio.upper." .. suffix, "radio", PokegearSources.radioUpper(skin))
-    tripleSelection("map.foreground." .. suffix, "map", PokegearSources.mapForeground(skin))
-    for _, plane in ipairs(PokegearSources.mapPlanes) do
-      tripleSelection("map." .. plane.role .. "." .. suffix, "map", PokegearSources[plane.selector](skin))
-    end
-  end
-  selections["fly.menu"] = {
-    path = PokegearSources.listMenu.path,
-    members = { char = PokegearSources.listMenu.char, palette = PokegearSources.listMenu.palette },
-  }
-  for _, role in ipairs(PokegearSources.flyRoleOrder) do
-    tripleSelection("fly." .. role, "map", PokegearSources.fly[role])
-  end
-  local function spriteSelection(role, archiveKey, selection, paletteMember)
-    selections[role] = {
-      path = PokegearSources.archives[archiveKey].path,
-      members = {
-        char = selection.char,
-        cell = selection.cell,
-        anim = selection.anim,
-        palette = paletteMember,
-        banks = selection.banks,
-      },
-    }
-  end
-  for _, setName in ipairs(PokegearSources.mapSpriteOrder) do
-    spriteSelection(
-      "map.sprites." .. setName,
-      "map",
-      PokegearSources.mapSprites[setName],
-      PokegearSources.mapSpritePalette
-    )
-  end
-  for _, setName in ipairs(PokegearSources.configureSpriteOrder) do
-    spriteSelection(
-      "configure.sprites." .. setName,
-      "configure",
-      PokegearSources.configureSprites[setName],
-      PokegearSources.configureSpritePalette
-    )
-  end
-  for _, setName in ipairs(PokegearSources.phoneSpriteOrder) do
-    spriteSelection(
-      "phone.sprites." .. setName,
-      "phone",
-      PokegearSources.phoneSprites[setName],
-      PokegearSources.phoneSpritePalette
-    )
-  end
-  for _, setName in ipairs(PokegearSources.radioSpriteOrder) do
-    spriteSelection(
-      "radio.sprites." .. setName,
-      "radio",
-      PokegearSources.radioSprites[setName],
-      PokegearSources.radioSpritePalette
-    )
-  end
-
-  local provenance = {
-    schema = PokegearCache.SCHEMA,
-    cacheFormat = PokegearCache.FORMAT,
-    versionId = versionId,
-    versionRomSha1 = romSha1,
-    source = PokegearSources.provenance,
-    selections = selections,
-    entries = entries,
-    dependencies = { PokegearCache.FORMAT .. ":" .. PokegearCache.SCHEMA },
-  }
-  local dependencyHash = Hashing.hashLua(provenance)
-  provenance.dependencyHash = dependencyHash
-  local marker = PokegearCache.marker(romSha1, dependencyHash)
   local references = PokegearCache.referencedPaths(manifest)
   table.sort(references)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

@@ -12,10 +12,6 @@
 
 local SafariDecorationSources = {}
 
-SafariDecorationSources.provenance = {
-  repo = "retail ROM",
-}
-
 SafariDecorationSources.archive = {
   alias = "NARC_a_2_2_3",
   symbol = "NARC_a_2_2_3",

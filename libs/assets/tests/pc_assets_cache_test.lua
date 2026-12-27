@@ -26,16 +26,9 @@ end
 
 function T.incomplete_pc_family_is_not_ready()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local marker = PcCache.marker("source", "dependencies")
   cache:writeLua(PcCache.manifestPath(), incompletePcManifest())
-  cache:writeLua(PcCache.provenancePath(), {})
-  cache:write(PcCache.markerPath(), marker)
 
-  Assert.isFalse(PcCache.isReady(cache, marker), "a marker cannot make an incomplete semantic family ready")
-  Assert.isFalse(
-    PcCache.isReady(cache, PcCache.marker("current-rom", "current-dependencies")),
-    "a stale marker cannot make an incomplete family ready"
-  )
+  Assert.isFalse(PcCache.isReady(cache), "an incomplete semantic family is not ready")
 end
 
 function T.generated_terminal_policy_does_not_expose_source_selectors()
@@ -55,49 +48,82 @@ function T.photo_locations_require_signed_coordinates_and_model_identities()
     return PcAssetSchema.isValidManifest(manifest)
   end
   Assert.isTrue(PcAssetSchema.isValidManifest(PcPresentationFixture.manifest()), "the fixture locations validate")
-  Assert.isTrue(mutated(function(location)
-    location.fieldX = -12
-    location.fieldZ = -4
-  end), "a negative chosen-cell local coordinate is a photo location")
-  Assert.isFalse(mutated(function(location)
-    location.fieldX = -65536
-  end), "a local coordinate below the signed domain is not a photo location")
-  Assert.isFalse(mutated(function(location)
-    location.fieldZ = 65536
-  end), "a local coordinate above the signed domain is not a photo location")
-  Assert.isFalse(mutated(function(location)
-    location.hiddenPropModels = { "22", false }
-  end), "a bare hidden selector is not a building model identity")
-  Assert.isFalse(mutated(function(location)
-    location.subjectSprite = "0"
-  end), "a zero subject is absent, never a sprite zero")
-  Assert.isFalse(mutated(function(location)
-    location.subjectSprite = "0352"
-  end), "a non-canonical subject sprite identity is refused")
-  Assert.isFalse(mutated(function(location)
-    location.subjectSprite = "65536"
-  end), "a subject sprite above the source u16 field is refused")
+  Assert.isTrue(
+    mutated(function(location)
+      location.fieldX = -12
+      location.fieldZ = -4
+    end),
+    "a negative chosen-cell local coordinate is a photo location"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.fieldX = -65536
+    end),
+    "a local coordinate below the signed domain is not a photo location"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.fieldZ = 65536
+    end),
+    "a local coordinate above the signed domain is not a photo location"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.hiddenPropModels = { "22", false }
+    end),
+    "a bare hidden selector is not a building model identity"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.subjectSprite = "0"
+    end),
+    "a zero subject is absent, never a sprite zero"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.subjectSprite = "0352"
+    end),
+    "a non-canonical subject sprite identity is refused"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.subjectSprite = "65536"
+    end),
+    "a subject sprite above the source u16 field is refused"
+  )
   local maxSubject = PcPresentationFixture.manifest()
   maxSubject.photoAlbum.photoLocations[0].subjectSprite = "65535"
-  Assert.isTrue(
-    PcAssetSchema.isValidManifest(maxSubject),
-    "a canonical u16 subject sprite stays valid"
+  Assert.isTrue(PcAssetSchema.isValidManifest(maxSubject), "a canonical u16 subject sprite stays valid")
+  Assert.isFalse(
+    mutated(function(location)
+      location.hiddenPropModels = { "outdoor:22:", false }
+    end),
+    "a malformed building model identity is refused"
   )
-  Assert.isFalse(mutated(function(location)
-    location.hiddenPropModels = { "outdoor:22:", false }
-  end), "a malformed building model identity is refused")
-  Assert.isFalse(mutated(function(location)
-    location.hiddenPropModels.extra = false
-  end), "a non-source hidden prop key is refused")
-  Assert.isFalse(mutated(function(location)
-    location.hiddenPropModels = { [2] = false }
-  end), "a hidden prop selector hole is refused")
-  Assert.isFalse(mutated(function(location)
-    location.sourceMember = 22
-  end), "a physical source selector never enters the compiled location")
-  Assert.isFalse(mutated(function(location)
-    location.icon = 128
-  end), "a location icon above the source seven-bit field is refused")
+  Assert.isFalse(
+    mutated(function(location)
+      location.hiddenPropModels.extra = false
+    end),
+    "a non-source hidden prop key is refused"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.hiddenPropModels = { [2] = false }
+    end),
+    "a hidden prop selector hole is refused"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.sourceMember = 22
+    end),
+    "a physical source selector never enters the compiled location"
+  )
+  Assert.isFalse(
+    mutated(function(location)
+      location.icon = 128
+    end),
+    "a location icon above the source seven-bit field is refused"
+  )
   local missing = PcPresentationFixture.manifest()
   missing.photoAlbum.photoLocations[92] = nil
   Assert.isFalse(PcAssetSchema.isValidManifest(missing), "a manifest missing a source photo row is refused")
@@ -106,27 +132,14 @@ function T.photo_locations_require_signed_coordinates_and_model_identities()
   Assert.isFalse(PcAssetSchema.isValidManifest(extra), "a manifest with a non-source extra photo row is refused")
 end
 
-function T.readiness_accepts_generic_provenance_without_source_archive_knowledge()
+function T.readiness_requires_every_referenced_asset()
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
   local manifest = PcPresentationFixture.manifest()
-  local marker = PcCache.marker("source", "dependencies")
-  local provenance = {
-    schema = PcCache.SCHEMA,
-    cacheFormat = PcCache.FORMAT,
-    versionRomSha1 = "source",
-    dependencyHash = "dependencies",
-    archives = {
-      content = { path = "archive/source-specific-path", fileId = 9876, memberCount = 241, selectedMemberCount = 3 },
-    },
-    selections = { visual = { path = "archive/source-specific-path", fileId = 9876, members = { 17, 19 } } },
-  }
   for _, path in ipairs(PcCache.referencedPaths(manifest)) do
     cache:write(path, "fixture asset")
   end
   cache:writeLua(PcCache.manifestPath(), manifest)
-  cache:writeLua(PcCache.provenancePath(), provenance)
-  cache:write(PcCache.markerPath(), marker)
 
   local assertManifest = PcAssetSchema.assertManifest
   local isValidManifest = PcAssetSchema.isValidManifest
@@ -134,29 +147,19 @@ function T.readiness_accepts_generic_provenance_without_source_archive_knowledge
   PcAssetSchema.isValidManifest = function()
     return true
   end
-  local ok, ready = pcall(PcCache.isReady, cache, marker)
+  local ok, ready = pcall(PcCache.isReady, cache)
   PcAssetSchema.assertManifest = assertManifest
   PcAssetSchema.isValidManifest = isValidManifest
 
   Assert.isTrue(ok, "the cache readiness probe completes")
-  Assert.isTrue(ready, "source-independent provenance metadata does not encode archive paths, IDs, or counts")
+  Assert.isTrue(ready, "a complete family with every referenced asset is ready")
 
   local firstAssetPath = assert(PcCache.referencedPaths(manifest)[1], "the fixture references a PC asset")
   cache:remove(firstAssetPath)
-  local missingAssetOk, missingAssetReady = pcall(PcCache.isReady, cache, marker)
+  local missingAssetOk, missingAssetReady = pcall(PcCache.isReady, cache)
   Assert.isTrue(missingAssetOk, "a missing generated asset is a readiness refusal, not an exception")
   Assert.isFalse(missingAssetReady, "a structurally valid cache still requires every referenced asset")
   cache:write(firstAssetPath, "fixture asset")
-
-  local wrongMarkerOk, wrongMarkerReady = pcall(PcCache.isReady, cache, PcCache.marker("other", "dependencies"))
-  Assert.isTrue(wrongMarkerOk, "a mismatched marker is a readiness refusal, not an exception")
-  Assert.isFalse(wrongMarkerReady, "generic provenance remains bound to its marker identity")
-
-  provenance.archives.content.fileId = "not-an-integer"
-  cache:writeLua(PcCache.provenancePath(), provenance)
-  local malformedOk, malformedReady = pcall(PcCache.isReady, cache, marker)
-  Assert.isTrue(malformedOk, "malformed provenance is a readiness refusal, not an exception")
-  Assert.isFalse(malformedReady, "malformed generic provenance is not ready")
 end
 
 local function copyValue(value)

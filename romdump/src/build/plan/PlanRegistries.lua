@@ -198,7 +198,6 @@ local MART_LEAF_NAMES = {
   "mart.messages",
   "mart.messages-seals",
   "mart.messages-decorations",
-  "mart.source-facts",
 }
 local MART_REQUIRED_NAMES = {
   "mart.browse-0",
@@ -233,7 +232,6 @@ local MART_REQUIRED_NAMES = {
   "mart.messages",
   "mart.messages-seals",
   "mart.messages-decorations",
-  "mart.source-facts",
 }
 for _, martLeafName in ipairs(MART_LEAF_NAMES) do
   FAMILIES[martLeafName] = true
@@ -366,8 +364,8 @@ for _, partyLeafName in ipairs(PARTY_LEAF_NAMES) do
 end
 
 -- Bank is a two-phase Lua recipe with no prerequisites beyond its own
--- leaves: leaf families project the layer size, atlas rects, message
--- words and source hashes the emit.bundle root finalizer consumes.
+-- leaves: leaf families project the layer size, atlas rects and message
+-- words the emit.bundle root finalizer consumes.
 -- Screen and sprite leaves publish no consumed projection (the pack
 -- result carries the frame rects), so they are not required results
 -- but remain finalizer dependencies.
@@ -406,7 +404,6 @@ local BANK_LEAF_NAMES = {
   "bank.sprite-digit-10",
   "bank.pack-atlas",
   "bank.messages",
-  "bank.source-facts",
 }
 local ALPH_INSCRIPTION_LEAF_NAMES = {
   "alph-inscription.screen",
@@ -670,7 +667,6 @@ local BANK_REQUIRED_NAMES = {
   "bank.metrics-layer",
   "bank.pack-atlas",
   "bank.messages",
-  "bank.source-facts",
 }
 for _, bankLeafName in ipairs(BANK_LEAF_NAMES) do
   FAMILIES[bankLeafName] = true
@@ -795,10 +791,8 @@ local APRICORN_LEAF_NAMES = {
   "apricorn.row-5",
   "apricorn.row-6",
   "apricorn.row-7",
-  "apricorn.row-metadata",
   "apricorn.cursor",
   "apricorn.palette-close",
-  "apricorn.source-facts",
 }
 local APRICORN_REQUIRED_NAMES = APRICORN_LEAF_NAMES
 for _, apricornLeafName in ipairs(APRICORN_LEAF_NAMES) do
@@ -806,10 +800,9 @@ for _, apricornLeafName in ipairs(APRICORN_LEAF_NAMES) do
 end
 
 -- Move-icons is a two-phase Lua recipe with no prerequisites beyond its
--- own leaves: one cell leaf per semantic icon projects its geometry and
--- the source-facts leaf projects the member hashes the emit.bundle root
--- finalizer consumes. Every leaf publishes a consumed projection, so
--- every leaf is a required result.
+-- own leaves: one cell leaf per semantic icon projects the geometry the
+-- emit.bundle root finalizer consumes. Every leaf publishes a consumed
+-- projection, so every leaf is a required result.
 local MOVE_ICON_LEAF_NAMES = {
   "move-icons.type-normal",
   "move-icons.type-fighting",
@@ -832,7 +825,6 @@ local MOVE_ICON_LEAF_NAMES = {
   "move-icons.category-physical",
   "move-icons.category-special",
   "move-icons.category-status",
-  "move-icons.source-facts",
 }
 local MOVE_ICON_REQUIRED_NAMES = MOVE_ICON_LEAF_NAMES
 for _, moveIconLeafName in ipairs(MOVE_ICON_LEAF_NAMES) do
@@ -1822,11 +1814,6 @@ do
     pcLeaf("pc.messages-" .. bankId, true)
   end
 end
-for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do
-  pcLeaf("pc.source-facts-" .. key, true)
-end
-pcLeaf("pc.source-facts-messages", true)
-pcLeaf("pc.source-facts-list-menu", true)
 for _, pcLeafName in ipairs(PC_LEAF_NAMES) do
   FAMILIES[pcLeafName] = true
 end
@@ -1920,10 +1907,6 @@ pokegearLeaf("pokegear.animation-shell-cursor-flat", true)
 for _, skin in ipairs(PokegearSources.skins) do
   pokegearLeaf("pokegear.animation-shell-cursor-skin" .. skin, true)
 end
-for _, archiveKey in ipairs({ "shell", "map", "configure", "phone", "radio" }) do
-  pokegearLeaf("pokegear.source-facts-" .. archiveKey, true)
-end
-pokegearLeaf("pokegear.source-facts-sprites", true)
 pokegearLeaf("pokegear.source-facts-phonebook", true)
 pokegearLeaf("pokegear.phonebook", true)
 for _, setName in ipairs(PokegearSources.spriteBindingOrder) do

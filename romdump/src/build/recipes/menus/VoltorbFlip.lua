@@ -2,8 +2,7 @@
 -- operations. Leaf jobs render the board and sub screens, the sprite
 -- sequences, the card/memo/list/digit tile fragments, the text ink
 -- palettes and the bank messages; buildVoltorbFlipFinalize assembles
--- the manifest, provenance and marker emitted by the emit.bundle
--- root.
+-- the manifest emitted by the emit.bundle root.
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -336,16 +335,13 @@ local function voltorbFlipFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = VoltorbFlipCache.manifestPath() },
-      provenance = { kind = "file", path = VoltorbFlipCache.provenancePath() },
-      marker = { kind = "file", path = VoltorbFlipCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildVoltorbFlipFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildVoltorbFlipFinalize(results, versionId)
   local directory = VoltorbFlipCache.assetDir()
   local function result(name)
     return assert(results[name], "voltorb-flip finalize needs adopted results for " .. name)
@@ -480,23 +476,9 @@ local function buildVoltorbFlipFinalize(results, romSha1, versionId)
     palette = palette,
     audio = { sequences = martCopy(VoltorbFlipSources.audio.sequences) },
   }
-  local dependencies = {
-    { name = "assetContract", sha1 = VoltorbFlipCache.FORMAT .. ":" .. VoltorbFlipCache.SCHEMA },
-    { name = "voltorbFlipSources", sha1 = Hashing.hashLua(VoltorbFlipSources) },
-  }
-  local provenance = {
-    cacheFormat = VoltorbFlipCache.FORMAT,
-    schema = VoltorbFlipCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(VoltorbFlipSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = VoltorbFlipCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = VoltorbFlipCache.paths(manifest),
   }

@@ -14,10 +14,6 @@
 
 local AlphPuzzleSources = {}
 
-AlphPuzzleSources.provenance = {
-  repo = "retail ROM",
-}
-
 AlphPuzzleSources.archive = {
   alias = "NARC_application_annon_puzzle_gra",
   symbol = "NARC_application_annon_puzzle_gra",

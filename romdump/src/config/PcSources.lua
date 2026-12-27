@@ -3,10 +3,6 @@
 
 local PcSources = {}
 
-PcSources.provenance = {
-  romAudit = "retail ROM",
-}
-
 PcSources.archives = {
   storage = { alias = "NARC_a_0_1_9", path = "a/0/1/9", memberCount = 87, selectedMemberCount = 87 },
   -- The message-printer glyph bank: member 5 holds the small bitmaps the box

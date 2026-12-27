@@ -12,8 +12,8 @@ local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martM
 -- Variant palettes compose the member-16 slot replacement through
 -- the screen palette overlay; content-addressed pixels_file leaves
 -- publish at the staged paths the Lua finalize deduplicates in
--- source staging order. buildEasyChatFinalize assembles the
--- manifest, provenance and marker in Lua.
+-- source staging order. buildEasyChatFinalize assembles the manifest in
+-- Lua.
 local EASY_CHAT_PATCHES = {
   {
     key = "mainButtons",
@@ -69,7 +69,6 @@ local function easyChatLeafNames()
     add("easy-chat.sequence-" .. selection.role)
   end
   add("easy-chat.animation-metadata")
-  add("easy-chat.source-facts")
   return names
 end
 
@@ -172,7 +171,7 @@ local function easyChatFamilies(version)
       },
       outputs = {
         catalog = { kind = "file", path = EasyChatCache.catalogPath() },
-        provenance = { kind = "file", path = EasyChatCache.provenancePath("data") },
+        provenance = { kind = "file", path = EasyChatCache.dataProvenancePath() },
         marker = { kind = "file", path = EasyChatCache.dataMarkerPath() },
       },
       size = "normal",
@@ -332,40 +331,22 @@ local function easyChatFamilies(version)
     size = "normal",
   })
   add({
-    name = "easy-chat.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = {
-      facts = {
-        {
-          role = "graphics-archive",
-          source = { kind = "rom_file", path = graphicsPath },
-        },
-      },
-    },
-    outputs = {},
-    size = "normal",
-  })
-  add({
     name = "easy-chat",
     operation = "emit.bundle",
     sources = {},
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = EasyChatCache.manifestPath() },
-      provenance = { kind = "file", path = EasyChatCache.provenancePath("presentation") },
-      marker = { kind = "file", path = EasyChatCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildEasyChatFinalize(results, romSha1, versionId)
+local function buildEasyChatFinalize(results, versionId)
   local function resultOf(name)
     return assert(results[name], "easy-chat finalize needs adopted results for " .. name)
   end
-  local Hashing = require("romdump.src.build.Hashing")
 
   local metadata = resultOf("easy-chat.animation-metadata")
   assert(
@@ -509,35 +490,10 @@ local function buildEasyChatFinalize(results, romSha1, versionId)
     sequences = sequences,
   }
 
-  local archiveSha1
-  for _, fact in ipairs(resultOf("easy-chat.source-facts").facts) do
-    if fact.role == "graphics-archive" then
-      archiveSha1 = fact.sha1
-    end
-  end
-  archiveSha1 = assert(archiveSha1, "easy-chat graphics archive fact is missing")
-  local provenance = {
-    schema = EasyChatCache.SCHEMA,
-    cacheFormat = EasyChatCache.FORMAT,
-    family = "easy-chat",
-    versionId = manifest.versionId,
-    versionRomSha1 = romSha1,
-    source = EasyChatSources.provenance,
-    entries = { { path = EasyChatSources.graphics.path, sha1 = archiveSha1 } },
-    dependencies = {
-      EasyChatCache.FORMAT .. ":" .. EasyChatCache.SCHEMA,
-      { role = "graphics-archive", sha1 = archiveSha1 },
-    },
-  }
-  local dependencyHash = Hashing.hashLua(provenance)
-  provenance.dependencyHash = dependencyHash
-  local marker = EasyChatCache.marker(romSha1, dependencyHash)
   local references = EasyChatCache.referencedPaths(manifest)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

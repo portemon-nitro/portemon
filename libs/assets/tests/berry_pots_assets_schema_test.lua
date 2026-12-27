@@ -206,29 +206,11 @@ local function validManifest()
   }
 end
 
----@return table provenance
-local function provenanceFor(cacheModuleTable)
-  return {
-    cacheFormat = cacheModuleTable.FORMAT,
-    schema = cacheModuleTable.SCHEMA,
-    versionRomSha1 = string.rep("a", 40),
-    source = { repository = "retail ROM" },
-    dependencies = { { name = "berryPotsSources", sha1 = string.rep("b", 40) } },
-    dependencyHash = string.rep("b", 40),
-  }
-end
-
 function T.the_contract_publishes_one_current_family_identity()
   local Cache = cacheModule()
   Assert.equal(Cache.SCHEMA, "g4-berry-pots-v1", "the Berry Pots schema identity is current")
-  Assert.equal(Cache.FORMAT, "berry-pots-cache-v1", "the Berry Pots cache format identity is current")
   Assert.isTrue(type(DerivedAssetContract.berryPots) == "table", "the derived contract registers the family")
   Assert.equal(DerivedAssetContract.berryPots.schema, Cache.SCHEMA, "the contract schema matches the cache reader")
-  Assert.equal(
-    DerivedAssetContract.berryPots.cacheFormat,
-    Cache.FORMAT,
-    "the contract cache format matches the cache reader"
-  )
   Assert.equal(Cache.manifestPath(), "data/generated/berry-pots/manifest.lua", "the manifest path is family-local")
   Assert.equal(Cache.assetDir(), "assets/generated/berry-pots", "the image root is family-local")
 end
@@ -251,22 +233,18 @@ function T.a_complete_manifest_validates_and_reads_back_only_when_whole()
     )
   end
 
-  local provenance = provenanceFor(Cache)
-  local marker = Cache.marker(provenance.versionRomSha1, provenance.dependencyHash)
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
-  Assert.isFalse(Cache.isReady(cacheFs, marker), "a cold cache never reads ready")
+  Assert.isFalse(Cache.isReady(cacheFs), "a cold cache never reads ready")
   cacheFs:writeLua(Cache.manifestPath(), manifest)
   for _, path in ipairs(paths) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:writeLua(Cache.provenancePath(), provenance)
-  cacheFs:write(Cache.markerPath(), marker)
-  Assert.isTrue(Cache.isReady(cacheFs, marker), "the complete published class reads ready")
+  Assert.isTrue(Cache.isReady(cacheFs), "the complete published class reads ready")
   Assert.deepEqual(Cache.loadManifest(cacheFs), manifest, "the published manifest reads back unchanged")
 
   local firstPath = paths[1]
   cacheFs:remove(firstPath)
-  Assert.isFalse(Cache.isReady(cacheFs, marker), "one missing referenced image revokes readiness")
+  Assert.isFalse(Cache.isReady(cacheFs), "one missing referenced image revokes readiness")
 end
 
 function T.substitution_tokens_carry_their_source_field_slot()

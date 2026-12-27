@@ -564,7 +564,6 @@ end
 function T.schema_identity_is_the_current_contract()
   Assert.equal(PartyAssetSchema.SCHEMA, "g4-party-presentation-v9")
   Assert.equal(PartyAssetSchema.SCHEMA, DerivedAssetContract.party.schema)
-  Assert.equal(PartyCache.FORMAT, DerivedAssetContract.party.cacheFormat)
 end
 
 function T.rejects_a_manifest_missing_icon_timelines()

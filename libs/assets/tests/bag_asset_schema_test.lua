@@ -835,17 +835,14 @@ end
 
 function T.cache_reports_ready_only_with_every_referenced_file()
   local manifest = validFocusManifest()
-  local marker = BagCache.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(BagCache.manifestPath(), manifest)
   for _, path in ipairs(BagCache.referencedPaths(manifest)) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:writeLua(BagCache.provenancePath(), { cacheFormat = BagCache.FORMAT, schema = BagCache.SCHEMA })
-  cacheFs:write(BagCache.markerPath(), marker)
-  Assert.isTrue(BagCache.isReady(cacheFs, marker))
+  Assert.isTrue(BagCache.isReady(cacheFs))
   cacheFs:remove("assets/generated/bag/tabs-mail.g4im")
-  Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing tab image is not ready")
+  Assert.isFalse(BagCache.isReady(cacheFs), "a missing tab image is not ready")
 end
 
 function T.manifest_validation_returns_expected_errors_and_propagates_unexpected_failures()
@@ -868,21 +865,18 @@ end
 
 function T.cache_readiness_propagates_trusted_manifest_path_failures()
   local manifest = validFocusManifest()
-  local marker = BagCache.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(BagCache.manifestPath(), manifest)
   for _, path in ipairs(BagCache.referencedPaths(manifest)) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:writeLua(BagCache.provenancePath(), { cacheFormat = BagCache.FORMAT, schema = BagCache.SCHEMA })
-  cacheFs:write(BagCache.markerPath(), marker)
 
   local referencedPaths = BagCache.referencedPaths
   local unexpected = {}
   BagCache.referencedPaths = function()
     error(unexpected, 0)
   end
-  local propagated, reason = pcall(BagCache.isReady, cacheFs, marker)
+  local propagated, reason = pcall(BagCache.isReady, cacheFs)
   BagCache.referencedPaths = referencedPaths
 
   Assert.isFalse(propagated, "trusted-path invariant failures must not become cache misses")
@@ -891,20 +885,17 @@ end
 
 function T.cache_reports_not_ready_without_the_quantity_cancel_visuals()
   local manifest = validFocusManifest()
-  local marker = BagCache.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(BagCache.manifestPath(), manifest)
   for _, path in ipairs(BagCache.referencedPaths(manifest)) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:writeLua(BagCache.provenancePath(), { cacheFormat = BagCache.FORMAT, schema = BagCache.SCHEMA })
-  cacheFs:write(BagCache.markerPath(), marker)
-  Assert.isTrue(BagCache.isReady(cacheFs, marker), "the complete class is ready before damage")
+  Assert.isTrue(BagCache.isReady(cacheFs), "the complete class is ready before damage")
   cacheFs:remove("assets/generated/bag/quantity-cancel.g4im")
-  Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing quantity cancel visual is not ready")
+  Assert.isFalse(BagCache.isReady(cacheFs), "a missing quantity cancel visual is not ready")
   cacheFs:write("assets/generated/bag/quantity-cancel.g4im", "payload")
   cacheFs:remove("assets/generated/bag/quantity-cancel-selected.g4im")
-  Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing quantity cancel flash is not ready")
+  Assert.isFalse(BagCache.isReady(cacheFs), "a missing quantity cancel flash is not ready")
 end
 
 function T.complete_manifest_with_text_and_registration_passes()
@@ -1071,7 +1062,6 @@ function T.pocket_strips_and_edge_colors_validate_as_the_current_contract()
   Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v23")
   Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v23")
   Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v23")
-  Assert.equal(BagCache.FORMAT, "bag-cache-v4")
   local manifest = validStripManifest()
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), "the pocket-strip manifest must pass the schema")
   Assert.keySet(
@@ -1191,8 +1181,6 @@ function T.single_pocket_strips_and_refusal_template_are_required()
   Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v23", "the Bag schema bumps exactly one version")
   Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v23", "the contract schema matches the validator")
   Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v23", "the cache reader matches the validator")
-  Assert.equal(DerivedAssetContract.bag.cacheFormat, "bag-cache-v4", "the Bag cache format bumps exactly one version")
-  Assert.equal(BagCache.FORMAT, "bag-cache-v4", "the cache format identity matches the contract")
 
   local function withSinglePocketStrips()
     local manifest = validFocusManifest()

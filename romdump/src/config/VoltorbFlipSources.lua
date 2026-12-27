@@ -9,10 +9,6 @@
 
 local VoltorbFlipSources = {}
 
-VoltorbFlipSources.provenance = {
-  repo = "retail ROM",
-}
-
 VoltorbFlipSources.versions = { heartgold = true, soulsilver = true }
 
 -- The application archive (NARC_application_voltorb_flip, a/2/6/4) is

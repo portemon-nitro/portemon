@@ -7,6 +7,11 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- Revision 29: the menu-family caches no longer publish completion markers
+-- or provenance records; readiness is the manifest schema plus every
+-- referenced file. Stale menu artifacts rebuild without those records; only
+-- the revision changes.
+--
 -- Revision 28 / battlePresentation effect v10: the palette-grayscale
 -- callback (selector 74) lowers its zero operand to an explicit
 -- restore-main-background-from-grayscale operation instead of the
@@ -356,7 +361,7 @@
 local DerivedAssetContract = {}
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 
-DerivedAssetContract.revision = 28
+DerivedAssetContract.revision = 29
 
 DerivedAssetContract.map = {
   cacheFormat = NativeAssetContract.map.cacheFormat,

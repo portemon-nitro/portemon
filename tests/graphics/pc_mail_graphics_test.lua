@@ -54,8 +54,7 @@ local function readyVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(PcCache.markerPath())
-      if marker ~= nil and PcCache.isReady(cacheFs, marker) then
+      if PcCache.isReady(cacheFs) then
         versions[#versions + 1] = { id = versionId, cacheFs = cacheFs, manifest = PcCache.loadManifest(cacheFs) }
       end
     end

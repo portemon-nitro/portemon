@@ -57,12 +57,7 @@ local function presentedHost(cacheFs)
   local fixtureDemand = host.derivedAssets.requestBerryPots
   host.derivedAssets.requestBerryPots = function(urgency)
     fixtureDemand(urgency)
-    local provenance = cacheFs:loadLua(BerryPotsCache.provenancePath())
-    if type(provenance) ~= "table" then
-      return nil, "berry pots provenance is unavailable"
-    end
-    local marker = BerryPotsCache.marker(provenance.versionRomSha1, provenance.dependencyHash)
-    if BerryPotsCache.isReady(cacheFs, marker) then
+    if BerryPotsCache.isReady(cacheFs) then
       return true
     end
     return nil, "berry pots artifacts are not staged in the prepared cache"

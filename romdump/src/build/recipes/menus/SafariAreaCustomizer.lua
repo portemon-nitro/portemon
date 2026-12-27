@@ -7,12 +7,10 @@
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
-local Hashing = require("romdump.src.build.Hashing")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local SafariAreaCustomizerCache = require("libs.assets.src.SafariAreaCustomizerCache")
 local SafariAreaCustomizerSources = require("romdump.src.config.SafariAreaCustomizerSources")
 
-local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -147,8 +145,6 @@ function SafariAreaCustomizer.families(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = SafariAreaCustomizerCache.manifestPath() },
-      provenance = { kind = "file", path = SafariAreaCustomizerCache.provenancePath() },
-      marker = { kind = "file", path = SafariAreaCustomizerCache.markerPath() },
     },
     size = "normal",
   })
@@ -203,10 +199,9 @@ end
 local PLAYBACK_BY_MODE = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
 
 ---@param results table<string, unknown>
----@param romSha1 string
 ---@param mainRasterBytes string|nil committed main screen .g4im bytes
 ---@return table<string, unknown>
-function SafariAreaCustomizer.buildSafariAreaCustomizerFinalize(results, romSha1, mainRasterBytes)
+function SafariAreaCustomizer.buildSafariAreaCustomizerFinalize(results, mainRasterBytes)
   local directory = SafariAreaCustomizerCache.assetDir()
   local function result(name)
     return assert(results[name], "safari-area-customizer finalize needs adopted result for " .. name)
@@ -333,26 +328,9 @@ function SafariAreaCustomizer.buildSafariAreaCustomizerFinalize(results, romSha1
   }
   assert(SafariAreaCustomizerCache.isValidExitHitMask(manifest.exitHitMask), "the derived exit mask is valid")
 
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = SafariAreaCustomizerCache.FORMAT .. ":" .. SafariAreaCustomizerCache.SCHEMA,
-    },
-    { name = "safariAreaCustomizerSources", sha1 = Hashing.hashLua(SafariAreaCustomizerSources) },
-  }
-  local provenance = {
-    cacheFormat = SafariAreaCustomizerCache.FORMAT,
-    schema = SafariAreaCustomizerCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(SafariAreaCustomizerSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = SafariAreaCustomizerCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = SafariAreaCustomizerCache.referencedPaths(manifest),
   }

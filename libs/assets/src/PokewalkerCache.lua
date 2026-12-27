@@ -2,12 +2,9 @@
 -- one independently rebuildable derived class: the ordinary course catalog
 -- keyed by stable course id, the compiled course motif scenes, and the
 -- retail monochrome walker icon frames. A class is ready only when the
--- completion marker matches on format and dependency hash and the manifest
--- plus every referenced artifact is present with the expected schema, so a
--- partial build never reads as complete. The marker's ROM SHA-1 component
--- is provenance recorded at publication, not a readiness gate. Course
--- records carry no physical source identities;
--- all ROM references stay in the producer.
+-- manifest plus every referenced artifact is present with the expected
+-- schema, so a partial build never reads as complete. Course records carry
+-- no physical source identities; all ROM references stay in the producer.
 -- Paths are cache-relative; all IO goes through a CacheFs.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
@@ -15,7 +12,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 ---@class PokewalkerCache
 local PokewalkerCache = {}
 
-PokewalkerCache.FORMAT = Contract.pokewalker.cacheFormat
 PokewalkerCache.SCHEMA = Contract.pokewalker.schema
 
 local DATA_DIR = "data/generated/pokewalker"
@@ -33,21 +29,6 @@ end
 
 function PokewalkerCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function PokewalkerCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function PokewalkerCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function PokewalkerCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", PokewalkerCache.FORMAT, romSha1, depHash)
 end
 
 ---@param value unknown
@@ -453,48 +434,13 @@ function PokewalkerCache.referencedPaths(manifest)
   return paths
 end
 
--- Splits a completion marker into its format and dependency-hash
--- components. The ROM SHA-1 component between them must be present but
--- its value is provenance only and is not returned for comparison.
----@param marker unknown
----@return string? format
----@return string? depHash
-local function parseMarker(marker)
-  if type(marker) ~= "string" then
-    return nil, nil
-  end
-  local format, depHash = marker:match("^([^:]+):[^:]+:([^:]+)$")
-  return format, depHash
-end
-
--- True only when the stored and expected markers agree on format and
--- dependency hash, the manifest loads with the expected schema, and
--- every referenced artifact is present. A differing ROM SHA-1
--- component alone never blocks readiness.
+-- True only when the manifest loads with the expected schema and every
+-- referenced artifact is present.
 ---@param cacheFs table<string, unknown>
----@param expectedMarker string?
 ---@return boolean
-function PokewalkerCache.isReady(cacheFs, expectedMarker)
-  local storedFormat, storedDepHash = parseMarker(cacheFs:read(PokewalkerCache.markerPath()))
-  local expectedFormat, expectedDepHash = parseMarker(expectedMarker)
-  if
-    storedFormat ~= PokewalkerCache.FORMAT
-    or expectedFormat ~= PokewalkerCache.FORMAT
-    or storedDepHash == nil
-    or storedDepHash ~= expectedDepHash
-  then
-    return false
-  end
+function PokewalkerCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(PokewalkerCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= PokewalkerCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(PokewalkerCache.provenancePath())
-  if
-    type(provenance) ~= "table"
-    or provenance.cacheFormat ~= PokewalkerCache.FORMAT
-    or provenance.schema ~= PokewalkerCache.SCHEMA
-  then
     return false
   end
   local ok, paths = pcall(PokewalkerCache.referencedPaths, manifest)

@@ -104,10 +104,6 @@
 
 local BagSources = {}
 
-BagSources.provenance = {
-  repo = "retail ROM",
-}
-
 BagSources.archive = {
   alias = "bag_ui",
   symbol = "NARC_a_0_1_5",

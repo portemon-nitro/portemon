@@ -5,8 +5,6 @@ local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 
 local T = {}
 
-local ROM_SHA1 = string.rep("a", 40)
-local DEPENDENCY_SHA1 = string.rep("b", 40)
 local ROW_KEYS =
   { "RED_APRICORN", "YLW_APRICORN", "BLU_APRICORN", "GRN_APRICORN", "PNK_APRICORN", "WHT_APRICORN", "BLK_APRICORN" }
 local ICON_POSITIONS = { { 27, 49 }, { 75, 65 }, { 27, 81 }, { 75, 97 }, { 27, 113 }, { 75, 129 }, { 27, 145 } }
@@ -137,16 +135,7 @@ local function readyCache()
     },
     rows = rows,
   }
-  local provenance = {
-    cacheFormat = ApricornBoxAssetCache.FORMAT,
-    schema = ApricornBoxAssetCache.SCHEMA,
-    versionRomSha1 = ROM_SHA1,
-    dependencyHash = DEPENDENCY_SHA1,
-    dependencies = { {} },
-  }
-  local marker = ApricornBoxAssetCache.marker(ROM_SHA1, DEPENDENCY_SHA1)
   local files = {
-    [ApricornBoxAssetCache.markerPath()] = marker,
     [manifest.upper.image] = true,
     [manifest.lower.image] = true,
     [manifest.selectionCursor.image] = true,
@@ -168,8 +157,6 @@ local function readyCache()
     loadLua = function(_, path)
       if path == ApricornBoxAssetCache.manifestPath() then
         return manifest
-      elseif path == ApricornBoxAssetCache.provenancePath() then
-        return provenance
       end
       return nil
     end,
@@ -177,35 +164,18 @@ local function readyCache()
       return kind == "file" and files[path] ~= nil
     end,
   }
-  return cacheFs, manifest, marker, files
+  return cacheFs, manifest, files
 end
 
 function T.readiness_accepts_published_artifacts_without_source_identity_details()
-  local cacheFs, _, marker = readyCache()
-  Assert.isTrue(ApricornBoxAssetCache.isReady(cacheFs, marker))
+  local cacheFs = readyCache()
+  Assert.isTrue(ApricornBoxAssetCache.isReady(cacheFs))
 end
 
 function T.readiness_rejects_missing_images()
-  local cacheFs, manifest, marker, files = readyCache()
+  local cacheFs, manifest, files = readyCache()
   files[manifest.lower.image] = nil
-  Assert.isFalse(ApricornBoxAssetCache.isReady(cacheFs, marker))
-end
-
-function T.readiness_rejects_bad_marker_and_provenance_identity()
-  local cacheFs, _, marker = readyCache()
-  local read = cacheFs.read
-  cacheFs.read = function(self, path)
-    if path == ApricornBoxAssetCache.markerPath() then
-      return "stale-marker"
-    end
-    return read(self, path)
-  end
-  Assert.isFalse(ApricornBoxAssetCache.isReady(cacheFs, marker), "a stale completion marker is not ready")
-
-  cacheFs, _, marker = readyCache()
-  local provenance = cacheFs.loadLua(cacheFs, ApricornBoxAssetCache.provenancePath())
-  provenance.dependencyHash = string.rep("c", 40)
-  Assert.isFalse(ApricornBoxAssetCache.isReady(cacheFs, marker), "a mismatched dependency hash is not ready")
+  Assert.isFalse(ApricornBoxAssetCache.isReady(cacheFs))
 end
 
 return { tests = T }

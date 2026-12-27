@@ -7,12 +7,10 @@
 -- member identity survives into this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class UnownReportCache
 local UnownReportCache = {}
 
-UnownReportCache.FORMAT = Contract.unownReport.cacheFormat
 UnownReportCache.SCHEMA = Contract.unownReport.schema
 
 local DATA_DIR = "data/generated/unown-report"
@@ -28,21 +26,6 @@ end
 
 function UnownReportCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function UnownReportCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function UnownReportCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function UnownReportCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", UnownReportCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image the manifest references, family-relative and sorted.
@@ -74,49 +57,11 @@ function UnownReportCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= UnownReportCache.FORMAT
-    or provenance.schema ~= UnownReportCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return UnownReportCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function UnownReportCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(UnownReportCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function UnownReportCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(UnownReportCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= UnownReportCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(UnownReportCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(UnownReportCache.referencedPaths, manifest)

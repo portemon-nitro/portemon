@@ -35,10 +35,8 @@ local function readyVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(PartyCache.markerPath())
       if
-        marker ~= nil
-        and PartyCache.isReady(cacheFs, marker)
+        PartyCache.isReady(cacheFs)
         and MonCache.isReady(cacheFs, cacheFs:read(MonCache.markerPath()))
         and cacheFs:read(FieldFontCache.atlasPath(0)) ~= nil
       then

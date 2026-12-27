@@ -9,11 +9,10 @@ local PcSources = require("romdump.src.config.PcSources")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 
 -- PC recipe: Lua-owned composition over generic operations. Screen,
--- tile, cell, animation, palette, message and source-fact leaves publish
--- the images and compact projections buildPcFinalize consumes to
--- assemble the manifest, provenance and marker emitted by the
--- emit.bundle root. The field-font/items/mon-catalog plan edges are
--- preserved exactly; no adopted bytes are read.
+-- tile, cell, animation, palette and message leaves publish the images
+-- and compact projections buildPcFinalize consumes to assemble the
+-- manifest emitted by the emit.bundle root. The field-font/items/mon-catalog
+-- plan edges are preserved exactly; no adopted bytes are read.
 
 local function pcMember(path, memberId)
   return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
@@ -989,63 +988,6 @@ local function pcFamilies(version)
     })
   end
 
-  -- Provenance facts: whole-archive sweeps in oracle open order, then
-  -- the message-bank and list-menu member hashes.
-  for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do
-    local spec = PcSources.archives[key]
-    local facts = { { role = key .. ".archive", source = { kind = "rom_file", path = spec.path } } }
-    for memberId = 0, spec.memberCount - 1 do
-      facts[#facts + 1] = {
-        role = key .. ".member." .. memberId,
-        source = member(spec.path, memberId),
-      }
-    end
-    add({
-      name = "pc.source-facts-" .. key,
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = { facts = facts },
-      outputs = {},
-      size = "normal",
-    })
-  end
-  do
-    local facts = {}
-    for _, bankId in ipairs(bankIds) do
-      facts[#facts + 1] = {
-        role = "message-bank-" .. bankId,
-        source = member(messagesArchive.path, bankId),
-      }
-    end
-    add({
-      name = "pc.source-facts-messages",
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = { facts = facts },
-      outputs = {},
-      size = "normal",
-    })
-    add({
-      name = "pc.source-facts-list-menu",
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = {
-        facts = {
-          {
-            role = "listMenu.character",
-            source = member(listMenuArchive.path, PcSources.listMenu.char),
-          },
-          {
-            role = "listMenu.palette",
-            source = member(listMenuArchive.path, PcSources.listMenu.palette),
-          },
-        },
-      },
-      outputs = {},
-      size = "normal",
-    })
-  end
-
   add({
     name = "pc",
     operation = "emit.bundle",
@@ -1053,25 +995,17 @@ local function pcFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = PcCache.manifestPath() },
-      provenance = { kind = "file", path = PcCache.provenancePath() },
-      marker = { kind = "file", path = PcCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildPcFinalize(results, romSha1, sourcePlan)
+local function buildPcFinalize(results, sourcePlan)
   local function resultOf(name)
     return assert(results[name], "pc finalize needs adopted results for " .. name)
   end
   local assetDir = PcCache.assetDir()
-  local storagePath = pcArchivePath("storage")
-  local mailboxPath = pcArchivePath("mailbox")
-  local stationeryPath = pcArchivePath("stationery")
-  local photoPath = pcArchivePath("photoAlbum")
-  local fontPath = pcArchivePath("font")
-  local promptPath = pcArchivePath("touch_subwindow")
 
   local function visual(path, width, height, anchorX, anchorY, duration)
     local record = { image = path, width = width, height = height, anchorX = anchorX, anchorY = anchorY }
@@ -1089,57 +1023,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     return visual(expectedPath, metadata.width, metadata.height, 0, 0)
   end
 
-  -- Source hashes by archive/member from the upfront sweeps, plus the
-  -- archive file identities the provenance records carry.
-  local sweepSha1, archiveFileId = {}, {}
-  for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do
-    local byMember = {}
-    for _, fact in ipairs(resultOf("pc.source-facts-" .. key).facts) do
-      if fact.role == key .. ".archive" then
-        archiveFileId[key] = assert(fact.fileId, "pc archive fact carries its file id: " .. key)
-      else
-        local memberId = tonumber(fact.role:match("%.member%.(%d+)$"))
-        assert(memberId ~= nil, "pc sweep fact role is a member: " .. fact.role)
-        byMember[memberId] = fact.sha1
-      end
-    end
-    sweepSha1[key] = byMember
-  end
-  ---@type (string|table<string, string>)[]
-  local dependencies = { PcCache.FORMAT .. ":" .. PcCache.SCHEMA }
-  local function depend(role, archiveKey, memberId)
-    dependencies[#dependencies + 1] = {
-      role = role,
-      sha1 = assert(sweepSha1[archiveKey][memberId], "pc sweep covers " .. role),
-    }
-  end
-  for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do
-    local archiveSha1
-    for _, fact in ipairs(resultOf("pc.source-facts-" .. key).facts) do
-      if fact.role == key .. ".archive" then
-        archiveSha1 = fact.sha1
-      end
-    end
-    dependencies[#dependencies + 1] = { role = key .. ".archive", sha1 = assert(archiveSha1) }
-    for memberId = 0, PcSources.archives[key].memberCount - 1 do
-      dependencies[#dependencies + 1] = {
-        role = key .. ".member." .. memberId,
-        sha1 = assert(sweepSha1[key][memberId]),
-      }
-    end
-  end
-
-  local selections = {}
-  local function tripleSelection(role, path, fileId, members, extra)
-    local selection = { path = path, fileId = fileId, members = members }
-    if extra ~= nil then
-      for key, value in pairs(extra) do
-        selection[key] = value
-      end
-    end
-    selections[role] = selection
-  end
-
   -- Screen visuals sized by the metrics leaf, in spec order.
   local screenSizes = resultOf("pc.metrics-screens").imageSizes
   local screenVisual = {}
@@ -1150,15 +1033,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   local storageUi = {}
   for _, role in ipairs(PcSources.storageUiRoles) do
-    local members = PcSources.storageUiMembers[role]
-    tripleSelection("storage.ui." .. role, storagePath, archiveFileId.storage, {
-      character = members.character,
-      palette = members.palette,
-      screen = members.screen,
-    })
-    depend("storage-" .. role .. ".character", "storage", members.character)
-    depend("storage-" .. role .. ".palette", "storage", members.palette)
-    depend("storage-" .. role .. ".screen", "storage", members.screen)
     storageUi[role] = screenVisual["pc.screen-storage-" .. role]
   end
 
@@ -1185,10 +1059,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
   end
   do
     local arrowSet = PcSources.storageArrows
-    depend("storage.sprites.character", "storage", arrowSet.character)
-    depend("storage.sprites.palette", "storage", arrowSet.palette)
-    depend("storage.sprites.cell", "storage", arrowSet.cell)
-    depend("storage.sprites.animation", "storage", arrowSet.animation)
     local arrows = {}
     for side in pairs(arrowSet.animations) do
       arrows[side] = singleFrame("pc.sprite-arrow-" .. side, false)
@@ -1209,18 +1079,8 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   do
     local source = PcSources.storageInfoGlyphs
-    depend("storage.infoGlyphs.character", "font", source.character)
-    depend("storage.infoGlyphs.palette", "font", source.palette)
     local glyphs = {}
     for role, tiles in pairs(source.tiles) do
-      selections["storage.infoGlyphs." .. role] = {
-        path = fontPath,
-        fileId = archiveFileId.font,
-        members = { character = source.character, palette = source.palette },
-        tileId = tiles[1],
-        tileCount = tiles[2],
-        paletteBank = source.paletteBank,
-      }
       glyphs[role] = imageVisual("storage-info-" .. role, tiles[2] * 8, 8)
     end
     storageUi.infoGlyphs = glyphs
@@ -1228,17 +1088,8 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   do
     local source = PcSources.storageYesNo
-    depend("storage.yesNo.palette", "touch_subwindow", source.paletteMember)
-    depend("storage.yesNo.character", "touch_subwindow", source.charMember)
     local buttons = {}
     for _, button in ipairs(source.buttons) do
-      depend("storage.yesNo." .. button.key, "touch_subwindow", button.screen)
-      selections["storage.yesNo." .. button.key] = {
-        path = promptPath,
-        fileId = archiveFileId.touch_subwindow,
-        members = { character = source.charMember, palette = source.paletteMember, screen = button.screen },
-        paletteBank = button.paletteBank,
-      }
       buttons[button.key] = screenVisual["pc.screen-yesno-" .. button.key]
     end
     storageUi.yesNo = buttons
@@ -1246,20 +1097,10 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   do
     local source = PcSources.storageWindowFrames
-    depend("storage.windowFrames.character", "storage", source.character)
-    depend("storage.windowFrames.palette", "storage", source.palette)
     local frames = {}
-    for styleName, style in pairs(source.styles) do
+    for styleName in pairs(source.styles) do
       local styleFrames = {}
       for bank = 0, source.paletteBankCount - 1 do
-        selections["storage.windowFrames." .. styleName .. ".paletteBank" .. bank] = {
-          path = storagePath,
-          fileId = archiveFileId.storage,
-          members = { character = source.character, palette = source.palette },
-          characterByteOffset = style.characterByteOffset,
-          sourcePaletteBank = bank,
-          destinationPaletteSlot = source.destinationPaletteBase + bank,
-        }
         styleFrames["paletteBank" .. bank] =
           imageVisual("storage-window-frame-" .. styleName .. "-palette-" .. bank, source.tileCount * 8, 8)
       end
@@ -1275,25 +1116,10 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
   end
 
   do
-    local decodedPalettes = {}
     local plates = {}
     for _, roleName in ipairs(PcSources.storagePlateRoleOrder) do
-      local role = PcSources.storagePlateRoles[roleName]
-      if decodedPalettes[role.palette] == nil then
-        depend("storage.plates." .. roleName .. ".palette", "storage", role.palette)
-        decodedPalettes[role.palette] = true
-      end
-      depend("storage.plates." .. roleName .. ".character", "storage", role.character or 14)
       local plate = {}
       for _, part in ipairs({ "left", "middle", "right" }) do
-        local rows = role[part]
-        selections["storage.plates." .. roleName .. "." .. part] = {
-          path = storagePath,
-          fileId = archiveFileId.storage,
-          members = { character = role.character or 14, palette = role.palette },
-          tiles = martCopy(rows),
-          paletteBank = role.paletteBank,
-        }
         local metadata = resultOf("pc.tiles-plate-" .. roleName .. "-" .. part)
         assert(metadata.path == assetDir .. "/storage-plate-" .. roleName .. "-" .. part .. ".g4im")
         plate[part] = visual(metadata.path, metadata.width, metadata.height, 0, 0)
@@ -1303,41 +1129,19 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     storageUi.plates = plates
   end
 
-  local function compileMarkings(source, dependencyPrefix, selectionPrefix, imagePrefix, _)
-    depend(dependencyPrefix .. ".character", "storage", source.character)
-    depend(dependencyPrefix .. ".palette", "storage", source.palette)
+  local function compileMarkings(source, imagePrefix)
     local markings = {}
     for bit = 0, source.count - 1 do
       local pair = {}
       for _, state in ipairs({ "clear", "set" }) do
-        local tileId = (state == "clear" and source.clearTileBase or source.setTileBase) + bit
-        selections[selectionPrefix .. "." .. bit .. "." .. state] = {
-          path = storagePath,
-          fileId = archiveFileId.storage,
-          members = { character = source.character, palette = source.palette },
-          tileId = tileId,
-          paletteBank = source.paletteBank,
-        }
         pair[state] = imageVisual(imagePrefix .. "-" .. bit .. "-" .. state, 8, 8)
       end
       markings[bit] = pair
     end
     return markings
   end
-  storageUi.panelMarkings = compileMarkings(
-    PcSources.storagePanelMarkings,
-    "storage.panelMarkings",
-    "storage.panelMarkings",
-    "storage-panel-marking",
-    "pc.tiles-panel-marking-"
-  )
-  storageUi.markings = compileMarkings(
-    PcSources.storageMarkings,
-    "storage.markings",
-    "storage.markings",
-    "storage-marking",
-    "pc.tiles-marking-"
-  )
+  storageUi.panelMarkings = compileMarkings(PcSources.storagePanelMarkings, "storage-panel-marking")
+  storageUi.markings = compileMarkings(PcSources.storageMarkings, "storage-marking")
 
   local function paletteEntry(leafName, bank, index)
     for _, entry in ipairs(resultOf(leafName).entries) do
@@ -1358,7 +1162,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     for _, roleName in ipairs(PcSources.storageLabelColorOrder) do
       local role = PcSources.storageLabelColors[roleName]
       if not decoded[role.palette] then
-        depend("storage.labelColors." .. roleName .. ".palette", "storage", role.palette)
         decoded[role.palette] = true
       end
       local leafName = leafByMember[role.palette]
@@ -1383,30 +1186,18 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
   end
 
   do
-    local source = PcSources.storageWallpaperGap
-    depend("storage.wallpaperGap.character", "storage", source.character)
-    depend("storage.wallpaperGap.palette", "storage", source.palette)
-    selections["storage.ui.wallpaperGap"] = {
-      path = storagePath,
-      fileId = archiveFileId.storage,
-      members = { character = source.character, palette = source.palette },
-      tile = source.tile,
-      paletteBank = source.paletteBank,
-    }
     local metadata = resultOf("pc.tiles-wallpaper-gap")
     storageUi.wallpaperGap = visual(metadata.path, metadata.width, metadata.height, 0, 0)
   end
 
   do
     local source = PcSources.storageItemPanelFill
-    depend("storage.itemPanelFill.palette", "storage", source.palette)
     storageUi.itemPanelFill = paletteEntry("pc.palette-item-panel-fill", source.paletteBank, source.entry)
   end
 
   local swatchColors, boxThumbnailRecord, wallpaperSwatchArtRecord
   do
     local source = PcSources.storageWallpaperSwatches
-    depend("storage.wallpaperSwatches.palette", "storage", source.palette)
     local colors = {}
     for _, entry in ipairs(resultOf("pc.palette-swatches").entries) do
       colors[entry.index + 1] = { r = entry.r, g = entry.g, b = entry.b }
@@ -1434,8 +1225,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   do
     local source = PcSources.storageBoxThumbnail
-    depend("storage.boxThumbnail.character", "storage", source.character)
-    depend("storage.boxThumbnail.palette", "storage", source.palette)
     local variants = {}
     for logicalId = 0, PcSources.storageWallpaperSwatches.count - 1 do
       variants[logicalId] = imageVisual("storage-box-thumbnail-" .. logicalId, source.columns * 8, source.rows * 8)
@@ -1468,10 +1257,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
   end
 
   do
-    local source = PcSources.storageWallpaperSwatch
-    depend("storage.wallpaperSwatch.character", "storage", source.character)
-    depend("storage.wallpaperSwatch.palette", "storage", source.palette)
-    depend("storage.wallpaperSwatch.cell", "storage", source.cell)
     local variants = {}
     for logicalId = 0, PcSources.storageWallpaperSwatches.count - 1 do
       local metadata = resultOf("pc.swatch-art-" .. logicalId)
@@ -1492,20 +1277,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   local wallpapers, wallpaperNameColors = {}, {}
   for _, wallpaperId in ipairs(PcSources.wallpaperIds) do
-    local ordinal = PcSources.geometry.wallpaperArtOrdinals(wallpaperId)
-    local members = {
-      character = PcSources.wallpaperMembers.characterBase + ordinal,
-      palette = PcSources.wallpaperMembers.paletteBase + ordinal,
-      screen = PcSources.wallpaperMembers.screen,
-    }
-    tripleSelection("storage.wallpapers." .. wallpaperId, storagePath, archiveFileId.storage, {
-      character = members.character,
-      palette = members.palette,
-      screen = members.screen,
-    })
-    depend("wallpaper-" .. wallpaperId .. ".character", "storage", members.character)
-    depend("wallpaper-" .. wallpaperId .. ".palette", "storage", members.palette)
-    depend("wallpaper-" .. wallpaperId .. ".screen", "storage", members.screen)
     wallpapers[wallpaperId] = screenVisual["pc.screen-wallpaper-" .. wallpaperId]
     -- The name palette re-read appends no dependency in the oracle.
     local nameColor = PcSources.storageWallpaperNameColor
@@ -1515,50 +1286,10 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     }
   end
 
-  selections["storage.backgrounds.default"] = {
-    path = storagePath,
-    fileId = archiveFileId.storage,
-    members = {
-      character = PcSources.storageBaseMembers.character,
-      palette = PcSources.storageBaseMembers.palette,
-      screen = PcSources.storageBaseMembers.screen,
-    },
-  }
-  depend("storage-base.character", "storage", PcSources.storageBaseMembers.character)
-  depend("storage-base.palette", "storage", PcSources.storageBaseMembers.palette)
-  depend("storage-base.screen", "storage", PcSources.storageBaseMembers.screen)
   local storageBase = screenVisual["pc.screen-storage-base"]
 
   local stationery = {}
   for _, stationeryType in ipairs(PcSources.stationeryTypes) do
-    local members = {
-      palette = PcSources.stationeryMembers.paletteBase + stationeryType,
-      character = PcSources.stationeryMembers.characterBase + stationeryType,
-      screen = PcSources.stationeryMembers.screenBase + stationeryType,
-    }
-    tripleSelection("mail.stationery." .. stationeryType, stationeryPath, archiveFileId.stationery, {
-      palette = members.palette,
-      character = members.character,
-      screen = members.screen,
-    })
-    depend("stationery-" .. stationeryType .. ".character", "stationery", members.character)
-    depend("stationery-" .. stationeryType .. ".palette", "stationery", members.palette)
-    depend("stationery-" .. stationeryType .. ".screen", "stationery", members.screen)
-    local writeRole = "mail.write." .. stationeryType
-    depend(writeRole .. ".palette", "stationery", members.palette)
-    depend(writeRole .. ".character", "stationery", members.character)
-    depend(writeRole .. ".background", "stationery", members.screen)
-    depend(writeRole .. ".buttons", "stationery", PcSources.stationeryWrite.buttonScreen)
-    selections[writeRole] = {
-      path = stationeryPath,
-      fileId = archiveFileId.stationery,
-      members = {
-        palette = members.palette,
-        character = members.character,
-        screen = members.screen,
-        buttons = PcSources.stationeryWrite.buttonScreen,
-      },
-    }
     local writeResult = resultOf("pc.stationery-highlights-" .. stationeryType)
     local highlights = {}
     for position, highlight in ipairs(writeResult.highlights) do
@@ -1596,39 +1327,9 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     }
   end
 
-  do
-    local mailboxMembers = PcSources.mailboxBackground
-    selections["mailbox.background"] = {
-      path = mailboxPath,
-      fileId = archiveFileId.mailbox,
-      members = {
-        character = mailboxMembers.character,
-        screen = mailboxMembers.screen,
-        palette = mailboxMembers.palette,
-      },
-      engine = mailboxMembers.engine,
-      bg = mailboxMembers.bg,
-    }
-    for _, role in ipairs(PcSources.mailboxLoaderRoles.ov103_021ECC1C) do
-      selections["mailbox.loader.ov103_021ECC1C." .. role.role] = {
-        path = mailboxPath,
-        fileId = archiveFileId.mailbox,
-        members = { character = role.character, screen = role.screen, palette = role.palette },
-        engine = role.engine,
-        bg = role.bg,
-      }
-    end
-    depend("mailbox-background.character", "mailbox", mailboxMembers.character)
-    depend("mailbox-background.palette", "mailbox", mailboxMembers.palette)
-    depend("mailbox-background.screen", "mailbox", mailboxMembers.screen)
-  end
   local mailboxBackground = screenVisual["pc.screen-mailbox-main"]
   local mailboxUi, mailboxSequences = {}, {}
   do
-    local members = PcSources.mailboxUiMembers
-    for _, role in ipairs(PcSources.spriteMemberRoles) do
-      depend("mailbox.sprite." .. role, "mailbox", members[role])
-    end
     local animations = {}
     for animationId = 0, 5 do
       local metadata, frames = animationFrames("pc.mailbox-animation-" .. animationId)
@@ -1640,31 +1341,12 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     local backgrounds = {}
     for _, role in ipairs(PcSources.mailboxLoaderRoles.ov103_021ECC1C) do
       if role.screen ~= nil and role.palette ~= nil and role.role ~= PcSources.mailboxBackground.role then
-        depend("mailbox-" .. role.role .. ".character", "mailbox", role.character)
-        depend("mailbox-" .. role.role .. ".palette", "mailbox", role.palette)
-        depend("mailbox-" .. role.role .. ".screen", "mailbox", role.screen)
         backgrounds[role.role] = screenVisual["pc.screen-mailbox-" .. role.role]
       end
     end
     mailboxUi.backgrounds = backgrounds
   end
   do
-    local messageFacts = {}
-    for _, fact in ipairs(resultOf("pc.source-facts-list-menu").facts) do
-      messageFacts[fact.role] = fact.sha1
-    end
-    dependencies[#dependencies + 1] = {
-      role = "listMenu.character",
-      sha1 = assert(messageFacts["listMenu.character"]),
-    }
-    dependencies[#dependencies + 1] = {
-      role = "listMenu.palette",
-      sha1 = assert(messageFacts["listMenu.palette"]),
-    }
-    selections["mailbox.listMenu"] = {
-      path = PcSources.listMenu.path,
-      members = { char = PcSources.listMenu.char, palette = PcSources.listMenu.palette },
-    }
     local tilesMetadata = resultOf("pc.list-menu-tiles")
     local palette = {}
     for _, entry in ipairs(resultOf("pc.palette-list-menu").entries) do
@@ -1678,10 +1360,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   local albumUi, albumSequences = {}, {}
   do
-    local members = PcSources.photoAlbumSpriteMembers
-    for _, role in ipairs(PcSources.spriteMemberRoles) do
-      depend("photoAlbum.sprite." .. role, "photoAlbum", members[role])
-    end
     local animations = {}
     local frameCount, totalDuration = 0, 0
     for animationId = 0, PcSources.photoAlbumExpectations.animationCount - 1 do
@@ -1711,16 +1389,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     albumUi.sprites = sprites
     local backgrounds = {}
     for _, background in ipairs(PcSources.photoAlbumBackgrounds) do
-      local members2 = { character = background.character, palette = background.palette, screen = background.screen }
-      selections["photoAlbum.background." .. background.role] = {
-        path = photoPath,
-        fileId = archiveFileId.photoAlbum,
-        members = members2,
-        bg = background.bg,
-      }
-      depend("photo-album-" .. background.role .. ".character", "photoAlbum", members2.character)
-      depend("photo-album-" .. background.role .. ".palette", "photoAlbum", members2.palette)
-      depend("photo-album-" .. background.role .. ".screen", "photoAlbum", members2.screen)
       backgrounds[background.role] = screenVisual["pc.screen-photo-" .. background.role]
     end
     albumUi.backgrounds = backgrounds
@@ -1744,10 +1412,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
 
   local text, boxNames, expansionNameFormat
   do
-    local messageFacts = {}
-    for _, fact in ipairs(resultOf("pc.source-facts-messages").facts) do
-      messageFacts[fact.role] = fact.sha1
-    end
     local bankIds = {
       PcSources.mailText.albumBank,
       PcSources.mailText.landmarkBank,
@@ -1760,10 +1424,6 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     table.sort(bankIds)
     local banks, boxLabels = {}, {}
     for _, bankId in ipairs(bankIds) do
-      dependencies[#dependencies + 1] = {
-        role = "message-bank-" .. bankId,
-        sha1 = assert(messageFacts["message-bank-" .. bankId]),
-      }
       local output = {}
       for _, entry in ipairs(resultOf("pc.messages-" .. bankId).entries) do
         local tokens = pcTokenize(entry.tokens)
@@ -1907,36 +1567,11 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
     terminal = { slots = martCopy(PcSources.terminal.slots) },
   }
 
-  local archives = {}
-  for _, key in ipairs({ "storage", "mailbox", "stationery", "photoAlbum", "font", "touch_subwindow" }) do
-    local spec = PcSources.archives[key]
-    archives[key] = {
-      path = spec.path,
-      fileId = archiveFileId[key],
-      memberCount = spec.memberCount,
-      selectedMemberCount = spec.selectedMemberCount,
-    }
-  end
-  local provenance = {
-    schema = PcCache.SCHEMA,
-    cacheFormat = PcCache.FORMAT,
-    versionRomSha1 = romSha1,
-    source = martCopy(PcSources.provenance),
-    archives = archives,
-    selections = selections,
-    dependencies = dependencies,
-  }
-  local Hashing = require("romdump.src.build.Hashing")
-  local dependencyHash = Hashing.hashLua(provenance)
-  provenance.dependencyHash = dependencyHash
-  local marker = PcCache.marker(romSha1, dependencyHash)
   local references = PcCache.referencedPaths(manifest)
   table.sort(references)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

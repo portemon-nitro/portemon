@@ -3,7 +3,6 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 local ApricornBoxSources = require("romdump.src.config.ApricornBoxSources")
-local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local ItemSources = require("romdump.src.config.ItemSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
@@ -13,45 +12,12 @@ local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcM
 -- Leaf jobs render the two display panes, the quantity panel and the
 -- action-menu tiles, animate the seven row icons, resolve the shared
 -- cursor resource set through the resdat lists/header, and project the
--- compact facts (palette ink, full frame records, source hashes) that
--- buildApricornFinalize consumes to assemble the manifest, provenance
--- and marker emitted by the emit.bundle root.
+-- compact facts (palette ink, full frame records) that
+-- buildApricornFinalize consumes to assemble the manifest emitted by the
+-- emit.bundle root.
 
 local APRICORN_DISPLAY_WIDTH = 256
 local APRICORN_DISPLAY_HEIGHT = 192
-
--- Fixed member reads in oracle order (archive key into
--- ApricornBoxSources, member id, provenance role). The dynamically
--- selected cursor members ride the resdat leaf result instead.
-local function apricornMemberFacts()
-  local backgrounds = ApricornBoxSources.backgroundArchive.members
-  local resdat = ApricornBoxSources.resdatArchive.members
-  local actionMenu = ApricornBoxSources.actionMenuArchive.members
-  local sprite = backgrounds.apricornSprite
-  local facts = {
-    { archive = "actionMenu", memberId = actionMenu.palette, role = "action-menu-palette" },
-    { archive = "actionMenu", memberId = actionMenu.char, role = "action-menu-char" },
-  }
-  for _, memberId in ipairs({ resdat.animation, resdat.cell, resdat.char, resdat.palette, resdat.header }) do
-    facts[#facts + 1] = { archive = "resdat", memberId = memberId, role = "sprite-resdat-" .. memberId }
-  end
-  facts[#facts + 1] = { archive = "backgrounds", memberId = sprite.char, role = "apricorn-sprite-char" }
-  facts[#facts + 1] = { archive = "backgrounds", memberId = sprite.palette, role = "apricorn-sprite-palette" }
-  facts[#facts + 1] = { archive = "backgrounds", memberId = sprite.cell, role = "apricorn-sprite-cell" }
-  facts[#facts + 1] = { archive = "backgrounds", memberId = sprite.animation, role = "apricorn-sprite-animation" }
-  for _, paneName in ipairs(ApricornBoxSources.paneOrder) do
-    local pane = backgrounds[paneName]
-    facts[#facts + 1] = { archive = "backgrounds", memberId = pane.palette, role = paneName .. "-palette" }
-    facts[#facts + 1] = { archive = "backgrounds", memberId = pane.char, role = paneName .. "-char" }
-    facts[#facts + 1] = { archive = "backgrounds", memberId = pane.screen, role = paneName .. "-screen" }
-  end
-  facts[#facts + 1] = {
-    archive = "backgrounds",
-    memberId = backgrounds.quantityPanel,
-    role = "quantity-panel-screen",
-  }
-  return facts
-end
 
 local function apricornFamilies(version)
   local backgrounds = HgssArchives.resolve(ApricornBoxSources.backgroundArchive.alias, version.id)
@@ -128,9 +94,7 @@ local function apricornFamilies(version)
     size = "normal",
   })
 
-  local rowSequences = {}
   for rowIndex, rowIcon in ipairs(ApricornBoxSources.geometry.rowIcons) do
-    rowSequences[#rowSequences + 1] = rowIcon.animation
     add({
       name = "apricorn.row-" .. rowIndex,
       operation = "nitro.g2d.animation",
@@ -153,15 +117,6 @@ local function apricornFamilies(version)
       size = "normal",
     })
   end
-  add({
-    name = "apricorn.row-metadata",
-    operation = "nitro.g2d.animation_metadata",
-    sources = { animation = bgMember(sprite.animation) },
-    parameters = { sequenceIds = rowSequences },
-    outputs = {},
-    size = "normal",
-  })
-
   local cursorSequences = {}
   for _, sequenceId in ipairs(ApricornBoxSources.selectionSequences) do
     local selection = { sequenceId = sequenceId }
@@ -211,27 +166,6 @@ local function apricornFamilies(version)
     size = "normal",
   })
 
-  local archivePaths = { backgrounds = backgrounds.path, resdat = resdat.path, actionMenu = actionMenu.path }
-  local factSelections = {
-    { role = "backgrounds-narc", source = { kind = "rom_file", path = backgrounds.path } },
-    { role = "resdat-narc", source = { kind = "rom_file", path = resdat.path } },
-    { role = "action-menu-narc", source = { kind = "rom_file", path = actionMenu.path } },
-  }
-  for _, fact in ipairs(apricornMemberFacts()) do
-    factSelections[#factSelections + 1] = {
-      role = fact.role,
-      source = martNarcMember(archivePaths[fact.archive], fact.memberId),
-    }
-  end
-  add({
-    name = "apricorn.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = factSelections },
-    outputs = {},
-    size = "normal",
-  })
-
   add({
     name = "apricorn-box",
     operation = "emit.bundle",
@@ -239,8 +173,6 @@ local function apricornFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = ApricornBoxAssetCache.manifestPath() },
-      provenance = { kind = "file", path = ApricornBoxAssetCache.provenancePath() },
-      marker = { kind = "file", path = ApricornBoxAssetCache.markerPath() },
     },
     size = "normal",
   })
@@ -248,71 +180,18 @@ local function apricornFamilies(version)
 end
 
 -- Builds the apricorn-box emit.bundle finalize payload from adopted leaf
--- projections. `results` maps leaf family names to their typed metadata;
--- `romSha1` is the verified source identity from the frozen profile.
-local function buildApricornFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projections. `results` maps leaf family names to their typed metadata.
+local function buildApricornFinalize(results)
   local function result(name)
     return assert(results[name], "apricorn finalize needs adopted results for " .. name)
   end
-  local function factSha1(role)
-    for _, fact in ipairs(result("apricorn.source-facts").facts) do
-      if fact.role == role then
-        return assert(fact.sha1, "apricorn source fact is missing its hash: " .. role)
-      end
-    end
-    error("apricorn source fact is absent: " .. role)
-  end
-  local function archiveAlias(archiveKey)
-    local fields = {
-      backgrounds = "backgroundArchive",
-      resdat = "resdatArchive",
-      actionMenu = "actionMenuArchive",
-    }
-    return ApricornBoxSources[fields[archiveKey]].alias
-  end
   local geometry = ApricornBoxSources.geometry
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = ApricornBoxAssetCache.FORMAT .. ":" .. ApricornBoxAssetCache.SCHEMA,
-    },
-    { name = archiveAlias("backgrounds") .. ":narc", sha1 = factSha1("backgrounds-narc") },
-    { name = archiveAlias("resdat") .. ":narc", sha1 = factSha1("resdat-narc") },
-    { name = archiveAlias("actionMenu") .. ":narc", sha1 = factSha1("action-menu-narc") },
-    { name = "sourceConfig", sha1 = Hashing.hashLua(ApricornBoxSources) },
-    { name = "assetContractIdentity", sha1 = Hashing.hashLua(DerivedAssetContract.apricornBox) },
-  }
-  for _, fact in ipairs(apricornMemberFacts()) do
-    dependencies[#dependencies + 1] = {
-      name = archiveAlias(fact.archive) .. ":member:" .. fact.memberId,
-      role = fact.role,
-      sha1 = factSha1(fact.role),
-    }
-  end
-
   local emittedPaths, emittedSeen = {}, {}
   local function noteEmitted(path)
     if not emittedSeen[path] then
       emittedSeen[path] = true
       emittedPaths[#emittedPaths + 1] = path
     end
-  end
-  local function frameRecords(frames)
-    local records = {}
-    for _, frame in ipairs(frames) do
-      records[#records + 1] = {
-        cell = frame.cell,
-        duration = frame.duration,
-        element = frame.element,
-        rotation = frame.rotation,
-        scaleX = frame.scaleX,
-        scaleY = frame.scaleY,
-        translateX = frame.translateX,
-        translateY = frame.translateY,
-      }
-    end
-    return records
   end
   local function frameVisuals(frames)
     local visuals, totalTicks = {}, 0
@@ -332,19 +211,11 @@ local function buildApricornFinalize(results, romSha1)
   end
 
   local rows = {}
-  local rowMetadataBySequence = {}
-  for _, sequence in ipairs(result("apricorn.row-metadata").sequences) do
-    rowMetadataBySequence[sequence.sequenceId] = sequence
-  end
   for rowIndex, rowIcon in ipairs(geometry.rowIcons) do
     local animation = result("apricorn.row-" .. rowIndex)
     assert(
       animation.playMode == "forward" or animation.playMode == "forward_loop",
       "apricorn row sequence has an unsupported playback mode: " .. rowIndex
-    )
-    local sequence = assert(
-      rowMetadataBySequence[rowIcon.animation],
-      "apricorn row metadata is absent for sequence " .. rowIcon.animation
     )
     local frames, totalTicks = {}, 0
     for _, frame in ipairs(animation.frames) do
@@ -366,14 +237,6 @@ local function buildApricornFinalize(results, romSha1)
       }
       totalTicks = totalTicks + frame.duration
     end
-    dependencies[#dependencies + 1] = {
-      name = "overlay59:row-animation:" .. rowIcon.animation,
-      sha1 = Hashing.hashLua({
-        playMode = sequence.playMode,
-        frames = frameRecords(sequence.frames),
-        palette = "cell",
-      }),
-    }
     local itemId = assert(ApricornBoxSources.itemIds[rowIndex], "the Box row carries its native item identity")
     assert(
       ItemSources.itemKeys[itemId] == ApricornBoxSources.itemKeys[rowIndex],
@@ -402,7 +265,6 @@ local function buildApricornFinalize(results, romSha1)
   end
 
   local cursor = result("apricorn.cursor")
-  local backgroundsAlias = archiveAlias("backgrounds")
   for _, kindField in ipairs({
     { "char", "character" },
     { "palette", "palette" },
@@ -415,11 +277,6 @@ local function buildApricornFinalize(results, romSha1)
       record.narcId == ApricornBoxSources.backgroundArchive.narcId,
       "apricorn cursor " .. kind .. " record lives outside the backgrounds archive"
     )
-    dependencies[#dependencies + 1] = {
-      name = backgroundsAlias .. ":member:" .. record.fileId,
-      role = "selection-cursor-" .. kind,
-      sha1 = record.sha1,
-    }
   end
   local firstFramePath = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.g4im"
   assert(cursor.firstFramePath == firstFramePath, "apricorn cursor initial frame path does not match its binding")
@@ -433,22 +290,6 @@ local function buildApricornFinalize(results, romSha1)
     local sequence = assert(cursorBySequence[sequenceId], "apricorn cursor sequence is absent: " .. sequenceId)
     local frames, totalTicks = frameVisuals(sequence.frames)
     states[sequenceId] = { frames = frames, totalTicks = totalTicks, playMode = sequence.playMode }
-    local paletteTag = "source"
-    if (sequenceId >= 3 and sequenceId <= 5) or (sequenceId >= 24 and sequenceId <= 27) then
-      paletteTag = "slot0"
-    end
-    dependencies[#dependencies + 1] = {
-      name = archiveAlias("resdat")
-        .. ":selection-cursor:header:"
-        .. ApricornBoxSources.resdatArchive.members.header
-        .. ":animation:"
-        .. sequenceId,
-      sha1 = Hashing.hashLua({
-        playMode = sequence.playMode,
-        frames = frameRecords(sequence.frames),
-        palette = paletteTag,
-      }),
-    }
   end
   local initial = assert(states[0].frames[1], "apricorn cursor sequence 0 is missing its first frame")
   local selectionCursor = {
@@ -460,7 +301,6 @@ local function buildApricornFinalize(results, romSha1)
     states = states,
   }
 
-  local dependencyHash = Hashing.hashLua(dependencies)
   local function displayVisual(familyName, imageName)
     local metadata = result(familyName)
     local path = ApricornBoxAssetCache.assetDir() .. "/" .. imageName .. ".g4im"
@@ -537,31 +377,6 @@ local function buildApricornFinalize(results, romSha1)
   for _, path in ipairs(ApricornBoxAssetCache.referencedPaths(manifest)) do
     assert(emittedSeen[path], "apricorn manifest references an image no leaf emitted: " .. path)
   end
-  local provenance = {
-    cacheFormat = ApricornBoxAssetCache.FORMAT,
-    schema = ApricornBoxAssetCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    dependencyHash = dependencyHash,
-    source = {
-      backgrounds = {
-        alias = ApricornBoxSources.backgroundArchive.alias,
-        narcId = ApricornBoxSources.backgroundArchive.narcId,
-        path = ApricornBoxSources.backgroundArchive.path,
-      },
-      resources = {
-        alias = ApricornBoxSources.resdatArchive.alias,
-        narcId = ApricornBoxSources.resdatArchive.narcId,
-        path = ApricornBoxSources.resdatArchive.path,
-      },
-      actionMenu = {
-        alias = ApricornBoxSources.actionMenuArchive.alias,
-        narcId = ApricornBoxSources.actionMenuArchive.narcId,
-        path = ApricornBoxSources.actionMenuArchive.path,
-      },
-    },
-    dependencies = dependencies,
-  }
-  local marker = ApricornBoxAssetCache.marker(romSha1, dependencyHash)
   local references, seenReferences = {}, {}
   for _, path in ipairs(ApricornBoxAssetCache.referencedPaths(manifest)) do
     if not seenReferences[path] then
@@ -573,8 +388,6 @@ local function buildApricornFinalize(results, romSha1)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

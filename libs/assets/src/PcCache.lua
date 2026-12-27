@@ -5,7 +5,6 @@ local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
 
 local PcCache = {}
 
-PcCache.FORMAT = Contract.pc.cacheFormat
 PcCache.SCHEMA = Contract.pc.schema
 
 local DATA_DIR = "data/generated/pc"
@@ -21,21 +20,6 @@ end
 
 function PcCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function PcCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function PcCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function PcCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", PcCache.FORMAT, romSha1, dependencyHash)
 end
 
 ---@param manifest table<string, unknown>
@@ -63,67 +47,11 @@ function PcCache.referencedPaths(manifest)
   return paths
 end
 
----@param provenance table<string, unknown>?
----@param expectedMarker string
----@return boolean
-local function validProvenance(provenance, expectedMarker)
-  if
-    type(provenance) ~= "table"
-    or provenance.schema ~= PcCache.SCHEMA
-    or provenance.cacheFormat ~= PcCache.FORMAT
-    or type(provenance.versionRomSha1) ~= "string"
-    or type(provenance.dependencyHash) ~= "string"
-    or type(provenance.archives) ~= "table"
-    or type(provenance.selections) ~= "table"
-  then
-    return false
-  end
-  for key, archive in pairs(provenance.archives) do
-    if
-      type(key) ~= "string"
-      or #key == 0
-      or type(archive) ~= "table"
-      or type(archive.path) ~= "string"
-      or #archive.path == 0
-      or type(archive.fileId) ~= "number"
-      or archive.fileId % 1 ~= 0
-      or archive.fileId < 0
-      or type(archive.memberCount) ~= "number"
-      or archive.memberCount % 1 ~= 0
-      or archive.memberCount < 0
-      or type(archive.selectedMemberCount) ~= "number"
-      or archive.selectedMemberCount % 1 ~= 0
-      or archive.selectedMemberCount < 0
-      or archive.selectedMemberCount > archive.memberCount
-    then
-      return false
-    end
-  end
-  if next(provenance.archives) == nil then
-    return false
-  end
-  return expectedMarker == PcCache.marker(provenance.versionRomSha1, provenance.dependencyHash)
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function PcCache.isReady(cacheFs, expectedMarker)
-  local marker = cacheFs:read(PcCache.markerPath())
-  if
-    type(marker) ~= "string"
-    or type(expectedMarker) ~= "string"
-    or marker ~= expectedMarker
-    or marker:sub(1, #PcCache.FORMAT + 1) ~= PcCache.FORMAT .. ":"
-  then
-    return false
-  end
+function PcCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(PcCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= PcCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(PcCache.provenancePath())
-  if not validProvenance(provenance, marker) then
     return false
   end
   local ok, paths = pcall(PcCache.referencedPaths, manifest)

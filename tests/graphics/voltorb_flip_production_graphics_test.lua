@@ -66,18 +66,24 @@ local function bootPresented(scope, versionId, missing, hideArtifact)
   local audioOutput = FakeAudioOutput.new()
   local realCacheFs = GeneratedCacheFixture.reader(versionId)
   local gate = { missing = missing, hideArtifact = hideArtifact == true, demands = 0, urgencies = {} }
-  -- A read-only view of the prepared cache whose marker read reports
+  -- A read-only view of the prepared cache whose manifest reads report
   -- the artifact absent while gate.hideArtifact stands; every other
   -- read forwards untouched, and the shared cache is never mutated.
   local cacheFs = realCacheFs
   if hideArtifact == true then
-    local markerPath = VoltorbFlipCache.markerPath()
+    local manifestPath = VoltorbFlipCache.manifestPath()
     cacheFs = setmetatable({
       read = function(_, path)
-        if path == markerPath and gate.hideArtifact then
+        if path == manifestPath and gate.hideArtifact then
           return nil
         end
         return realCacheFs:read(path)
+      end,
+      loadLua = function(_, path)
+        if path == manifestPath and gate.hideArtifact then
+          return nil
+        end
+        return realCacheFs:loadLua(path)
       end,
     }, { __index = realCacheFs })
   end
@@ -94,8 +100,7 @@ local function bootPresented(scope, versionId, missing, hideArtifact)
       gate.lastFailure = "voltorb flip generated artifact is unavailable: prepared receipt is missing"
       return nil, gate.lastFailure
     end
-    local marker = cacheFs:read(VoltorbFlipCache.markerPath())
-    if marker == nil or not VoltorbFlipCache.isReady(cacheFs, marker) then
+    if not VoltorbFlipCache.isReady(cacheFs) then
       gate.lastFailure = "voltorb flip generated artifact is unavailable: prepared receipt does not validate"
       return nil, gate.lastFailure
     end
@@ -478,10 +483,7 @@ local function flipCard(state, cardId)
       local face = (seen ~= nil and seen.face) or seenFace
       local lost = face == 0
       if not lost then
-        Assert.isTrue(
-          type(face) == "number" and face >= 1 and face <= 3,
-          "a safe flip settles on a one, two, or three"
-        )
+        Assert.isTrue(type(face) == "number" and face >= 1 and face <= 3, "a safe flip settles on a one, two, or three")
       end
       return { face = face, lost = lost, payoutBefore = payoutBefore }
     end
@@ -821,7 +823,12 @@ local function verifyJourney(scope, versionId)
         waitingCaptures[0],
         waitingCaptures[9],
         panePlacement(state, "controls"),
-        { x = cursorSpec.placement.x, y = cursorSpec.placement.y, width = cursorSpec.placement.width, height = cursorSpec.placement.height }
+        {
+          x = cursorSpec.placement.x,
+          y = cursorSpec.placement.y,
+          width = cursorSpec.placement.width,
+          height = cursorSpec.placement.height,
+        }
       ),
       "the continuation cursor changes pixels between source phases"
     )
@@ -835,7 +842,12 @@ local function verifyJourney(scope, versionId)
         waitingCaptures[27],
         afterAck,
         panePlacement(state, "controls"),
-        { x = cursorSpec.placement.x, y = cursorSpec.placement.y, width = cursorSpec.placement.width, height = cursorSpec.placement.height }
+        {
+          x = cursorSpec.placement.x,
+          y = cursorSpec.placement.y,
+          width = cursorSpec.placement.width,
+          height = cursorSpec.placement.height,
+        }
       ),
       "the continuation cursor is gone after acknowledgment"
     )
@@ -1159,7 +1171,8 @@ local function verifyJourney(scope, versionId)
     -- counts per path, not byte totals: a shared-path leak moves a
     -- count without moving the pooled bytes.
     local stableBaseline = leaseSnapshot(state)
-    local voltorbResources = assert(state.presentationResources.voltorbFlipResources, "the field owns the card game preparation leaf")
+    local voltorbResources =
+      assert(state.presentationResources.voltorbFlipResources, "the field owns the card game preparation leaf")
     Assert.isNil(voltorbResources._lease, "the per-open lease is released at close")
     Assert.isFalse(hostActive(state), "the host released its child at close")
     Assert.equal(scoreOf(state), 1, "the opened application awards its score exactly once")
@@ -1215,10 +1228,7 @@ local function verifyMissingArtifact(scope, versionId, mode)
   local state = boot.state
   local runtime = boot.runtime
   waitForFieldEntry(state)
-  Assert.isTrue(
-    runtime.bagService:add("COIN_CASE", 1),
-    "the scenario seeds the Coin Case through the Bag service"
-  )
+  Assert.isTrue(runtime.bagService:add("COIN_CASE", 1), "the scenario seeds the Coin Case through the Bag service")
   confirmPress(state)
   advanceUntil(state, "the corner script answers the failing open", function()
     return foregroundScript(state) == GAME_SCRIPT
@@ -1254,10 +1264,7 @@ local function verifyMissingArtifact(scope, versionId, mode)
       step(state)
     end
   end
-  Assert.isTrue(
-    returnedToField,
-    "the failing open faults out and returns cleanly to the field: " .. diagnostics(state)
-  )
+  Assert.isTrue(returnedToField, "the failing open faults out and returns cleanly to the field: " .. diagnostics(state))
   local expectedFailure = mode == "injected"
       and "voltorb flip generated artifact is unavailable: prepared receipt is missing"
     or "voltorb flip generated artifact is unavailable: prepared receipt does not validate"
@@ -1271,10 +1278,7 @@ local function verifyMissingArtifact(scope, versionId, mode)
   Assert.equal(coinsOf(state), START_COINS, "the failed open moves no coins")
   Assert.equal(scoreOf(state), 0, "the failed open awards no score")
   local failedResources = state.presentationResources.voltorbFlipResources
-  Assert.isTrue(
-    failedResources == nil or failedResources._lease == nil,
-    "the failed open releases its lease"
-  )
+  Assert.isTrue(failedResources == nil or failedResources._lease == nil, "the failed open releases its lease")
 
   if mode == "injected" then
     boot.gate.missing = false

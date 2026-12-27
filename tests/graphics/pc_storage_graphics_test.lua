@@ -39,10 +39,8 @@ local function readyVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(PcCache.markerPath())
       if
-        marker ~= nil
-        and PcCache.isReady(cacheFs, marker)
+        PcCache.isReady(cacheFs)
         and cacheFs:read(ItemCache.iconManifestPath()) ~= nil
         and cacheFs:read(ItemCache.iconImagePath()) ~= nil
         and cacheFs:read(MonCache.iconManifestPath()) ~= nil
@@ -335,11 +333,7 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
       })
       if mode == 0 then
         local idle = session:resolve(measurement("nativeLike"), view)
-        Assert.equal(
-          touchableInPlan(idle, "box:"),
-          0,
-          "deposit mode hit-tests only the party tray until it asks where"
-        )
+        Assert.equal(touchableInPlan(idle, "box:"), 0, "deposit mode hit-tests only the party tray until it asks where")
         view.carry = { kind = "mon", action = "deposit" }
         view.boxTray = { mode = "deposit", trayBox = 0, boxes = {} }
         view.menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
@@ -354,8 +348,10 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
       if mode == 0 then
         Assert.equal(touchableInPlan(plan, "box:"), 0, "the deposit selector replaces the box grid")
       else
-        local hit =
-          assert(MenuSurface.targetById(plan.content.menuPlan, "box:0:0"), "the visible box slot has a paired hit region")
+        local hit = assert(
+          MenuSurface.targetById(plan.content.menuPlan, "box:0:0"),
+          "the visible box slot has a paired hit region"
+        )
         local rect = assert(hit.hitRect, "drawn box slots have positive hit geometry")
         Assert.isTrue(rect.width > 0 and rect.height > 0, "drawn box slots have positive hit geometry")
         local mapped = plan.mapInput({

@@ -6,10 +6,6 @@
 local Errors = require("libs.errors.src.Errors")
 local PokegearSources = {}
 
-PokegearSources.provenance = {
-  romAudit = "retail ROM",
-}
-
 -- The five core graphics archives with their closed selected member sets.
 PokegearSources.archives = {
   shell = { path = "a/1/4/3", firstMember = 0, lastMember = 59, memberCount = 60 },
@@ -31,8 +27,8 @@ PokegearSources.spriteBindings = {
   radio = { char = 38, palette = 39, cell = 37, anim = 36, header = 81 },
 }
 
--- Ordered binding names for the descriptor sweep: the provenance entry
--- order and the producer's validation reads follow this list.
+-- Ordered binding names for the descriptor sweep: the producer's
+-- validation reads follow this list.
 PokegearSources.spriteBindingOrder = { "map", "configure", "phone", "radio" }
 
 PokegearSources.phonebook = { path = "tel/pmtel_book.dat", hgBytes = 1504, recordBytes = 20 }

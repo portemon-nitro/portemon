@@ -3,10 +3,6 @@
 
 local MartSources = {}
 
-MartSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- Resolve these by their source symbols through RomFs. Physical NARC IDs are
 -- documented by the ROM evidence, but are intentionally not compiler inputs.
 MartSources.archive = {

@@ -6,10 +6,6 @@
 
 local BankSources = {}
 
-BankSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- The number-entry screen reads one archive: `NARC_New(NARC_a_2_3_6)` in
 -- NumberEntry_Init. Members 8/9/10 are its BG palette/char/screen; the two
 -- sprite resource groups load through NumberEntry_LoadSpriteResources.

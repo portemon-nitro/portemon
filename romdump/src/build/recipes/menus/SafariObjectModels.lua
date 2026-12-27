@@ -4,10 +4,8 @@
 -- projection consume by semantic key.
 
 local SafariDecorationSources = require("romdump.src.config.SafariDecorationSources")
-local Hashing = require("romdump.src.build.Hashing")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
-local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 
 local SafariObjectModels = {}
 
@@ -77,15 +75,13 @@ function SafariObjectModels.families(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = SafariObjectModelCache.manifestPath() },
-      provenance = { kind = "file", path = SafariObjectModelCache.provenancePath() },
-      marker = { kind = "file", path = SafariObjectModelCache.markerPath() },
     },
     size = "normal",
   }
   return leaves
 end
 
-function SafariObjectModels.buildSafariObjectModelsFinalize(results, romSha1)
+function SafariObjectModels.buildSafariObjectModelsFinalize(results)
   local models = {}
   for _, key in ipairs(sortedModelKeys()) do
     local leaf = assert(results["safari-object-model." .. key], "safari object model leaf is missing: " .. key)
@@ -98,26 +94,9 @@ function SafariObjectModels.buildSafariObjectModelsFinalize(results, romSha1)
     schema = SafariObjectModelCache.SCHEMA,
     models = models,
   }
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = SafariObjectModelCache.FORMAT .. ":" .. SafariObjectModelCache.SCHEMA,
-    },
-    { name = "safariDecorationSources", sha1 = Hashing.hashLua(SafariDecorationSources) },
-  }
-  local provenance = {
-    cacheFormat = SafariObjectModelCache.FORMAT,
-    schema = SafariObjectModelCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(SafariDecorationSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = Hashing.hashLua(dependencies),
-  }
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = SafariObjectModelCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = SafariObjectModelCache.referencedPaths(manifest),
   }

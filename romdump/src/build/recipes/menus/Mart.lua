@@ -9,9 +9,9 @@ local ItemSources = require("romdump.src.config.ItemSources")
 
 -- Mart recipe: Lua-owned composition over generic operations. Leaf jobs
 -- render the shop screens/controls/animations and project the compact
--- facts (sizes, bounds, palette, message words, source hashes) that
--- buildMartFinalize consumes to assemble the catalog, manifest,
--- provenance and marker emitted by the emit.bundle root.
+-- facts (sizes, bounds, palette, message words) that buildMartFinalize
+-- consumes to assemble the catalog and manifest emitted by the
+-- emit.bundle root.
 
 local function martCopy(value)
   if type(value) ~= "table" then
@@ -85,7 +85,6 @@ end
 
 local function martFamilies(version)
   local archive = HgssArchives.resolve(MartSources.archive.symbol, version.id)
-  local resdat = HgssArchives.resolve(MartSources.resdat.symbol, version.id)
   local messages = HgssArchives.resolve(MartSources.messages.archive.alias, version.id)
   local members = MartSources.archive.resources
   local families = {}
@@ -341,72 +340,6 @@ local function martFamilies(version)
     martDescriptionIds("decorations")
   )
 
-  local factSelections = {
-    { role = "archive-narc", source = { kind = "rom_file", path = archive.path } },
-    { role = "resdat-narc", source = { kind = "rom_file", path = resdat.path } },
-  }
-  for _, memberId in ipairs({
-    MartSources.resdat.members.animation,
-    MartSources.resdat.members.cell,
-    MartSources.resdat.members.char,
-    MartSources.resdat.members.palette,
-    MartSources.resdat.members.header,
-  }) do
-    factSelections[#factSelections + 1] = {
-      role = "resdat-correlation-" .. memberId,
-      source = martNarcMember(resdat.path, memberId),
-    }
-  end
-  local memberFacts = {
-    { role = "main-char", memberId = members.main.char },
-    { role = "main-palette", memberId = members.main.palette },
-    { role = "lower-char", memberId = members.lower.char },
-    { role = "lower-palette", memberId = members.lower.palette },
-    { role = "control-char", memberId = members.controls.char },
-    { role = "control-palette", memberId = members.controls.palette },
-    { role = "control-cell", memberId = members.controls.cell },
-    { role = "control-animation", memberId = members.controls.animation },
-    { role = "main-items-screen", memberId = members.main.itemsScreen },
-    { role = "main-legacy-screen", memberId = members.main.legacyScreen },
-    { role = "main-chrome-char-primary", memberId = members.main.chromeChars[1] },
-    { role = "main-chrome-screen-items", memberId = members.main.chromeScreens[1] },
-    { role = "main-chrome-screen-legacy", memberId = members.main.chromeScreens[2] },
-    { role = "main-chrome-char-secondary", memberId = members.main.chromeChars[2] },
-    { role = "main-chrome-screen-secondary-items", memberId = members.main.chromeScreens[3] },
-    { role = "main-chrome-screen-secondary-legacy", memberId = members.main.chromeScreens[4] },
-    { role = "main-chrome-palette", memberId = members.main.chromePalette },
-    { role = "lower-browse", memberId = members.lower.browseScreen },
-    { role = "lower-count-layer", memberId = members.lower.countLayerScreen },
-    { role = "lower-quantity", memberId = members.lower.quantityScreen },
-    { role = "lower-confirm", memberId = members.lower.confirmScreen },
-  }
-  for _, fact in ipairs(memberFacts) do
-    factSelections[#factSelections + 1] = {
-      role = fact.role,
-      source = martNarcMember(archive.path, fact.memberId),
-    }
-  end
-  factSelections[#factSelections + 1] = {
-    role = "mart-message-bank",
-    source = martNarcMember(messages.path, MartSources.messages.bank),
-  }
-  factSelections[#factSelections + 1] = {
-    role = "seals-descriptions",
-    source = martNarcMember(messages.path, MartSources.messages.descriptionSources.seals.bank),
-  }
-  factSelections[#factSelections + 1] = {
-    role = "decorations-descriptions",
-    source = martNarcMember(messages.path, MartSources.messages.descriptionSources.decorations.bank),
-  }
-  add({
-    name = "mart.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = factSelections },
-    outputs = {},
-    size = "normal",
-  })
-
   add({
     name = "mart",
     operation = "emit.bundle",
@@ -415,8 +348,6 @@ local function martFamilies(version)
     outputs = {
       manifest = { kind = "file", path = MartCache.manifestPath() },
       catalog = { kind = "file", path = MartCache.catalogPath() },
-      provenance = { kind = "file", path = MartCache.provenancePath() },
-      marker = { kind = "file", path = MartCache.markerPath() },
     },
     size = "normal",
   })
@@ -655,96 +586,8 @@ local function martCatalog(results)
 end
 
 -- Builds the mart emit.bundle finalize payload from adopted leaf
--- projections. `results` maps leaf family names to their typed metadata;
--- `romSha1` is the verified source identity from the frozen profile.
-local function buildMartFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
-  local function factSha1(role)
-    local metadata = assert(results["mart.source-facts"], "mart finalize needs source facts")
-    for _, fact in ipairs(metadata.facts) do
-      if fact.role == role then
-        return assert(fact.sha1, "mart source fact is missing its hash: " .. role)
-      end
-    end
-    error("mart source fact is absent: " .. role)
-  end
-  local archiveAlias = MartSources.archive.alias
-  local resdatAlias = MartSources.resdat.alias
-  local messagesAlias = MartSources.messages.archive.alias
-  local members = MartSources.archive.resources
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = MartCache.FORMAT .. ":" .. MartCache.CATALOG_SCHEMA .. ":" .. MartCache.SCHEMA,
-    },
-    { name = "martSources", sha1 = Hashing.hashLua(MartSources) },
-    { name = "itemKeys", sha1 = Hashing.hashLua(ItemSources.itemKeys) },
-  }
-  local function addNarcDependency(alias, role)
-    dependencies[#dependencies + 1] = { name = alias .. ":narc", sha1 = factSha1(role) }
-  end
-  local function addMemberDependency(alias, memberId, role)
-    dependencies[#dependencies + 1] = {
-      name = alias .. ":member:" .. memberId,
-      role = role,
-      sha1 = factSha1(role),
-    }
-  end
-  addNarcDependency(archiveAlias, "archive-narc")
-  for _, memberId in ipairs({
-    MartSources.resdat.members.animation,
-    MartSources.resdat.members.cell,
-    MartSources.resdat.members.char,
-    MartSources.resdat.members.palette,
-    MartSources.resdat.members.header,
-  }) do
-    addMemberDependency(resdatAlias, memberId, "resdat-correlation-" .. memberId)
-  end
-  addNarcDependency(resdatAlias, "resdat-narc")
-  local archiveFacts = {
-    { role = "main-char", memberId = members.main.char },
-    { role = "main-palette", memberId = members.main.palette },
-    { role = "lower-char", memberId = members.lower.char },
-    { role = "lower-palette", memberId = members.lower.palette },
-    { role = "control-char", memberId = members.controls.char },
-    { role = "control-palette", memberId = members.controls.palette },
-    { role = "control-cell", memberId = members.controls.cell },
-    { role = "control-animation", memberId = members.controls.animation },
-    { role = "main-items-screen", memberId = members.main.itemsScreen },
-    { role = "main-legacy-screen", memberId = members.main.legacyScreen },
-    { role = "main-chrome-char-primary", memberId = members.main.chromeChars[1] },
-    { role = "main-chrome-screen-items", memberId = members.main.chromeScreens[1] },
-    { role = "main-chrome-screen-legacy", memberId = members.main.chromeScreens[2] },
-    { role = "main-chrome-char-secondary", memberId = members.main.chromeChars[2] },
-    { role = "main-chrome-screen-secondary-items", memberId = members.main.chromeScreens[3] },
-    { role = "main-chrome-screen-secondary-legacy", memberId = members.main.chromeScreens[4] },
-    { role = "main-chrome-palette", memberId = members.main.chromePalette },
-    { role = "lower-browse", memberId = members.lower.browseScreen },
-    { role = "lower-count-layer", memberId = members.lower.countLayerScreen },
-    { role = "lower-quantity", memberId = members.lower.quantityScreen },
-    { role = "lower-confirm", memberId = members.lower.confirmScreen },
-  }
-  for _, fact in ipairs(archiveFacts) do
-    addMemberDependency(archiveAlias, fact.memberId, fact.role)
-  end
-  addMemberDependency(messagesAlias, MartSources.messages.bank, "mart-message-bank")
-  addMemberDependency(messagesAlias, MartSources.messages.descriptionSources.seals.bank, "seals-descriptions")
-  addMemberDependency(
-    messagesAlias,
-    MartSources.messages.descriptionSources.decorations.bank,
-    "decorations-descriptions"
-  )
-  local dependencyHash = Hashing.hashLua(dependencies)
-  local provenance = {
-    cacheFormat = MartCache.FORMAT,
-    catalogSchema = MartCache.CATALOG_SCHEMA,
-    schema = MartCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(MartSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = dependencyHash,
-  }
-
+-- projections. `results` maps leaf family names to their typed metadata.
+local function buildMartFinalize(results)
   local function assetVisual(imageName, width, height)
     return {
       image = MartCache.assetDir() .. "/" .. imageName .. ".g4im",
@@ -876,13 +719,10 @@ local function buildMartFinalize(results, romSha1)
     text = { palettes = textColors, labels = labels, templates = templates },
   }
   local catalog = martCatalog(results)
-  local marker = MartCache.marker(romSha1, dependencyHash)
   return {
     records = {
       { role = "catalog", kind = "lua", value = catalog },
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = MartCache.referencedPaths(manifest),
   }

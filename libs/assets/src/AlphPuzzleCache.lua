@@ -8,12 +8,10 @@
 -- reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class AlphPuzzleCache
 local AlphPuzzleCache = {}
 
-AlphPuzzleCache.FORMAT = Contract.alphPuzzle.cacheFormat
 AlphPuzzleCache.SCHEMA = Contract.alphPuzzle.schema
 
 local DATA_DIR = "data/generated/alph-puzzle"
@@ -29,21 +27,6 @@ end
 
 function AlphPuzzleCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function AlphPuzzleCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function AlphPuzzleCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function AlphPuzzleCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", AlphPuzzleCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image the manifest references, family-relative and sorted.
@@ -75,49 +58,11 @@ function AlphPuzzleCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= AlphPuzzleCache.FORMAT
-    or provenance.schema ~= AlphPuzzleCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return AlphPuzzleCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function AlphPuzzleCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(AlphPuzzleCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function AlphPuzzleCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(AlphPuzzleCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= AlphPuzzleCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(AlphPuzzleCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(AlphPuzzleCache.referencedPaths, manifest)

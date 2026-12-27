@@ -665,7 +665,7 @@ end
 local function pokedexLeafNames()
   local inventory = pokedexInventory()
   local plan = pokedexScreenPlan()
-  local names = { "pokedex.scan", "pokedex.source-facts" }
+  local names = { "pokedex.scan" }
   for _, leaf in ipairs(plan.leaves) do
     names[#names + 1] = leaf.name
   end
@@ -822,7 +822,7 @@ local function pokedexFamilies(version)
       },
       outputs = {
         catalog = { kind = "file", path = PokedexCache.catalogPath() },
-        provenance = { kind = "file", path = PokedexCache.provenancePath("data") },
+        provenance = { kind = "file", path = PokedexCache.dataProvenancePath() },
         marker = { kind = "file", path = PokedexCache.dataMarkerPath() },
       },
       size = "normal",
@@ -843,21 +843,6 @@ local function pokedexFamilies(version)
     outputs = {},
     size = "normal",
   })
-  add({
-    name = "pokedex.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = {
-      facts = {
-        { role = "graphics", source = { kind = "rom_file", path = archives.graphics.path } },
-        { role = "footprints", source = { kind = "rom_file", path = archives.footprints.path } },
-        { role = "font", source = { kind = "rom_file", path = archives.font.path } },
-      },
-    },
-    outputs = {},
-    size = "normal",
-  })
-
   local function fillEntries(bank, columns, rows, tileOf)
     local entries = {}
     for ty = 0, rows - 1 do
@@ -1260,16 +1245,13 @@ local function pokedexFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = PokedexCache.manifestPath() },
-      provenance = { kind = "file", path = PokedexCache.provenancePath("presentation") },
-      marker = { kind = "file", path = PokedexCache.markerPath() },
     },
     size = "normal",
   })
   return families
 end
 
-local function buildPokedexFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+local function buildPokedexFinalize(results, versionId)
   local function resultOf(name)
     return assert(results[name], "pokedex finalize needs adopted results for " .. name)
   end
@@ -1290,23 +1272,8 @@ local function buildPokedexFinalize(results, romSha1, versionId)
   -- Archive scan: inventory must match the frozen config derivation.
   local scan = resultOf("pokedex.scan")
   local scanSets = { character = {}, palette = {}, cell = {}, animation = {}, screen = {} }
-  local selections = { characters = 0, palettes = 0, cells = 0, animations = 0, compressed = 0, raw = 0 }
   for _, member in ipairs(scan.members) do
     scanSets[member.kind][member.id] = true
-    if member.kind == "character" then
-      selections.characters = selections.characters + 1
-    elseif member.kind == "palette" then
-      selections.palettes = selections.palettes + 1
-    elseif member.kind == "cell" then
-      selections.cells = selections.cells + 1
-    elseif member.kind == "animation" then
-      selections.animations = selections.animations + 1
-    end
-    if member.compressed then
-      selections.compressed = selections.compressed + 1
-    else
-      selections.raw = selections.raw + 1
-    end
   end
   local function assertSetEqual(actual, expected, label)
     for _, memberId in ipairs(expected) do
@@ -2072,48 +2039,9 @@ local function buildPokedexFinalize(results, romSha1, versionId)
     text = projection.textBindings,
   }
 
-  local factByRole = {}
-  for _, fact in ipairs(resultOf("pokedex.source-facts").facts) do
-    factByRole[fact.role] = fact.sha1
-  end
-  local dependencies = {
-    { kind = "pokedex-data", key = "global" },
-    { kind = "mon-layout", key = "global" },
-    { kind = "field-font", key = "global" },
-  }
-  for _, bankId in ipairs(PokedexSources.messageBankIds()) do
-    if not PokedexSources.unbuildableMessageBanks[bankId] then
-      dependencies[#dependencies + 1] = { kind = "message-bank", key = tostring(bankId) }
-    end
-  end
-  table.sort(dependencies, function(left, right)
-    if left.kind == right.kind then
-      return left.key < right.key
-    end
-    return left.kind < right.kind
-  end)
-  local provenance = {
-    schema = PokedexCache.SCHEMA,
-    cacheFormat = PokedexCache.FORMAT,
-    versionId = versionId,
-    versionRomSha1 = romSha1,
-    source = PokedexSources.provenance,
-    selections = selections,
-    entries = {
-      { path = PokedexSources.archives.graphics.path, sha1 = assert(factByRole.graphics) },
-      { path = PokedexSources.archives.footprints.path, sha1 = assert(factByRole.footprints) },
-      { path = PokedexSources.archives.font.path, sha1 = assert(factByRole.font) },
-    },
-    dependencies = dependencies,
-  }
-  provenance.dependencyHash = Hashing.hashLua(provenance)
-  provenance.marker = PokedexCache.marker(romSha1, provenance.dependencyHash)
-
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = provenance.marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = PokedexCache.referencedPaths(manifest),
   }

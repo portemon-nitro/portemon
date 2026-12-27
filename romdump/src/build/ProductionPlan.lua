@@ -627,7 +627,7 @@ function Plan:voltorbFlipFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "voltorb-flip leaf result is not adopted: " .. name)
   end
-  return Menus.buildVoltorbFlipFinalize(results, self.version.sha1, self.version.id)
+  return Menus.buildVoltorbFlipFinalize(results, self.version.id)
 end
 
 function Plan:unownReportFinalize()
@@ -637,7 +637,7 @@ function Plan:unownReportFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "unown-report leaf result is not adopted: " .. name)
   end
-  return Menus.buildUnownReportFinalize(results, self.version.sha1)
+  return Menus.buildUnownReportFinalize(results)
 end
 
 function Plan:pokewalkerFinalize()
@@ -652,7 +652,7 @@ function Plan:pokewalkerFinalize()
     local visual = assert(self:adoptedResult(ref), "pokewalker icon fingerprint is not adopted")
     fingerprints[combo.naix .. ":" .. combo.palette] = visual.framePixels
   end
-  return Menus.buildPokewalkerFinalize(results, self.version.sha1, self.version.id, fingerprints)
+  return Menus.buildPokewalkerFinalize(results, self.version.id, fingerprints)
 end
 
 function Plan:safariObjectModelsFinalize()
@@ -662,7 +662,7 @@ function Plan:safariObjectModelsFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "safari-object-model leaf result is not adopted: " .. name)
   end
-  return Menus.buildSafariObjectModelsFinalize(results, self.version.sha1)
+  return Menus.buildSafariObjectModelsFinalize(results)
 end
 
 function Plan:safariAreaCustomizerFinalize()
@@ -674,7 +674,7 @@ function Plan:safariAreaCustomizerFinalize()
   end
   assert(self._bytesFetcher ~= nil, "safari-area-customizer finalize needs the session byte reader")
   local mainBytes = self._bytesFetcher(assert(results["safari-area-customizer.screen-main"].path))
-  return Menus.buildSafariAreaCustomizerFinalize(results, self.version.sha1, mainBytes)
+  return Menus.buildSafariAreaCustomizerFinalize(results, mainBytes)
 end
 
 function Plan:safariDecorationFinalize()
@@ -684,7 +684,7 @@ function Plan:safariDecorationFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "safari-decoration leaf result is not adopted: " .. name)
   end
-  return Menus.buildSafariDecorationFinalize(results, self.version.sha1)
+  return Menus.buildSafariDecorationFinalize(results)
 end
 
 function Plan:bugContestSwapFinalize()
@@ -694,7 +694,7 @@ function Plan:bugContestSwapFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "bug-contest-swap leaf result is not adopted: " .. name)
   end
-  return Menus.buildBugContestSwapFinalize(results, self.version.sha1, self.version.id)
+  return Menus.buildBugContestSwapFinalize(results, self.version.id)
 end
 
 function Plan:berryPotsFinalize()
@@ -703,7 +703,7 @@ function Plan:berryPotsFinalize()
   for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
     results[name] = assert(self:adoptedResult(self:reference(name)), "berry-pots leaf result is not adopted: " .. name)
   end
-  return Menus.buildBerryPotsFinalize(results, self.version.sha1, self.version.id)
+  return Menus.buildBerryPotsFinalize(results, self.version.id)
 end
 
 function Plan:alphPuzzleFinalize()
@@ -712,7 +712,7 @@ function Plan:alphPuzzleFinalize()
   for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
     results[name] = assert(self:adoptedResult(self:reference(name)), "alph-puzzle leaf result is not adopted: " .. name)
   end
-  return Menus.buildAlphPuzzleFinalize(results, self.version.sha1)
+  return Menus.buildAlphPuzzleFinalize(results)
 end
 
 function Plan:alphInscriptionFinalize()
@@ -722,7 +722,7 @@ function Plan:alphInscriptionFinalize()
     results[name] =
       assert(self:adoptedResult(self:reference(name)), "alph-inscription leaf result is not adopted: " .. name)
   end
-  return Menus.buildAlphInscriptionFinalize(results, self.version.sha1)
+  return Menus.buildAlphInscriptionFinalize(results)
 end
 
 -- Forced-rebuild omit refs for one root: root plus own leaves.
@@ -1891,7 +1891,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(MART_REQUIRED_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "mart leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildMartFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildMartFinalize(results)
       end
       if ref.family == "field-entry" then
         local Field = require("romdump.src.build.recipes.Field")
@@ -2080,7 +2080,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "move-icons leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildMoveIconsFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildMoveIconsFinalize(results)
       end
       if ref.family == "bank" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2088,7 +2088,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(BANK_REQUIRED_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "bank leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildBankFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildBankFinalize(results)
       end
       if ref.family == "alph-inscription" then
         job.finalize = self:alphInscriptionFinalize()
@@ -2127,7 +2127,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "apricorn leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildApricornFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildApricornFinalize(results)
       end
       if ref.family == "party" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2135,7 +2135,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(PARTY_REQUIRED_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "party leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildPartyFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildPartyFinalize(results)
       end
       if ref.family == "pc" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2143,7 +2143,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(PC_REQUIRED_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "pc leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildPcFinalize(results, self.version.sha1, self.adopted["source-plan"])
+        job.finalize = Menus.buildPcFinalize(results, self.adopted["source-plan"])
       end
       if ref.family == "easy-chat" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2152,7 +2152,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "easy-chat leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildEasyChatFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Menus.buildEasyChatFinalize(results, self.version.id)
       end
       if ref.family == "pokedex" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2163,7 +2163,7 @@ function Plan:request(kind, selector)
           results[pokedexRef.family] =
             assert(self:adoptedResult(pokedexRef), "pokedex leaf result is not adopted: " .. pokedexRef.family)
         end
-        job.finalize = Menus.buildPokedexFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Menus.buildPokedexFinalize(results, self.version.id)
       end
       if ref.family == "pokegear" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2172,7 +2172,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "pokegear leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildPokegearFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Menus.buildPokegearFinalize(results, self.version.id)
       end
       if ref.family == "bag" then
         local Menus = require("romdump.src.build.recipes.Menus")
@@ -2180,7 +2180,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(BAG_REQUIRED_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "bag leaf result is not adopted: " .. name)
         end
-        job.finalize = Menus.buildBagFinalize(results, self.version.sha1)
+        job.finalize = Menus.buildBagFinalize(results)
       end
       if ref.family == "pokemon-care" then
         local Items = require("romdump.src.build.recipes.Items")

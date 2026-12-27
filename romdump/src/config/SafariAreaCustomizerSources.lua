@@ -7,10 +7,6 @@
 
 local SafariAreaCustomizerSources = {}
 
-SafariAreaCustomizerSources.provenance = {
-  repo = "retail ROM",
-}
-
 SafariAreaCustomizerSources.archive = {
   alias = "NARC_a_1_6_6",
   symbol = "NARC_a_1_6_6",

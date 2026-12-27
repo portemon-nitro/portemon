@@ -6,12 +6,10 @@
 -- this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class SafariDecorationCache
 local SafariDecorationCache = {}
 
-SafariDecorationCache.FORMAT = Contract.safariDecoration.cacheFormat
 SafariDecorationCache.SCHEMA = Contract.safariDecoration.schema
 
 local DATA_DIR = "data/generated/safari-decoration"
@@ -27,21 +25,6 @@ end
 
 function SafariDecorationCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function SafariDecorationCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function SafariDecorationCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function SafariDecorationCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", SafariDecorationCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every image the manifest references, family-relative and sorted. The
@@ -75,49 +58,11 @@ function SafariDecorationCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= SafariDecorationCache.FORMAT
-    or provenance.schema ~= SafariDecorationCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return SafariDecorationCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function SafariDecorationCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(SafariDecorationCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function SafariDecorationCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(SafariDecorationCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= SafariDecorationCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(SafariDecorationCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(SafariDecorationCache.referencedPaths, manifest)

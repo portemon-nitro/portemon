@@ -5,12 +5,10 @@
 -- into this reader.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class SafariObjectModelCache
 local SafariObjectModelCache = {}
 
-SafariObjectModelCache.FORMAT = Contract.safariObjectModels.cacheFormat
 SafariObjectModelCache.SCHEMA = Contract.safariObjectModels.schema
 
 local DATA_DIR = "data/generated/safari-object-models"
@@ -28,14 +26,6 @@ function SafariObjectModelCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
 end
 
-function SafariObjectModelCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function SafariObjectModelCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
 ---@param sha1 string content key of one geometry bank
 ---@return string
 function SafariObjectModelCache.geometryPath(sha1)
@@ -48,13 +38,6 @@ end
 function SafariObjectModelCache.texturePath(sha1)
   assert(type(sha1) == "string" and sha1 ~= "", "texture banks name their content key")
   return ASSET_DIR .. "/textures/" .. sha1 .. ".g4tx"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function SafariObjectModelCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", SafariObjectModelCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- Every bank file the manifest references, family-relative and
@@ -89,49 +72,11 @@ function SafariObjectModelCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= SafariObjectModelCache.FORMAT
-    or provenance.schema ~= SafariObjectModelCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return SafariObjectModelCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function SafariObjectModelCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(SafariObjectModelCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function SafariObjectModelCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(SafariObjectModelCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= SafariObjectModelCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(SafariObjectModelCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(SafariObjectModelCache.referencedPaths, manifest)

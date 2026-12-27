@@ -2,10 +2,9 @@
 -- class is one independently rebuildable derived class (manifest, panel/
 -- sprite images, navigation/text/numeric/badge records, registration
 -- markers): changing the party compilers must not disturb the raw ROM dump
--- or any other compiled class. A class is ready only when the completion
--- marker matches exactly and the manifest plus every referenced artifact is
--- present with the expected schema, so a partial build never reads as
--- complete. Species icons stay in the mon class; the party manifest
+-- or any other compiled class. A class is ready only when the manifest plus
+-- every referenced artifact is present with the expected schema, so a
+-- partial build never reads as complete. Species icons stay in the mon class; the party manifest
 -- references no icon pixels.
 -- Paths are cache-relative; all IO goes through a CacheFs.
 
@@ -15,7 +14,6 @@ local PartyCache = {}
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local PartyAssetSchema = require("libs.assets.src.PartyAssetSchema")
 
-PartyCache.FORMAT = Contract.party.cacheFormat
 PartyCache.SCHEMA = Contract.party.schema
 
 local DATA_DIR = "data/generated/party"
@@ -30,17 +28,6 @@ end
 function PartyCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
 end
-function PartyCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function PartyCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function PartyCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", PartyCache.FORMAT, romSha1, depHash)
-end
-
 -- Every cache-relative path the manifest references.
 ---@param manifest table<string, unknown>
 ---@return string[]
@@ -111,28 +98,13 @@ function PartyCache.referencedPaths(manifest)
   return paths
 end
 
--- True only when the marker is exact, the manifest loads with the expected
--- schema, and every referenced artifact is present.
-function PartyCache.isReady(cacheFs, expectedMarker)
-  local marker = cacheFs:read(PartyCache.markerPath())
-  if
-    type(marker) ~= "string"
-    or type(expectedMarker) ~= "string"
-    or marker ~= expectedMarker
-    or marker:sub(1, #PartyCache.FORMAT + 1) ~= PartyCache.FORMAT .. ":"
-  then
-    return false
-  end
+-- True only when the manifest loads with the expected schema and every
+-- referenced artifact is present.
+---@param cacheFs CacheFs
+---@return boolean
+function PartyCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(PartyCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= PartyCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(PartyCache.provenancePath())
-  if
-    type(provenance) ~= "table"
-    or provenance.cacheFormat ~= PartyCache.FORMAT
-    or provenance.schema ~= PartyCache.SCHEMA
-  then
     return false
   end
   local ok, paths = pcall(PartyCache.referencedPaths, manifest)

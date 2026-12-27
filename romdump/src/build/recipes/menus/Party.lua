@@ -14,61 +14,17 @@ local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokeniz
 -- Party recipe: Lua-owned composition over generic operations. Leaf jobs
 -- render the backdrops, panels, sprite sequences, glyphs and frames and
 -- project the compact facts (sizes, palette colors, message words, source
--- hashes, icon timelines) that buildPartyFinalize consumes to assemble
--- the manifest, provenance and marker emitted by the emit.bundle root.
+-- header sizes, icon timelines) that buildPartyFinalize consumes to
+-- assemble the manifest emitted by the emit.bundle root.
 
-local function partyFactSelections()
-  local screens = PartySources.screens
-  local facts = {}
-  local function add(role, label, archiveKey, memberId)
-    facts[#facts + 1] = { role = role, label = label, archiveKey = archiveKey, memberId = memberId }
-  end
+-- The resource-header members whose byte sizes the finalizer checks.
+local function partyHeaderFacts()
   local headers = PartySources.headers
-  for _, spec in ipairs({
-    { member = headers.animation },
-    { member = headers.cell },
-    { member = headers.char },
-    { member = headers.palette },
-  }) do
-    add("header-" .. spec.member, "headers", "headers", spec.member)
+  local facts = {}
+  for _, member in ipairs({ headers.animation, headers.cell, headers.char, headers.palette }) do
+    facts[#facts + 1] = { role = "header-" .. member, memberId = member }
   end
-  add("header-graphics", "headers", "headers", headers.graphics)
-  add("main-char", "party", "archive", screens.mainChar)
-  add("main-palette", "party", "archive", screens.mainPalette)
-  add("sub-char", "party", "archive", screens.subChar)
-  add("sub-palette", "party", "archive", screens.subPalette)
-  add("detail-char", "party", "archive", screens.detailChar)
-  add("backdrop-main", "party", "archive", screens.backdropMain)
-  add("backdrop-sub", "party", "archive", screens.backdropSub)
-  add("detail-sub", "party", "archive", screens.detailSub)
-  add("panel-screen", "party", "archive", screens.panelScreen)
-  for _, group in ipairs(PartySources.spriteGroups) do
-    add(group.name .. "-char", "party", "archive", group.char)
-    add(group.name .. "-palette", "party", "archive", group.palette)
-    add(group.name .. "-cell", "party", "archive", group.cell)
-    add(group.name .. "-anim", "party", "archive", group.anim)
-  end
-  local status = PartySources.status
-  add("status-char", "status", "status", status.charMember)
-  add("status-palette", "status", "status", status.paletteMember)
-  add("status-cell", "status", "status", status.cellMember)
-  add("status-anim", "status", "status", status.animationMember)
-  local feedback = PartySources.feedback
-  add("feedback-char", "feedback", "feedback", feedback.charMember)
-  add("feedback-palette", "party", "archive", feedback.paletteMember)
-  add("feedback-cell", "feedback", "feedback", feedback.cellMember)
-  add("feedback-anim", "feedback", "feedback", feedback.animationMember)
-  add("icon-animation", "icons", "icons", PartySources.iconShared.animationMember)
-  add("context-frame-char", "party", "archive", PartySources.contextFrames.member)
-  add("numeric-font", "font", "font", PartySources.numeric.member)
-  local badges = PartySources.badges
-  add("badge-palette", "badges", "badges", badges.paletteMember)
-  add("badge-char", "badges", "badges", badges.charMember)
-  add("badge-cell", "badges", "badges", badges.cellMember)
-  add("badge-anim", "badges", "badges", badges.animationMember)
-  add("message-bank-300", "messages", "messages", PartySources.messages.bank)
-  add("message-role-palette", "font", "font", PartySources.messageRole.paletteMember)
-  add("decoration-char", "party", "archive", PartySources.decoration.member)
+  facts[#facts + 1] = { role = "header-graphics", memberId = headers.graphics }
   return facts
 end
 
@@ -686,10 +642,10 @@ local function partyFamilies(version)
   })
 
   local factSelections = {}
-  for _, fact in ipairs(partyFactSelections()) do
+  for _, fact in ipairs(partyHeaderFacts()) do
     factSelections[#factSelections + 1] = {
       role = fact.role,
-      source = member(fact.archiveKey, fact.memberId),
+      source = member("headers", fact.memberId),
     }
   end
   add({
@@ -708,8 +664,6 @@ local function partyFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = PartyCache.manifestPath() },
-      provenance = { kind = "file", path = PartyCache.provenancePath() },
-      marker = { kind = "file", path = PartyCache.markerPath() },
     },
     size = "normal",
   })
@@ -798,10 +752,8 @@ local function partyLowerSegments(results, messageId, role, allowFlow)
 end
 
 -- Builds the party emit.bundle finalize payload from adopted leaf
--- projections. `results` maps leaf family names to their typed metadata;
--- `romSha1` is the verified source identity from the frozen profile.
-local function buildPartyFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projections. `results` maps leaf family names to their typed metadata.
+local function buildPartyFinalize(results)
   local function result(name)
     return assert(results[name], "party finalize needs adopted results for " .. name)
   end
@@ -813,17 +765,6 @@ local function buildPartyFinalize(results, romSha1)
       end
     end
     error("party source fact is absent: " .. role)
-  end
-  local dependencies = {
-    { name = "assetContract", sha1 = PartyCache.FORMAT .. ":" .. PartyCache.SCHEMA },
-  }
-  for _, selection in ipairs(partyFactSelections()) do
-    local found = fact(selection.role)
-    dependencies[#dependencies + 1] = {
-      name = selection.label .. ":member:" .. selection.memberId,
-      role = selection.role,
-      sha1 = found.sha1,
-    }
   end
   local headers = PartySources.headers
   for _, spec in ipairs({
@@ -838,15 +779,6 @@ local function buildPartyFinalize(results, romSha1)
     )
   end
   assert(fact("header-graphics").size == headers.graphicsBytes, "party graphics header carries an unexpected size")
-  local provenance = {
-    cacheFormat = PartyCache.FORMAT,
-    schema = PartyCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(PartySources.provenance),
-    selection = martCopy(PartySources),
-    dependencies = dependencies,
-  }
-
   local function assetPath(imageName)
     return PartyCache.assetDir() .. "/" .. imageName .. ".g4im"
   end
@@ -1206,7 +1138,6 @@ local function buildPartyFinalize(results, romSha1)
     numberGlyphs = numberGlyphs,
     shinyLeaves = shinyLeaves,
   }
-  local marker = PartyCache.marker(romSha1, Hashing.hashLua(provenance))
   local references, seenReferences = {}, {}
   for _, path in ipairs(PartyCache.referencedPaths(manifest)) do
     if not seenReferences[path] then
@@ -1218,8 +1149,6 @@ local function buildPartyFinalize(results, romSha1)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

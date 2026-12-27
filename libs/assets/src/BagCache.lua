@@ -3,9 +3,9 @@
 -- sprite images, registration markers, semantic text, hero models with
 -- pocket-indexed animation states): changing
 -- the bag compilers must not disturb the raw ROM dump or any other compiled
--- class. A class is ready only when the completion marker matches exactly
--- and the manifest plus every referenced artifact is present with the
--- expected schema, so a partial build never reads as complete. Item icons
+-- class. A class is ready only when the manifest plus every referenced
+-- artifact is present with the expected schema, so a partial build never
+-- reads as complete. Item icons
 -- stay in the item class; the bag manifest references no icon pixels.
 -- Paths are cache-relative; all IO goes through a CacheFs.
 
@@ -16,7 +16,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local BagAssetSchema = require("libs.assets.src.BagAssetSchema")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
-BagCache.FORMAT = Contract.bag.cacheFormat
 BagCache.SCHEMA = Contract.bag.schema
 
 local DATA_DIR = "data/generated/bag"
@@ -31,17 +30,6 @@ end
 function BagCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
 end
-function BagCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function BagCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function BagCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", BagCache.FORMAT, romSha1, depHash)
-end
-
 -- Every cache-relative path the manifest references: pane/sprite images
 -- plus each hero model's geometry and textures. The manifest must already
 -- be accepted by its owning boundary (publication or readiness); traversal
@@ -137,34 +125,19 @@ function BagCache.referencedPaths(manifest)
   return paths
 end
 
--- True only when the marker is exact, the persisted manifest still satisfies
--- the current consumer-safe contract, and every referenced artifact is
--- present. Publication proved the staged bytes, not that the live files
--- remain intact, so readiness revalidates the persisted structure before
--- provenance and path closure checks.
-function BagCache.isReady(cacheFs, expectedMarker)
-  local marker = cacheFs:read(BagCache.markerPath())
-  if
-    type(marker) ~= "string"
-    or type(expectedMarker) ~= "string"
-    or marker ~= expectedMarker
-    or marker:sub(1, #BagCache.FORMAT + 1) ~= BagCache.FORMAT .. ":"
-  then
-    return false
-  end
+-- True only when the persisted manifest satisfies the current
+-- consumer-safe contract and every referenced artifact is present.
+-- Publication proved the staged bytes, not that the live files remain
+-- intact, so readiness revalidates the persisted structure before the
+-- path closure check.
+---@param cacheFs CacheFs
+---@return boolean
+function BagCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(BagCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= BagCache.SCHEMA then
     return false
   end
   if not BagAssetSchema.isValidManifest(manifest) then
-    return false
-  end
-  local provenance = cacheFs:loadLua(BagCache.provenancePath())
-  if
-    type(provenance) ~= "table"
-    or provenance.cacheFormat ~= BagCache.FORMAT
-    or provenance.schema ~= BagCache.SCHEMA
-  then
     return false
   end
   local paths = BagCache.referencedPaths(manifest)

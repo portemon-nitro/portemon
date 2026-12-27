@@ -9,10 +9,6 @@
 
 local BugContestSwapSources = {}
 
-BugContestSwapSources.provenance = {
-  repo = "retail ROM",
-}
-
 BugContestSwapSources.versions = { heartgold = true, soulsilver = true }
 
 -- The comparison archive (NARC_a_1_7_3, a/1/7/3): background palette

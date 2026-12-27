@@ -869,19 +869,13 @@ Fixture.MOTIF_SHADES = MOTIF_SHADES
 
 -- The generated-cache view a composed screen reads its walker catalog
 -- and route motifs from: real CacheFs over the in-memory backend,
--- holding the synthetic manifest, provenance, marker, every course
--- scene, the one icon frame, and the synthetic PC manifest the box
--- picker draws with.
+-- holding the synthetic manifest, every course scene, the one icon
+-- frame, and the synthetic PC manifest the box picker draws with.
 function Fixture.walkerCacheFs()
   local backend = FakeCache.new()
   local cacheFs = CacheFs.forVersion("heartgold", backend)
   local manifest = Fixture.lcdCatalog()
   cacheFs:writeLua(PokewalkerCache.manifestPath(), manifest)
-  cacheFs:writeLua(
-    PokewalkerCache.provenancePath(),
-    { cacheFormat = PokewalkerCache.FORMAT, schema = PokewalkerCache.SCHEMA }
-  )
-  cacheFs:write(PokewalkerCache.markerPath(), PokewalkerCache.marker("synthetic-rom", "synthetic-deps"))
   local scene = Fixture.sceneBytes()
   for courseId = 0, 26 do
     cacheFs:write(manifest.courses[courseId].scene, scene)

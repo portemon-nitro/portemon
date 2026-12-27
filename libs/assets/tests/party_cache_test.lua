@@ -1,5 +1,5 @@
 -- Readiness scenarios for the party presentation family: the family is
--- ready only with an exact marker, a valid manifest, and every referenced
+-- ready only with a valid manifest and every referenced
 -- artifact present. Fixtures are synthetic; the ROM suite proves the real
 -- family.
 
@@ -316,43 +316,23 @@ local function manifest()
   }
 end
 
-local function writeReady(cache, marker)
+local function writeReady(cache)
   local data = manifest()
   cache:writeLua(PartyCache.manifestPath(), data)
   for _, path in ipairs(PartyCache.referencedPaths(data)) do
     cache:write(path, "pixels")
   end
-  cache:writeLua(PartyCache.provenancePath(), { cacheFormat = PartyCache.FORMAT, schema = "g4-party-presentation-v9" })
-  cache:write(PartyCache.markerPath(), marker)
 end
 
 function T.incomplete_family_is_not_ready()
-  local marker = PartyCache.marker("abc", "dep")
   local ready = CacheFs.forVersion("heartgold", FakeCache.new())
-  writeReady(ready, marker)
-  Assert.isTrue(PartyCache.isReady(ready, marker), "the complete family reads as ready")
+  writeReady(ready)
+  Assert.isTrue(PartyCache.isReady(ready), "the complete family reads as ready")
   ready:remove(PartyCache.referencedPaths(manifest())[1])
-  Assert.isFalse(PartyCache.isReady(ready, marker), "referenced images must all exist")
-  writeReady(ready, marker)
+  Assert.isFalse(PartyCache.isReady(ready), "referenced images must all exist")
+  writeReady(ready)
   ready:remove("assets/generated/party/context-standard-raised.g4im")
-  Assert.isFalse(PartyCache.isReady(ready, marker), "every generated frame visual must exist")
-  local noMarker = CacheFs.forVersion("heartgold", FakeCache.new())
-  local data = manifest()
-  noMarker:writeLua(PartyCache.manifestPath(), data)
-  for _, path in ipairs(PartyCache.referencedPaths(data)) do
-    noMarker:write(path, "pixels")
-  end
-  noMarker:writeLua(
-    PartyCache.provenancePath(),
-    { cacheFormat = PartyCache.FORMAT, schema = "g4-party-presentation-v9" }
-  )
-  Assert.isFalse(PartyCache.isReady(noMarker, PartyCache.marker("abc", "dep")), "no marker means not ready")
-end
-
-function T.format_mismatch_is_not_ready()
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  writeReady(cache, PartyCache.marker("abc", "dep"))
-  Assert.isFalse(PartyCache.isReady(cache, "party-v0:abc:dep"), "a marker from another format never reads as current")
+  Assert.isFalse(PartyCache.isReady(ready), "every generated frame visual must exist")
 end
 
 -- The presentation contract under test extends the synthetic family with
@@ -460,21 +440,18 @@ local function contextFramePaths()
   }
 end
 
-local function writeReadyV6(cache, marker)
+local function writeReadyV6(cache)
   local data = v7manifest()
   cache:writeLua(PartyCache.manifestPath(), data)
   for _, path in ipairs(PartyCache.referencedPaths(data)) do
     cache:write(path, "pixels")
   end
-  cache:writeLua(PartyCache.provenancePath(), { cacheFormat = PartyCache.FORMAT, schema = "g4-party-presentation-v9" })
-  cache:write(PartyCache.markerPath(), marker)
 end
 
 function T.complete_v7_family_is_ready()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local marker = PartyCache.marker("abc", "dep")
-  writeReadyV6(cache, marker)
-  Assert.isTrue(PartyCache.isReady(cache, marker), "the complete v7 family reads as ready")
+  writeReadyV6(cache)
+  Assert.isTrue(PartyCache.isReady(cache), "the complete v7 family reads as ready")
   local loaded = PartyCache.loadManifest(cache)
   Assert.equal(loaded.schema, "g4-party-presentation-v9")
 end

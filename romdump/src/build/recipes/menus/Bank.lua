@@ -16,31 +16,8 @@ local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokeniz
 -- Bank recipe: Lua-owned composition over generic operations. Leaf
 -- jobs render the keypad layer and the sprite first frames, pack the
 -- atlas and project the compact facts (layer size, atlas rects,
--- message words, source hashes) that buildBankFinalize consumes to
--- assemble the manifest, provenance and marker emitted by the
--- emit.bundle root.
-
-local function bankFactSelections()
-  local resources = BankSources.archive.resources
-  local digit = resources.digit
-  local pad = resources.pad
-  return {
-    { role = "archive-narc", narc = true },
-    { role = "bg-char", memberId = resources.bg.char },
-    { role = "bg-palette", memberId = resources.bg.palette },
-    { role = "bg-screen", memberId = resources.bg.screen },
-    { role = "pad-char", memberId = pad.char },
-    { role = "pad-palette", memberId = pad.palette },
-    { role = "pad-cell", memberId = pad.cell },
-    { role = "pad-animation", memberId = pad.animation },
-    { role = "digit-char", memberId = digit.char },
-    { role = "digit-palette", memberId = digit.palette },
-    { role = "digit-cell", memberId = digit.cell },
-    { role = "digit-animation", memberId = digit.animation },
-    { role = "messages-narc", narc = true, messages = true },
-    { role = "button-labels", memberId = BankSources.messages.bank, messages = true },
-  }
-end
+-- message words) that buildBankFinalize consumes to assemble the
+-- manifest emitted by the emit.bundle root.
 
 -- The distinct (set, sequence) sprite renders in first-appearance
 -- order: pad sequence 3 serves back/confirm/quit, so sixteen atlas
@@ -154,24 +131,6 @@ local function bankFamilies(version)
     outputs = {},
     size = "normal",
   })
-  local factSelections = {}
-  for _, selection in ipairs(bankFactSelections()) do
-    local source
-    if selection.narc then
-      source = { kind = "rom_file", path = selection.messages and messages.path or archive.path }
-    else
-      source = martNarcMember(selection.messages and messages.path or archive.path, selection.memberId)
-    end
-    factSelections[#factSelections + 1] = { role = selection.role, source = source }
-  end
-  add({
-    name = "bank.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = factSelections },
-    outputs = {},
-    size = "normal",
-  })
   add({
     name = "bank",
     operation = "emit.bundle",
@@ -179,8 +138,6 @@ local function bankFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = BankCache.manifestPath() },
-      provenance = { kind = "file", path = BankCache.provenancePath() },
-      marker = { kind = "file", path = BankCache.markerPath() },
     },
     size = "normal",
   })
@@ -233,47 +190,11 @@ end
 
 -- Builds the bank emit.bundle finalize payload from adopted leaf
 -- projections. `results` maps leaf family names to their typed
--- metadata; `romSha1` is the verified source identity from the frozen
--- profile.
-local function buildBankFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- metadata.
+local function buildBankFinalize(results)
   local function result(name)
     return assert(results[name], "bank finalize needs adopted results for " .. name)
   end
-  local function factSha1(role)
-    local metadata = result("bank.source-facts")
-    for _, fact in ipairs(metadata.facts) do
-      if fact.role == role then
-        return assert(fact.sha1, "bank source fact is missing its hash: " .. role)
-      end
-    end
-    error("bank source fact is absent: " .. role)
-  end
-  local archiveAlias = BankSources.archive.alias
-  local messagesAlias = BankSources.messages.archive.alias
-  local dependencies = {}
-  for _, selection in ipairs(bankFactSelections()) do
-    local alias = selection.messages and messagesAlias or archiveAlias
-    if selection.narc then
-      dependencies[#dependencies + 1] = { name = alias .. ":narc", sha1 = factSha1(selection.role) }
-    else
-      dependencies[#dependencies + 1] = {
-        name = alias .. ":member:" .. selection.memberId,
-        role = selection.role,
-        sha1 = factSha1(selection.role),
-      }
-    end
-  end
-  local dependencyHash = Hashing.hashLua(dependencies)
-  local provenance = {
-    cacheFormat = BankCache.FORMAT,
-    schema = BankCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = martCopy(BankSources.provenance),
-    dependencies = dependencies,
-    dependencyHash = dependencyHash,
-  }
-
   local layerMetrics = result("bank.metrics-layer")
   local layerSize = assert(layerMetrics.imageSizes[1], "bank finalize needs the keypad layer size")
   local layerPath = BankCache.assetDir() .. "/keypad.g4im"
@@ -338,12 +259,9 @@ local function buildBankFinalize(results, romSha1)
       maxDigits = BankSources.maxDigits,
     },
   }
-  local marker = BankCache.marker(romSha1, dependencyHash)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = BankCache.referencedPaths(manifest),
   }

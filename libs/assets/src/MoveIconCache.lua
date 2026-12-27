@@ -1,15 +1,13 @@
--- Paths, completion marker, and readiness of the generated move-icons
+-- Paths and readiness of the generated move-icons
 -- artifact: the type and damage-category icon sprites shared by every move
 -- presentation. The images live under assets/generated/move-icons, the one
 -- place a mod replaces them.
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
 ---@class MoveIconCache
 local MoveIconCache = {}
 
-MoveIconCache.FORMAT = Contract.moveIcons.cacheFormat
 MoveIconCache.SCHEMA = Contract.moveIcons.schema
 
 MoveIconCache.TYPE_KEYS = {
@@ -49,21 +47,6 @@ function MoveIconCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
 end
 
-function MoveIconCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function MoveIconCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function MoveIconCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", MoveIconCache.FORMAT, romSha1, dependencyHash)
-end
-
 ---@param manifest table<string, unknown>
 ---@return string[] every image path the manifest references, sorted
 function MoveIconCache.referencedPaths(manifest)
@@ -78,27 +61,10 @@ function MoveIconCache.referencedPaths(manifest)
 end
 
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function MoveIconCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(MoveIconCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function MoveIconCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(MoveIconCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= MoveIconCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(MoveIconCache.provenancePath())
-  if
-    type(provenance) ~= "table"
-    or provenance.cacheFormat ~= MoveIconCache.FORMAT
-    or provenance.schema ~= MoveIconCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or MoveIconCache.marker(provenance.versionRomSha1, provenance.dependencyHash) ~= expectedMarker
-    or type(provenance.dependencies) ~= "table"
-    or #provenance.dependencies == 0
-  then
     return false
   end
   local ok, paths = pcall(MoveIconCache.referencedPaths, manifest)

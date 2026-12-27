@@ -5,7 +5,6 @@ local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
 
 local PokegearCache = {}
 
-PokegearCache.FORMAT = Contract.pokegear.cacheFormat
 PokegearCache.SCHEMA = Contract.pokegear.schema
 
 local DATA_DIR = "data/generated/pokegear"
@@ -21,21 +20,6 @@ end
 
 function PokegearCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function PokegearCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function PokegearCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function PokegearCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", PokegearCache.FORMAT, romSha1, dependencyHash)
 end
 
 ---@param manifest table<string, unknown>
@@ -65,24 +49,10 @@ function PokegearCache.referencedPaths(manifest)
 end
 
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function PokegearCache.isReady(cacheFs, expectedMarker)
-  local marker = cacheFs:read(PokegearCache.markerPath())
-  if
-    type(marker) ~= "string"
-    or type(expectedMarker) ~= "string"
-    or marker ~= expectedMarker
-    or marker:sub(1, #PokegearCache.FORMAT + 1) ~= PokegearCache.FORMAT .. ":"
-  then
-    return false
-  end
+function PokegearCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(PokegearCache.manifestPath())
   if not PokegearAssetSchema.isValidManifest(manifest) then
-    return false
-  end
-  local provenance = cacheFs:loadLua(PokegearCache.provenancePath())
-  if type(provenance) ~= "table" then
     return false
   end
   local ok, paths = pcall(PokegearCache.referencedPaths, manifest)

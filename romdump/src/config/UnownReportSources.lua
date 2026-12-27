@@ -18,10 +18,6 @@
 
 local UnownReportSources = {}
 
-UnownReportSources.provenance = {
-  repo = "retail ROM",
-}
-
 UnownReportSources.archive = {
   alias = "NARC_a_2_3_9",
   symbol = "NARC_a_2_3_9",

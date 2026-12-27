@@ -1,14 +1,12 @@
 -- Paths and readiness for the independently generated mart data and
--- presentation family. Readiness verifies the persisted contracts, their
--- provenance-derived marker, and every manifest image before exposing data.
+-- presentation family. Readiness verifies the persisted contracts and every
+-- manifest image before exposing data.
 
 ---@class MartCache
 local MartCache = {}
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local Validate = require("libs.assets.src.Validate")
 
-MartCache.FORMAT = Contract.mart.cacheFormat
 MartCache.CATALOG_SCHEMA = Contract.mart.catalogSchema
 MartCache.SCHEMA = Contract.mart.schema
 
@@ -29,21 +27,6 @@ end
 
 function MartCache.manifestPath()
   return DATA_DIR .. "/manifest.lua"
-end
-
-function MartCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function MartCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function MartCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", MartCache.FORMAT, versionRomSha1, dependencyHash)
 end
 
 -- The manifest has already passed its schema before traversal. Every image
@@ -77,55 +60,15 @@ function MartCache.referencedPaths(manifest)
   return paths
 end
 
-local function provenanceMatches(provenance, expectedMarker)
-  if type(provenance) ~= "table" then
-    return false
-  end
-  for key in pairs(provenance) do
-    if
-      key ~= "cacheFormat"
-      and key ~= "catalogSchema"
-      and key ~= "schema"
-      and key ~= "versionRomSha1"
-      and key ~= "source"
-      and key ~= "dependencies"
-      and key ~= "dependencyHash"
-    then
-      return false
-    end
-  end
-  if
-    provenance.cacheFormat ~= MartCache.FORMAT
-    or provenance.catalogSchema ~= MartCache.CATALOG_SCHEMA
-    or provenance.schema ~= MartCache.SCHEMA
-    or not Validate.isSha1Key(provenance.versionRomSha1)
-    or not Validate.isSha1Key(provenance.dependencyHash)
-    or type(provenance.source) ~= "table"
-    or type(provenance.dependencies) ~= "table"
-  then
-    return false
-  end
-  return MartCache.marker(provenance.versionRomSha1, provenance.dependencyHash) == expectedMarker
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function MartCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(MartCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function MartCache.isReady(cacheFs)
   local catalog = cacheFs:loadLua(MartCache.catalogPath())
   if type(catalog) ~= "table" or catalog.schema ~= MartCache.CATALOG_SCHEMA then
     return false
   end
   local manifest = cacheFs:loadLua(MartCache.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= MartCache.SCHEMA then
-    return false
-  end
-  local provenance = cacheFs:loadLua(MartCache.provenancePath())
-  local matches, result = pcall(provenanceMatches, provenance, expectedMarker)
-  if not matches or not result then
     return false
   end
   local ok, paths = pcall(MartCache.referencedPaths, manifest)

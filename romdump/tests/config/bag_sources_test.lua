@@ -11,10 +11,6 @@ local function sources()
   return require("romdump.src.config.BagSources")
 end
 
-function T.provenance_identifies_the_retail_rom()
-  Assert.equal(sources().provenance.repo, "retail ROM")
-end
-
 function T.bag_archive_resolves_through_the_semantic_alias()
   local BagSources = sources()
   Assert.equal(BagSources.archive.alias, "bag_ui")
