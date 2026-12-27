@@ -233,6 +233,12 @@ function BattleGlobal.families(version)
     end
     return edits
   end
+  local function menuScreenEdits(group, index)
+    if group.groupKey == "target" and index == Sources.TARGET_BUTTONS.frameScreenIndex then
+      return targetClearEdits()
+    end
+    return nil
+  end
 
   -- Menus: one grouped multi-render job over every composition screen
   -- and feedback patch, each with its identity source-index sidecar.
@@ -243,6 +249,7 @@ function BattleGlobal.families(version)
         renders[#renders + 1] = {
           key = group.names[index],
           screen = member(LOWER, memberId),
+          edits = menuScreenEdits(group, index),
           sourceIndex = { paletteBase = 0 },
         }
       end
@@ -270,18 +277,12 @@ function BattleGlobal.families(version)
       end
       if group.groupKey == "target" then
         local buttonSource = Sources.TARGET_BUTTONS
-        local frameName = group.names[buttonSource.frameScreenIndex]
-        renders[#renders + 1] = {
-          key = frameName .. "-cleared",
-          screen = member(LOWER, group.members[buttonSource.frameScreenIndex]),
-          edits = targetClearEdits(),
-          sourceIndex = { paletteBase = 0 },
-        }
         for _, button in ipairs(buttonSource.empty) do
           local slug = button.id:gsub("[^%w]+", "-")
           renders[#renders + 1] = {
             key = "menu-target-empty-" .. slug,
             screen = member(LOWER, group.members[buttonSource.buttonScreenIndex]),
+            edits = rectOffsetEdits(button, button.offset, 32),
             region = rectRegion(button),
             paletteOverlay = member(LOWER, ROLES.lowerPalette),
             paletteLoads = {
@@ -335,10 +336,7 @@ function BattleGlobal.families(version)
         for backgroundId = 0, 17 do
           local background = Sources.BACKGROUNDS[backgroundId + 1]
           local dashed = background:gsub("_", "-")
-          local clearedEdits = group.groupKey == "target"
-              and index == Sources.TARGET_BUTTONS.frameScreenIndex
-              and targetClearEdits()
-            or nil
+          local clearedEdits = menuScreenEdits(group, index)
           renders[#renders + 1] = {
             key = name .. "-" .. dashed,
             screen = member(LOWER, memberId),
@@ -2372,14 +2370,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         sourceIndices = sourceIndexRecord(patch, "subBg"),
       }
     end
-    local cleared = assert(
-      menusByKey[MENU_GROUPS[3].names[buttonSource.frameScreenIndex] .. "-cleared"],
-      "menu target frame screen stages cleared"
-    )
-    registerImage(cleared.path, cleared.width, cleared.height)
-    local frameEntry = target.screens[buttonSource.frameScreenIndex]
-    frameEntry.image = cleared.path
-    frameEntry.sourceIndices = sourceIndexRecord(cleared, "subBg")
     local empty = {}
     for _, button in ipairs(buttonSource.empty) do
       empty[button.id] = patchRecord("menu-target-empty-" .. button.id:gsub("[^%w]+", "-"), button)

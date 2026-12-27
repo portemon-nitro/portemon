@@ -124,7 +124,7 @@ local function martFamilies(version)
     )
   end
   local canvasWidth = MartSources.windows.screenWidthTiles * MartSources.windows.tileSize
-  local canvasHeight = MartSources.windows.screenHeightTiles * MartSources.windows.tileSize
+  local canvasHeight = MartSources.windows.planeHeightTiles * MartSources.windows.tileSize
   for count = 0, 6 do
     local overlayName = "mart.browse-" .. count .. "-overlay"
     local overlayPath = MartCache.assetDir() .. "/browse-" .. count .. "-overlay.g4im"

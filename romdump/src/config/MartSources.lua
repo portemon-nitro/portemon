@@ -892,7 +892,9 @@ MartSources.windows = {
   coordinateUnit = "tile",
   tileSize = 8,
   screenWidthTiles = 32,
-  screenHeightTiles = 24,
+  -- The lower browse and count-layer screens are full 32x32-tile planes and
+  -- publish all of it, not only the 24 visible rows.
+  planeHeightTiles = 32,
   standard = {
     { bgId = 2, x = 13, y = 2, width = 18, height = 14, palette = 13, baseTile = 1 },
     { bgId = 2, x = 5, y = 18, width = 27, height = 6, palette = 13, baseTile = 253 },

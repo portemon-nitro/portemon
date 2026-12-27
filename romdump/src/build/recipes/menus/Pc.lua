@@ -608,7 +608,8 @@ local function pcFamilies(version)
     })
   end
 
-  -- Photo album page art: the grid screen with the page-arrow stamps
+  -- Photo album page art: the grid screen with the page-arrow stamps (one
+  -- tile column, two rows each)
   -- composited at their canonical placements, cropped to the visible
   -- 256x192 band (mirrors the retired page-art compiler).
   local pageArtSource = PcSources.photoAlbumPageArt
@@ -642,12 +643,12 @@ local function pcFamilies(version)
           pageArtLayer(pageArtSource.gridScreen, { x = 0, y = 0, width = 256, height = 192 }, nil),
           pageArtLayer(
             pageArtSource.screen,
-            { x = (page * 2 + 1) * 8, y = 192, width = 16, height = 16 },
+            { x = (page * 2 + 1) * 8, y = 192, width = 8, height = 16 },
             { x = 24, y = 120 }
           ),
           pageArtLayer(
             pageArtSource.screen,
-            { x = (page * 2 + 2) * 8, y = 192, width = 16, height = 16 },
+            { x = (page * 2 + 2) * 8, y = 192, width = 8, height = 16 },
             { x = 224, y = 120 }
           ),
         },

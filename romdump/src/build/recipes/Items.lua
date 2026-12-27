@@ -1029,18 +1029,16 @@ function Items.buildPokemonCareFinalize(results, version)
     local metadata = result(leafName)
     local frames = {}
     local totalTicks = 0
-    for _, frame in ipairs(metadata.frames) do
-      if not frame.emptyCell then
-        frames[#frames + 1] = {
-          image = frame.path,
-          width = frame.width,
-          height = frame.height,
-          offsetX = frame.originX or 0,
-          offsetY = frame.originY or 0,
-          durationTicks = frame.duration,
-        }
-        totalTicks = totalTicks + frame.duration
-      end
+    for index, frame in ipairs(metadata.frames) do
+      frames[index] = {
+        image = frame.path,
+        width = frame.width,
+        height = frame.height,
+        offsetX = frame.originX or 0,
+        offsetY = frame.originY or 0,
+        durationTicks = frame.duration,
+      }
+      totalTicks = totalTicks + frame.duration
     end
     return {
       playback = assert(hatchPlayback[metadata.playMode], "hatch cursor play mode is unsupported"),

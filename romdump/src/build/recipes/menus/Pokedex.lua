@@ -40,15 +40,18 @@ local function pokedexInventory()
     banks[bank] = true
   end
   local coverKeys = pokedexSortedKeys(PokedexSources.objPalettes)
+  -- The nearest preceding character member whose frozen tile count covers
+  -- the cell bank's maximum tile reference (every other bank is covered by
+  -- its nearest preceding character, whose tile count equals that maximum).
   local function coverOf(cellMember)
-    local cover = nil
-    for _, key in ipairs(coverKeys) do
-      if key < cellMember then
-        cover = key
+    local need = PokedexSources.cellMaxTiles[cellMember] or 0
+    for index = #coverKeys, 1, -1 do
+      local key = coverKeys[index]
+      if key < cellMember and (PokedexSources.objCharTiles[key] or 0) >= need then
+        return key
       end
     end
-    assert(cover ~= nil, "pokedex cell member has no covering character member: " .. cellMember)
-    return cover
+    error("pokedex cell member has no covering character member: " .. cellMember)
   end
   local function specBankValues(spec)
     local values = {}
@@ -177,28 +180,6 @@ local function pokedexInventory()
     -- Bank 0 is always staged, matching the oracle staging default.
     banks[cover] = list[1] == 0 and list or { 0, unpack(list) }
   end
-  -- First covering character (by member id, starting at the by-id
-  -- cover) whose frozen tile count covers the cell bank's maximum
-  -- scaled tile reference. Only the type-icon cells advance past
-  -- their by-id cover; their per-type characters carry the tiles
-  -- the generic staging references.
-  local function charForCell(cellMember)
-    local char = coverOf(cellMember)
-    local need = PokedexSources.cellMaxTiles[cellMember]
-    if need == nil then
-      return char
-    end
-    local sortedChars = pokedexSortedKeys(PokedexSources.objCharTiles)
-    local index = 1
-    while sortedChars[index] ~= nil and sortedChars[index] < char do
-      index = index + 1
-    end
-    while sortedChars[index] ~= nil and (PokedexSources.objCharTiles[sortedChars[index]] or 0) < need do
-      index = index + 1
-    end
-    assert(sortedChars[index] ~= nil, "pokedex cell member has no tile-sufficient character: " .. cellMember)
-    return sortedChars[index]
-  end
   return {
     charMembers = pokedexSortedKeys(chars),
     paletteMembers = pokedexSortedKeys(palettes),
@@ -207,7 +188,6 @@ local function pokedexInventory()
     animMembers = pokedexSortedKeys(anims),
     cellOrdinal = cellOrdinal,
     coverOf = coverOf,
-    charForCell = charForCell,
     banksByCover = banks,
   }
 end
@@ -940,7 +920,7 @@ local function pokedexFamilies(version)
         name = "pokedex.cell-" .. memberId .. "-b" .. bank,
         operation = "nitro.g2d.cell_bank",
         sources = {
-          character = member(inventory.charForCell(memberId)),
+          character = member(inventory.coverOf(memberId)),
           palette = member(PokedexSources.objPalettes[cover]),
           cells = member(memberId),
         },
@@ -1205,9 +1185,11 @@ local function pokedexFamilies(version)
   do
     local lock = PokedexSources.dexModeLabel.locked
     local edits = {}
+    -- The locked fill edits the 512-wide scroll plane: 64 tiles per row.
+    local scrollPlaneColumns = 64
     for ty = lock.tileY, lock.tileY + lock.tilesHigh - 1 do
       for tx = lock.tileX, lock.tileX + lock.tilesWide - 1 do
-        edits[#edits + 1] = { index = ty * 32 + tx, tile = lock.tile, flipH = false, flipV = false }
+        edits[#edits + 1] = { index = ty * scrollPlaneColumns + tx, tile = lock.tile, flipH = false, flipV = false }
       end
     end
     add({

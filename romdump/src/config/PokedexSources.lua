@@ -982,9 +982,10 @@ PokedexSources.objPalettes = {
 -- Frozen OBJ character tile counts and per-cell-bank maximum scaled
 -- tile references (mapping 1 VRAM units), measured from the retail
 -- archive. The generic cell staging pairs each cell bank with the
--- first covering character whose tiles cover the bank's references;
+-- nearest preceding character whose tiles cover the bank's references;
 -- every bank except the type-icon cells (33) is already covered by
--- its by-id cover, whose tile count exactly equals the bank maximum.
+-- its nearest preceding character, whose tile count exactly equals the
+-- bank maximum.
 PokedexSources.objCharTiles = {
   [12] = 422,
   [23] = 292,
