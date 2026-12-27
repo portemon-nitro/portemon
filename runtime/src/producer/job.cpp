@@ -231,6 +231,20 @@ Result<std::monostate> JobExecutor::submit(JobRef job, std::shared_ptr<const Ope
     return Result<std::monostate>::success();
 }
 
+Result<std::monostate>
+JobExecutor::submit_preparation(std::function<void()> work, std::function<void()> done,
+                                std::shared_ptr<const std::atomic<bool>> cancelled) {
+    if (!work || !done)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "preparation task is empty"});
+    std::lock_guard lock(mutex_);
+    if (!accepting_)
+        return Result<std::monostate>::failure(Error{ErrorCode::closed, "job executor is closed"});
+    tasks_.push_back(PreparationTask{std::move(work), std::move(done), std::move(cancelled)});
+    work_ready_.notify_one();
+    return Result<std::monostate>::success();
+}
+
 Result<std::monostate> JobExecutor::submit_source_admission(
     std::shared_ptr<rom::SourceAdmissionState> state, storage::ImmutableBuffer bytes,
     std::vector<rom::CartridgeVersion> catalog, std::optional<std::string> expected_version_id,
@@ -388,6 +402,8 @@ void JobExecutor::shutdown() noexcept {
             publish_finished(SourceInspectionFinished{
                 std::move(inspection->state), Result<rom::SourceInspectionResult>::failure(
                                                   cancelled_error("job executor is shut down"))});
+        } else if (auto* preparation = std::get_if<PreparationTask>(&task)) {
+            publish_finished(PreparationFinished{std::move(preparation->done)});
         }
     }
     {
@@ -464,6 +480,22 @@ void JobExecutor::worker_loop() noexcept {
         }
         if (auto* inspection_task = std::get_if<SourceInspectionTask>(&task)) {
             run_source_inspection(*inspection_task);
+            continue;
+        }
+        if (auto* preparation = std::get_if<PreparationTask>(&task)) {
+            if (preparation->cancelled == nullptr ||
+                !preparation->cancelled->load(std::memory_order_acquire)) {
+                try {
+                    preparation->work();
+                } catch (const std::bad_alloc&) {
+                    allocation_fatal();
+                } catch (const std::exception& error) {
+                    executor_fatal(error.what());
+                } catch (...) {
+                    executor_fatal("preparation threw an exception");
+                }
+            }
+            publish_finished(PreparationFinished{std::move(preparation->done)});
             continue;
         }
         JobTask job_task = std::move(std::get<JobTask>(task));
@@ -579,6 +611,8 @@ void JobExecutor::dispatch_finished(Finished finished) noexcept {
                     finish_job(std::move(done));
                 } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
                     finish_source_admission(std::move(done));
+                } else if constexpr (std::is_same_v<T, PreparationFinished>) {
+                    finish_preparation(std::move(done));
                 } else {
                     finish_source_inspection(std::move(done));
                 }
@@ -603,6 +637,18 @@ void JobExecutor::finish_job(JobFinished finished) noexcept {
         executor_fatal(error.what());
     } catch (...) {
         executor_fatal("completion callback threw an exception");
+    }
+}
+
+void JobExecutor::finish_preparation(PreparationFinished finished) noexcept {
+    try {
+        finished.done();
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (const std::exception& error) {
+        executor_fatal(error.what());
+    } catch (...) {
+        executor_fatal("preparation completion threw an exception");
     }
 }
 

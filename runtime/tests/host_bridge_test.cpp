@@ -4,6 +4,7 @@
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/bridge/runtime_data.hpp"
 #include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/request_decode.hpp"
 #include "runtime/src/producer/result_projection.hpp"
@@ -976,13 +977,26 @@ void result_handle_tests() {
                                 std::shared_ptr<const producer::OperationResult> result) {
         void* memory = lua_newuserdata(state, sizeof(bridge::ResultHandle));
         new (memory) bridge::ResultHandle{owner, producer::JobRef{"fixture.messages", "bank"},
-                                          std::move(result), nullptr, false};
+                                          std::move(result), nullptr};
         luaL_getmetatable(state, bridge::result_handle_metatable);
         lua_setmetatable(state, -2);
         lua_setglobal(state, name);
     };
     set_result("FULL", std::make_shared<const producer::OperationResult>(messages));
     set_result("NONE", nullptr);
+    {
+        // A projection a worker prepared is read without a result or a projection of its own.
+        auto prepared = producer::make_projection(producer::OperationResult{messages});
+        PORTEMON_CHECK(prepared);
+        if (prepared) {
+            void* memory = lua_newuserdata(state, sizeof(bridge::ResultHandle));
+            new (memory) bridge::ResultHandle{owner, producer::JobRef{"fixture.messages", "bank"},
+                                              nullptr, std::move(prepared).value()};
+            luaL_getmetatable(state, bridge::result_handle_metatable);
+            lua_setmetatable(state, -2);
+            lua_setglobal(state, "PREPARED");
+        }
+    }
     const bool reads_hold = run_chunk(state, R"lua(
         local bad = {}
         local function expect(name, condition) if not condition then bad[#bad + 1] = name end end
@@ -1012,6 +1026,7 @@ void result_handle_tests() {
           and fails(function() return FULL:count({{}}) end)
           and fails(function() return FULL:leaf({{}}) end))
         -- A committed job without a projection reads as empty.
+        expect("prepared", PREPARED:get({"entries", 2, "id"}) == 8 and PREPARED:count({"entries"}) == 3000)
         expect("none", NONE:get() == nil and NONE:get({"x"}) == nil and NONE:count() == 0)
         -- A repeated finalizer is harmless and leaves an empty handle.
         local collect = getmetatable(FULL).__gc

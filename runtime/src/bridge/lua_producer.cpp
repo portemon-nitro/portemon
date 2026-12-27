@@ -1347,14 +1347,21 @@ int session_result(lua_State* state) {
         if (!ref) {
             failure = ref.error();
         } else {
-            auto looked_up = session->value->lookup(ref.value());
-            if (!looked_up) {
-                failure = looked_up.error();
-            } else if (looked_up.value().state == "ready") {
+            if (auto prepared = session->value->prepared_projection(ref.value())) {
                 committed = true;
                 handle->owner = session->value->handle_owner();
                 handle->ref = std::move(ref).value();
-                handle->result = std::move(looked_up).value().metadata;
+                handle->projected = std::move(prepared);
+            } else {
+                auto looked_up = session->value->lookup(ref.value());
+                if (!looked_up) {
+                    failure = looked_up.error();
+                } else if (looked_up.value().state == "ready") {
+                    committed = true;
+                    handle->owner = session->value->handle_owner();
+                    handle->ref = std::move(ref).value();
+                    handle->result = std::move(looked_up).value().metadata;
+                }
             }
         }
     }
@@ -1371,15 +1378,13 @@ std::optional<Error> ensure_projected(ResultHandle& handle) {
     if (handle.projected != nullptr)
         return std::nullopt;
     if (handle.result == nullptr) {
-        handle.projected = std::make_unique<producer::LiteralValue>();
-        handle.ordered = true;
+        handle.projected = std::make_shared<const producer::ProjectedResult>();
         return std::nullopt;
     }
-    auto value = producer::project_result(*handle.result);
-    if (!value)
-        return value.error();
-    handle.projected = std::make_unique<producer::LiteralValue>(std::move(value).value());
-    handle.ordered = producer::projection_is_ordered(*handle.projected);
+    auto projected = producer::make_projection(*handle.result);
+    if (!projected)
+        return projected.error();
+    handle.projected = std::move(projected).value();
     handle.result.reset();
     return std::nullopt;
 }
@@ -1390,7 +1395,7 @@ std::optional<Error> ensure_projected(ResultHandle& handle) {
 const producer::LiteralValue* walk_result_path(lua_State* state, int index,
                                                const ResultHandle& handle,
                                                std::optional<Error>& failure) {
-    const producer::LiteralValue* current = handle.projected.get();
+    const producer::LiteralValue* current = &handle.projected->value;
     if (lua_isnoneornil(state, index))
         return current;
     if (!lua_istable(state, index)) {
@@ -1421,7 +1426,7 @@ const producer::LiteralValue* walk_result_path(lua_State* state, int index,
         const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&current->value);
         current = table == nullptr || *table == nullptr
                       ? nullptr
-                      : producer::find_projection_entry(**table, *key, handle.ordered);
+                      : producer::find_projection_entry(**table, *key, handle.projected->ordered);
     }
     return current;
 }
@@ -1457,7 +1462,7 @@ int result_count(lua_State* state) {
     if (table != nullptr && *table != nullptr) {
         while (producer::find_projection_entry(
                    **table, producer::LiteralKey{static_cast<std::int64_t>(count + 1)},
-                   handle->ordered) != nullptr)
+                   handle->projected->ordered) != nullptr)
             ++count;
     }
     lua_pushinteger(state, count);

@@ -66,6 +66,16 @@ bool projection_is_ordered(const LiteralValue& value) {
     });
 }
 
+Result<std::shared_ptr<const ProjectedResult>> make_projection(const OperationResult& result) {
+    auto value = project_result(result);
+    if (!value)
+        return Result<std::shared_ptr<const ProjectedResult>>::failure(value.error());
+    auto projected = std::make_shared<ProjectedResult>();
+    projected->value = std::move(value).value();
+    projected->ordered = projection_is_ordered(projected->value);
+    return Result<std::shared_ptr<const ProjectedResult>>::success(std::move(projected));
+}
+
 Result<const LiteralValue*> walk_projection_path(const LiteralValue& projected,
                                                  const std::vector<LiteralKey>& path) {
     const LiteralValue* current = &projected;
@@ -91,14 +101,19 @@ Result<LiteralValue> LeafResolver::resolve_leaf(const LeafRef& leaf) {
     auto projected = projected_.find(ref);
     if (projected == projected_.end()) {
         auto dependency = find_dependency_artifact(dependencies_, ref);
-        if (!dependency || dependency.value()->result == nullptr)
+        if (!dependency ||
+            (dependency.value()->projection == nullptr && dependency.value()->result == nullptr))
             return leaf_failure(leaf, "names a job that is not a declared dependency");
-        auto value = project_result(*dependency.value()->result);
-        if (!value)
-            return value;
-        projected = projected_.emplace(ref, std::move(value).value()).first;
+        auto projection = dependency.value()->projection;
+        if (projection == nullptr) {
+            auto made = make_projection(*dependency.value()->result);
+            if (!made)
+                return Result<LiteralValue>::failure(made.error());
+            projection = std::move(made).value();
+        }
+        projected = projected_.emplace(ref, std::move(projection)).first;
     }
-    auto walked = walk_projection_path(projected->second, leaf.path);
+    auto walked = walk_projection_path(projected->second->value, leaf.path);
     if (!walked)
         return leaf_failure(leaf, walked.error().context.c_str());
     const LiteralValue& current = *walked.value();

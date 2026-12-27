@@ -62,10 +62,19 @@ struct DependencyOutput final {
     storage::StoredBlob blob;
 };
 
+// A job result's Lua-visible projection, shared by every reader of it.
+// `ordered`: every table is ordered by key, so lookups may bisect.
+struct ProjectedResult final {
+    LiteralValue value;
+    bool ordered = true;
+};
+
 struct DependencyArtifact final {
     JobRef job;
     std::shared_ptr<const OperationResult> result;
     std::vector<DependencyOutput> outputs;
+    // The projection of `result` when a worker prepared it ahead of the job.
+    std::shared_ptr<const ProjectedResult> projection = nullptr;
 };
 
 [[nodiscard]] Result<const DependencyArtifact*>
@@ -138,6 +147,12 @@ class JobExecutor final {
                              std::shared_ptr<storage::ByteAccounting> accounting);
     [[nodiscard]] bool
     cancel_source_inspection(const std::shared_ptr<rom::SourceInspectionState>& state);
+    // Runs `work` on a worker, unless `cancelled` is set by then, and
+    // `done` afterwards on the coordinator thread, also for work that
+    // never ran.
+    [[nodiscard]] Result<std::monostate>
+    submit_preparation(std::function<void()> work, std::function<void()> done,
+                       std::shared_ptr<const std::atomic<bool>> cancelled);
     [[nodiscard]] Result<std::monostate> post(std::function<void()> task);
     void shutdown() noexcept;
     [[nodiscard]] std::size_t worker_count() const noexcept;
@@ -174,7 +189,12 @@ class JobExecutor final {
         rom::SourceInspectionQuery query;
         std::shared_ptr<storage::ByteAccounting> accounting;
     };
-    using Task = std::variant<JobTask, SourceAdmissionTask, SourceInspectionTask>;
+    struct PreparationTask final {
+        std::function<void()> work;
+        std::function<void()> done;
+        std::shared_ptr<const std::atomic<bool>> cancelled;
+    };
+    using Task = std::variant<JobTask, SourceAdmissionTask, SourceInspectionTask, PreparationTask>;
     struct JobFinished final {
         JobRef job;
         Result<PreparedArtifact> result;
@@ -188,7 +208,11 @@ class JobExecutor final {
         std::shared_ptr<rom::SourceInspectionState> state;
         Result<rom::SourceInspectionResult> result;
     };
-    using Finished = std::variant<JobFinished, SourceAdmissionFinished, SourceInspectionFinished>;
+    struct PreparationFinished final {
+        std::function<void()> done;
+    };
+    using Finished = std::variant<JobFinished, SourceAdmissionFinished, SourceInspectionFinished,
+                                  PreparationFinished>;
 
     void worker_loop() noexcept;
     void coordinator_loop() noexcept;
@@ -197,6 +221,7 @@ class JobExecutor final {
     void finish_job(JobFinished finished) noexcept;
     void finish_source_admission(SourceAdmissionFinished finished) noexcept;
     void finish_source_inspection(SourceInspectionFinished finished) noexcept;
+    void finish_preparation(PreparationFinished finished) noexcept;
     void publish_finished(Finished finished) noexcept;
     [[nodiscard]] std::optional<SourceInspectionTask>
     cancel_source_inspection_locked(const std::shared_ptr<rom::SourceInspectionState>& state);

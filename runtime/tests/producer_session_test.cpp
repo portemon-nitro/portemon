@@ -3,6 +3,7 @@
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/job_graph.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/scheduler.hpp"
 #include "runtime/src/storage/buffer.hpp"
@@ -18,6 +19,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -4193,13 +4195,17 @@ void job_graph_sweep_tests() {
 
 // The graph of a partly built cache; nothing is declared after restore.
 storage::ImmutableBuffer partial_cache_archive(const producer::GenerationIdentity& identity,
-                                               bool bundle_is_finalizer = true) {
+                                               bool bundle_is_finalizer = true,
+                                               producer::OperationResult leaf_result = {}) {
     const producer::JobRef leaf{"sw.0", ""};
     const producer::JobRef fin{"sw.fin", ""};
     const producer::JobRef top{"sw.top", ""};
     storage::GenerationStore store;
     PORTEMON_CHECK(store.commit(producer::PreparedArtifact{
-        leaf, {}, {producer::PreparedOutput{"data/generated/sw/0.bin", packed("leaf")}}, {}}));
+        leaf,
+        {},
+        {producer::PreparedOutput{"data/generated/sw/0.bin", packed("leaf")}},
+        std::move(leaf_result)}));
     storage::SnapshotCut cut;
     {
         auto frozen = store.freeze();
@@ -4288,6 +4294,102 @@ void job_graph_restore_tests() {
         PORTEMON_CHECK(session.poll(0).sweep_settled);
     }
 }
+
+// The dependencies of a finalizer are projected on a worker before its build
+// is handed out, and the projections belong to the pending build.
+void job_graph_preparation_tests() {
+    const auto profile = [] { return sweep_profile("gj-prepare", 1); };
+    auto identity = producer::validate_profile(profile());
+    PORTEMON_CHECK(identity);
+    if (!identity)
+        return;
+    producer::MessageEntriesResult messages;
+    messages.entries.push_back(producer::MessageEntryResult{7, "hello", {1, 2}, false, {}});
+    producer::MessageEntriesResult unprojectable = messages;
+    unprojectable.entries.push_back(producer::MessageEntryResult{
+        8, "nan", {}, true, producer::LiteralValue{std::numeric_limits<double>::quiet_NaN()}});
+    const producer::JobRef leaf{"sw.0", ""};
+    const producer::JobRef fin{"sw.fin", ""};
+    const producer::JobRef top{"sw.top", ""};
+    const auto open = [&](const producer::MessageEntriesResult& result) {
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file("gj-prepare/cache.zip",
+                        bytes_of(partial_cache_archive(identity.value(), true,
+                                                       producer::OperationResult{result})));
+        return std::make_unique<GraphSession>(profile(), host);
+    };
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    {
+        auto fixture_session = open(messages);
+        if (fixture_session->session == nullptr)
+            return;
+        auto& session = *fixture_session->session;
+        PORTEMON_CHECK(session.prepared_projection(leaf) == nullptr);
+        PORTEMON_CHECK(session.demand({top}, producer::Urgency::required));
+        poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+        PORTEMON_CHECK(builds == std::vector<producer::JobRef>{fin});
+        // The build was handed out only after its dependency was projected.
+        const auto projection = session.prepared_projection(leaf);
+        PORTEMON_CHECK(projection != nullptr);
+        const auto first_id = [&] {
+            const auto id = producer::walk_projection_path(
+                projection->value,
+                {producer::LiteralKey{std::string("entries")},
+                 producer::LiteralKey{std::int64_t{1}}, producer::LiteralKey{std::string("id")}});
+            return id && std::get<double>(id.value()->value) == 7.0;
+        };
+        PORTEMON_CHECK(projection != nullptr && first_id());
+        PORTEMON_CHECK(session.prepared_projection({"sw.top", ""}) == nullptr);
+        PORTEMON_CHECK(session.finalize(fin, sweep_finalize()));
+        poll_until(session, settled, builds, 4, [&] { return !settled.empty(); });
+        PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == top && settled[0].ready);
+        // Finished builds release their projections; the one held stays valid.
+        PORTEMON_CHECK(session.prepared_projection(leaf) == nullptr);
+        PORTEMON_CHECK(projection != nullptr && first_id());
+    }
+    // A failed build and a retired session release them as well.
+    for (const bool retire : {false, true}) {
+        auto fixture_session = open(messages);
+        if (fixture_session->session == nullptr)
+            return;
+        auto& session = *fixture_session->session;
+        settled.clear();
+        builds.clear();
+        PORTEMON_CHECK(session.demand({top}, producer::Urgency::required));
+        poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+        PORTEMON_CHECK(session.prepared_projection(leaf) != nullptr);
+        if (retire) {
+            PORTEMON_CHECK(session.retire());
+        } else {
+            PORTEMON_CHECK(session.fail_build(fin, "builder raised"));
+        }
+        PORTEMON_CHECK(session.prepared_projection(leaf) == nullptr);
+        static_cast<void>(session.poll(0));
+        PORTEMON_CHECK(session.prepared_projection(leaf) == nullptr);
+    }
+    // A projection that cannot be built fails the build with its cause and the
+    // build is never handed out.
+    {
+        auto fixture_session = open(unprojectable);
+        if (fixture_session->session == nullptr)
+            return;
+        auto& session = *fixture_session->session;
+        settled.clear();
+        builds.clear();
+        PORTEMON_CHECK(session.demand({top}, producer::Urgency::required));
+        poll_until(session, settled, builds, 4, [&] { return !settled.empty(); });
+        PORTEMON_CHECK(builds.empty());
+        PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == top && !settled[0].ready);
+        PORTEMON_CHECK(settled[0].error &&
+                       settled[0].error->context.find("cannot project sw.0") != std::string::npos);
+        const auto failed = session.failures();
+        PORTEMON_CHECK(failed && failed.value().size() == 2);
+        if (failed && failed.value().size() == 2)
+            PORTEMON_CHECK(failed.value()[0].ref == fin && !failed.value()[0].cause);
+        PORTEMON_CHECK(session.prepared_projection(leaf) == nullptr);
+    }
+}
 } // namespace
 
 void producer_session_tests() {
@@ -4314,6 +4416,7 @@ void producer_session_tests() {
     job_graph_retire_tests();
     job_graph_sweep_tests();
     job_graph_restore_tests();
+    job_graph_preparation_tests();
     scope_and_store_scaling_tests();
     source_cancellation_keeps_admission_until_the_read_settles();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();

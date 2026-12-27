@@ -36,6 +36,12 @@ std::vector<NodeId> run_all(Scheduler& scheduler) {
     return order;
 }
 
+// Prepares the finalizers the window allows, as workers would.
+void prepare_all(Scheduler& scheduler) {
+    for (const NodeId node : scheduler.take_preparations())
+        PORTEMON_CHECK(scheduler.preparation_done(node));
+}
+
 void diamond_with_finalizer_demand() {
     Scheduler scheduler;
     const NodeId leaf = add(scheduler, "leaf");
@@ -63,6 +69,9 @@ void diamond_with_finalizer_demand() {
     scheduler.committed(left);
     PORTEMON_CHECK(scheduler.state(root) == NodeState::waiting);
 
+    PORTEMON_CHECK(scheduler.take_builds(8).empty());
+    prepare_all(scheduler);
+    PORTEMON_CHECK(scheduler.state(middle) == NodeState::prepared);
     auto builds = scheduler.take_builds(8);
     PORTEMON_CHECK(builds.size() == 1 && builds.front() == middle);
     PORTEMON_CHECK(scheduler.take_builds(8).empty());
@@ -145,6 +154,7 @@ void promotion_reaches_waiting_finalizers() {
     const NodeId slow_root = add(scheduler, "slow-root", {slow});
     const NodeId fast_root = add(scheduler, "fast-root", {fast});
     scheduler.set_sweep(SweepMode::on);
+    scheduler.set_build_window(2);
     scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::sweep);
     scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::sweep);
     // Promotion while the finalizer still waits for its dependency.
@@ -152,9 +162,10 @@ void promotion_reaches_waiting_finalizers() {
     auto started = scheduler.admit(1);
     PORTEMON_CHECK(started && *started == leaf);
     scheduler.committed(leaf);
+    prepare_all(scheduler);
     auto builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == fast);
-    // Promotion of a finalizer already waiting for its build.
+    // Promotion of a finalizer already prepared.
     scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::required);
     builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == slow);
@@ -208,6 +219,7 @@ void failed_build_settles_dependents() {
     const NodeId finalizer = add(scheduler, "finalizer", {}, true);
     const NodeId root = add(scheduler, "root", {finalizer});
     scheduler.demand(std::vector<NodeId>{root}, Urgency::required);
+    prepare_all(scheduler);
     const auto builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == finalizer);
     scheduler.fail_build(finalizer, Error{ErrorCode::terminal, "builder raised"});
@@ -250,6 +262,7 @@ void sweep_runs_without_further_calls_until_it_needs_a_build() {
     // The root behind the finalizer holds the sweep until its build lands.
     PORTEMON_CHECK(!scheduler.sweep_settled());
     PORTEMON_CHECK(scheduler.state(finalizer) == NodeState::needs_build);
+    prepare_all(scheduler);
     const auto builds = scheduler.take_builds(4);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == finalizer);
     PORTEMON_CHECK(scheduler.payload_supplied(finalizer));
@@ -334,6 +347,7 @@ void pending_work_fails_together() {
     const NodeId idle = add(scheduler, "idle", {waiting});
     scheduler.demand(std::vector<NodeId>{waiting, finalizer}, Urgency::required);
     PORTEMON_CHECK(scheduler.admit(1) == running);
+    prepare_all(scheduler);
     PORTEMON_CHECK(scheduler.take_builds(1).size() == 1);
     scheduler.fail_pending(Error{ErrorCode::cancelled, "session ended"});
     PORTEMON_CHECK(scheduler.state(running) == NodeState::running);
@@ -343,6 +357,92 @@ void pending_work_fails_together() {
     PORTEMON_CHECK(scheduler.statistics().queued == 0);
     PORTEMON_CHECK(scheduler.drain_settled().size() == 2);
     PORTEMON_CHECK(!scheduler.admit(4));
+}
+
+void preparation_is_bounded_by_the_build_window_and_urgency() {
+    Scheduler scheduler;
+    const NodeId first = add(scheduler, "first", {}, true);
+    const NodeId second = add(scheduler, "second", {}, true);
+    const NodeId third = add(scheduler, "third", {}, true);
+    const NodeId first_root = add(scheduler, "first-root", {first});
+    const NodeId second_root = add(scheduler, "second-root", {second});
+    const NodeId third_root = add(scheduler, "third-root", {third});
+    scheduler.demand(std::vector<NodeId>{first_root}, Urgency::near);
+    scheduler.demand(std::vector<NodeId>{second_root}, Urgency::near);
+    scheduler.demand(std::vector<NodeId>{third_root}, Urgency::required);
+    PORTEMON_CHECK(scheduler.preparable());
+    // One slot: the strongest urgency is prepared, and nothing is handed out
+    // before its preparation is done.
+    auto taken = scheduler.take_preparations();
+    PORTEMON_CHECK(taken.size() == 1 && taken[0] == third);
+    PORTEMON_CHECK(scheduler.state(third) == NodeState::preparing);
+    PORTEMON_CHECK(!scheduler.preparable());
+    PORTEMON_CHECK(scheduler.take_preparations().empty());
+    PORTEMON_CHECK(scheduler.take_builds(8).empty());
+    // A promotion while preparing changes nothing until the preparation lands.
+    scheduler.demand(std::vector<NodeId>{first_root}, Urgency::required);
+    PORTEMON_CHECK(scheduler.take_builds(8).empty());
+    PORTEMON_CHECK(scheduler.preparation_done(third));
+    PORTEMON_CHECK(!scheduler.preparation_done(third));
+    PORTEMON_CHECK(scheduler.state(third) == NodeState::prepared);
+    // The prepared build holds its slot until it is handed out.
+    PORTEMON_CHECK(scheduler.take_preparations().empty());
+    auto builds = scheduler.take_builds(8);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == third);
+    PORTEMON_CHECK(scheduler.building_count() == 1);
+    // A slot is free again; the promoted finalizer goes before the near one.
+    PORTEMON_CHECK(scheduler.preparable());
+    taken = scheduler.take_preparations();
+    PORTEMON_CHECK(taken.size() == 1 && taken[0] == first);
+    scheduler.set_build_window(2);
+    taken = scheduler.take_preparations();
+    PORTEMON_CHECK(taken.size() == 1 && taken[0] == second);
+    PORTEMON_CHECK(!scheduler.preparable());
+}
+
+void prepared_sweep_builds_do_not_hold_slots_against_the_player() {
+    Scheduler scheduler;
+    const NodeId sweeper = add(scheduler, "sweeper", {}, true);
+    const NodeId sweep_root = add(scheduler, "sweep-root", {sweeper});
+    const NodeId urgent = add(scheduler, "urgent", {}, true);
+    const NodeId urgent_root = add(scheduler, "urgent-root", {urgent});
+    scheduler.set_sweep(SweepMode::on);
+    scheduler.demand(std::vector<NodeId>{sweep_root}, Urgency::sweep);
+    prepare_all(scheduler);
+    PORTEMON_CHECK(scheduler.state(sweeper) == NodeState::prepared);
+    // The sweep pauses with its build prepared and waiting; the player asks
+    // for another build, which is prepared in spite of the single slot.
+    scheduler.set_sweep(SweepMode::paused);
+    scheduler.demand(std::vector<NodeId>{urgent_root}, Urgency::required);
+    PORTEMON_CHECK(scheduler.preparable());
+    const auto taken = scheduler.take_preparations();
+    PORTEMON_CHECK(taken.size() == 1 && taken[0] == urgent);
+    PORTEMON_CHECK(scheduler.take_builds(4).empty());
+    PORTEMON_CHECK(scheduler.preparation_done(urgent));
+    const auto builds = scheduler.take_builds(4);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == urgent);
+}
+
+void failed_and_retired_preparations_settle_the_build() {
+    Scheduler scheduler;
+    const NodeId failing = add(scheduler, "failing", {}, true);
+    const NodeId pending = add(scheduler, "pending", {}, true);
+    const NodeId root = add(scheduler, "root", {failing});
+    scheduler.set_build_window(2);
+    scheduler.demand(std::vector<NodeId>{root, pending}, Urgency::required);
+    PORTEMON_CHECK(scheduler.take_preparations().size() == 2);
+    scheduler.fail_preparation(failing, Error{ErrorCode::terminal, "projection failed"});
+    PORTEMON_CHECK(scheduler.state(failing) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.error(root).context == "projection failed");
+    PORTEMON_CHECK(scheduler.cause(root) == failing);
+    const auto settled = scheduler.drain_settled();
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].node == root && !settled[0].ready);
+    // A preparation that is still running when the session ends is failed with it.
+    scheduler.fail_pending(Error{ErrorCode::cancelled, "session ended"});
+    PORTEMON_CHECK(scheduler.state(pending) == NodeState::failed);
+    PORTEMON_CHECK(!scheduler.preparation_done(pending));
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+    PORTEMON_CHECK(!scheduler.preparable());
 }
 
 } // namespace
@@ -359,6 +459,9 @@ void producer_scheduler_tests() {
     sweep_continues_past_failed_roots();
     install_restores_partial_state();
     pending_work_fails_together();
+    preparation_is_bounded_by_the_build_window_and_urgency();
+    prepared_sweep_builds_do_not_hold_slots_against_the_player();
+    failed_and_retired_preparations_settle_the_build();
 }
 
 } // namespace portemon::runtime::tests

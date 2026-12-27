@@ -34,9 +34,8 @@ struct ResultHandle final {
     std::shared_ptr<const void> owner;
     producer::JobRef ref;
     std::shared_ptr<const producer::OperationResult> result;
-    std::unique_ptr<producer::LiteralValue> projected;
-    // Every table of `projected` is ordered by key, so reads bisect.
-    bool ordered = false;
+    // Shared with the pending build a worker prepared it for, if any.
+    std::shared_ptr<const producer::ProjectedResult> projected;
 };
 inline constexpr const char* result_handle_metatable = "portemon.runtime.Result";
 

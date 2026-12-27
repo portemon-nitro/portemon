@@ -72,6 +72,18 @@ struct DeclaredJob final {
     bool finalizer = false;
 };
 
+// The direct dependencies of one finalizer, decoded and projected by a
+// worker before the finalizer's payload is wanted.
+struct PreparedDependency final {
+    JobRef ref;
+    std::shared_ptr<const OperationResult> result;
+    std::shared_ptr<const ProjectedResult> projection;
+};
+
+struct PreparedBuild final {
+    std::vector<PreparedDependency> dependencies;
+};
+
 struct SettledRoot final {
     JobRef ref;
     bool ready = false;
@@ -271,6 +283,10 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] Result<std::monostate> fail_build(const JobRef& ref, std::string message);
     [[nodiscard]] Result<std::vector<JobFailure>> failures() const;
     [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
+    // The projection a worker prepared for a build in progress, null when
+    // no pending build prepared this job's result.
+    [[nodiscard]] std::shared_ptr<const ProjectedResult>
+    prepared_projection(const JobRef& ref) const;
     [[nodiscard]] std::shared_ptr<storage::StoreHandle> store() const;
     [[nodiscard]] Result<std::monostate> seal_scopes(ScopePlan scopes);
     [[nodiscard]] SourceOfferResult offer_source(rom::SourceOwner source);
@@ -302,6 +318,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     // not hold mutex_.
     void kick();
     void schedule_jobs();
+    struct Preparation;
+    void start_preparations();
+    void finish_preparation(NodeId node, const std::shared_ptr<Preparation>& preparation);
     void complete_job(const JobRef& job, Result<PreparedArtifact> result);
     // Requires mutex_ held.
     void fail_node(NodeId node, const Error* source, ErrorCode code,
@@ -370,6 +389,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     Scheduler scheduler_;
     // Finalizer payloads by node, from supply until the job commits.
     std::unordered_map<NodeId, BundleFinalize> payloads_;
+    // Prepared dependencies by finalizer node, from preparation until the
+    // job is admitted, fails, or the session retires.
+    std::unordered_map<NodeId, std::shared_ptr<const PreparedBuild>> prepared_;
     // The graph is complete: sealed here, or restored from a snapshot.
     bool graph_known_ = false;
     std::shared_ptr<const storage::SnapshotGraph> graph_section_;

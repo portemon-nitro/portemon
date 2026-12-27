@@ -1,6 +1,7 @@
 #include "runtime/src/producer/session.hpp"
 
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/operation.hpp"
 #include "runtime/src/producer/selector.hpp"
 #include "runtime/src/storage/snapshot.hpp"
@@ -908,40 +909,53 @@ Result<std::monostate> Session::set_sweep(SweepMode mode) {
 
 PollResult Session::poll(std::size_t max_builds) {
     PollResult result;
-    std::lock_guard lock(mutex_);
-    result.state =
-        retired_ ? "retired"
-                 : (terminal_error_ ? "failed" : (hydration_pending_ ? "selecting" : "active"));
-    result.error = terminal_error_;
-    result.source = source_status_;
-    if (!identity_reported_) {
-        result.identity = identity_;
-        identity_reported_ = true;
+    bool wake = false;
+    {
+        std::lock_guard lock(mutex_);
+        result.state =
+            retired_ ? "retired"
+                     : (terminal_error_ ? "failed" : (hydration_pending_ ? "selecting" : "active"));
+        result.error = terminal_error_;
+        result.source = source_status_;
+        if (!identity_reported_) {
+            result.identity = identity_;
+            identity_reported_ = true;
+        }
+        result.graph = graph_known_;
+        result.sealed = scope_status_.sealed;
+        result.complete = scope_status_.complete;
+        result.sweep_settled = scheduler_.sweep_settled();
+        if (const Error* failure = scheduler_.sweep_failure())
+            result.sweep_failure = *failure;
+        result.snapshot.state = snapshot_.state;
+        result.snapshot.revision = snapshot_.revision;
+        result.snapshot.durable_revision = snapshot_.durable_revision;
+        result.snapshot.writing_revision = snapshot_.writing_revision;
+        result.snapshot.error = snapshot_error_;
+        if (retired_ || hydration_pending_)
+            return result;
+        const JobGraph& graph = scheduler_.graph();
+        for (const Settlement& settlement : scheduler_.drain_settled()) {
+            SettledRoot root{graph.ref(settlement.node), settlement.ready, std::nullopt};
+            if (!settlement.ready)
+                root.error = scheduler_.error(settlement.node);
+            result.settled.push_back(std::move(root));
+        }
+        std::erase_if(prepared_, [this](const auto& entry) {
+            const NodeState state = scheduler_.state(entry.first);
+            return state == NodeState::failed || state == NodeState::committed;
+        });
+        // The caller's hand-out rate sets how far ahead inputs are prepared.
+        scheduler_.set_build_window(
+            std::max<std::size_t>(1, max_builds + scheduler_.building_count()));
+        if (max_builds != 0) {
+            for (const NodeId node : scheduler_.take_builds(max_builds))
+                result.builds.push_back(graph.ref(node));
+        }
+        wake = scheduler_.preparable();
     }
-    result.graph = graph_known_;
-    result.sealed = scope_status_.sealed;
-    result.complete = scope_status_.complete;
-    result.sweep_settled = scheduler_.sweep_settled();
-    if (const Error* failure = scheduler_.sweep_failure())
-        result.sweep_failure = *failure;
-    result.snapshot.state = snapshot_.state;
-    result.snapshot.revision = snapshot_.revision;
-    result.snapshot.durable_revision = snapshot_.durable_revision;
-    result.snapshot.writing_revision = snapshot_.writing_revision;
-    result.snapshot.error = snapshot_error_;
-    if (retired_ || hydration_pending_)
-        return result;
-    const JobGraph& graph = scheduler_.graph();
-    for (const Settlement& settlement : scheduler_.drain_settled()) {
-        SettledRoot root{graph.ref(settlement.node), settlement.ready, std::nullopt};
-        if (!settlement.ready)
-            root.error = scheduler_.error(settlement.node);
-        result.settled.push_back(std::move(root));
-    }
-    if (max_builds != 0) {
-        for (const NodeId node : scheduler_.take_builds(max_builds))
-            result.builds.push_back(graph.ref(node));
-    }
+    if (wake)
+        kick();
     return result;
 }
 
@@ -966,6 +980,8 @@ Result<std::monostate> Session::finalize(const JobRef& ref, BundleFinalize paylo
         case NodeState::idle:
         case NodeState::waiting:
         case NodeState::needs_build:
+        case NodeState::preparing:
+        case NodeState::prepared:
             return Result<std::monostate>::failure(
                 Error{ErrorCode::conflict, "finalize was not requested for this job"});
         }
@@ -999,6 +1015,7 @@ Result<std::monostate> Session::fail_build(const JobRef& ref, std::string messag
             return Result<std::monostate>::failure(
                 Error{ErrorCode::conflict, "failBuild needs a build that poll handed out"});
         scheduler_.fail_build(*node, Error{ErrorCode::terminal, std::move(message)});
+        prepared_.erase(*node);
         update_scope_status();
     }
     kick();
@@ -1025,32 +1042,131 @@ void Session::kick() {
     bool post = false;
     {
         std::lock_guard lock(mutex_);
-        if (retired_ || hydration_pending_ || executor_ == nullptr || !scheduler_.runnable())
+        if (retired_ || hydration_pending_ || executor_ == nullptr)
             return;
-        if (source_status_.state == "unchecked")
-            check_source = true;
-        else if (source_status_.state != "checking" && !pump_posted_)
-            post = pump_posted_ = true;
+        const bool jobs = scheduler_.runnable();
+        const bool preparations = scheduler_.preparable();
+        if (!jobs && !preparations)
+            return;
+        // Preparations read committed results only, so they never wait for the source.
+        const bool source_known =
+            source_status_.state != "unchecked" && source_status_.state != "checking";
+        check_source = jobs && source_status_.state == "unchecked";
+        post = !pump_posted_ && (preparations || (jobs && source_known));
+        if (post)
+            pump_posted_ = true;
     }
-    if (check_source) {
-        // Settles the source state and kicks again once it is known.
+    if (post) {
+        std::weak_ptr<Session> weak = weak_from_this();
+        auto posted = executor_->post([weak] {
+            if (auto session = weak.lock())
+                session->schedule_jobs();
+        });
+        if (!posted) {
+            std::lock_guard lock(mutex_);
+            pump_posted_ = false;
+        }
+    }
+    // Settles the source state and kicks again once it is known.
+    if (check_source)
         static_cast<void>(check_boot_source());
-        return;
-    }
-    if (!post)
-        return;
-    std::weak_ptr<Session> weak = weak_from_this();
-    auto posted = executor_->post([weak] {
-        if (auto session = weak.lock())
-            session->schedule_jobs();
-    });
-    if (!posted) {
+}
+
+struct Session::Preparation final {
+    std::vector<ResolvedDependency> dependencies;
+    PreparedBuild build;
+    std::optional<Error> error;
+    // The worker ran to the end (it does not when the session retired).
+    bool finished = false;
+};
+
+void Session::start_preparations() {
+    struct Start final {
+        NodeId node;
+        std::shared_ptr<Preparation> preparation;
+    };
+    std::vector<Start> starts;
+    bool failed = false;
+    {
         std::lock_guard lock(mutex_);
-        pump_posted_ = false;
+        if (retired_ || hydration_pending_ || executor_ == nullptr)
+            return;
+        for (const NodeId node : scheduler_.take_preparations()) {
+            auto basis = store_.working_owner();
+            auto resolved = resolve_dependency_owners(*basis, depends_of_locked(node));
+            if (!resolved) {
+                scheduler_.fail_preparation(node, resolved.error());
+                failed = true;
+                continue;
+            }
+            auto preparation = std::make_shared<Preparation>();
+            preparation->dependencies = std::move(resolved).value();
+            starts.push_back(Start{node, std::move(preparation)});
+        }
+        if (failed)
+            update_scope_status();
     }
+    for (Start& start : starts) {
+        std::weak_ptr<Session> weak = weak_from_this();
+        const auto preparation = start.preparation;
+        auto work = [preparation] {
+            for (const ResolvedDependency& dependency : preparation->dependencies) {
+                const std::string name = dependency.ref.family + ":" + dependency.ref.selector;
+                auto decoded = dependency.fact->result();
+                if (!decoded) {
+                    preparation->error = decoded.error();
+                    return;
+                }
+                auto projection = make_projection(*decoded.value());
+                if (!projection) {
+                    preparation->error =
+                        Error{projection.error().code,
+                              "cannot project " + name + ": " + projection.error().context};
+                    return;
+                }
+                preparation->build.dependencies.push_back(PreparedDependency{
+                    dependency.ref, std::move(decoded).value(), std::move(projection).value()});
+            }
+            preparation->finished = true;
+        };
+        auto done = [weak, node = start.node, preparation] {
+            if (auto session = weak.lock())
+                session->finish_preparation(node, preparation);
+        };
+        auto queued = executor_->submit_preparation(std::move(work), std::move(done), cancelled_);
+        if (!queued) {
+            std::lock_guard lock(mutex_);
+            if (scheduler_.state(start.node) == NodeState::preparing) {
+                scheduler_.fail_preparation(start.node, queued.error());
+                update_scope_status();
+                failed = true;
+            }
+        }
+    }
+    if (failed)
+        kick();
+}
+
+void Session::finish_preparation(NodeId node, const std::shared_ptr<Preparation>& preparation) {
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_ || scheduler_.state(node) != NodeState::preparing)
+            return;
+        if (preparation->finished) {
+            prepared_[node] = std::make_shared<const PreparedBuild>(std::move(preparation->build));
+            static_cast<void>(scheduler_.preparation_done(node));
+            return;
+        }
+        scheduler_.fail_preparation(
+            node, preparation->error.value_or(
+                      Error{ErrorCode::cancelled, "finalizer preparation did not run"}));
+        update_scope_status();
+    }
+    kick();
 }
 
 void Session::schedule_jobs() {
+    start_preparations();
     const auto completion_for = [this]() {
         std::weak_ptr<Session> weak = weak_from_this();
         return [weak](const JobRef& completed_ref, Result<PreparedArtifact> result) mutable {
@@ -1067,6 +1183,7 @@ void Session::schedule_jobs() {
             OperationSelector selector;
             std::optional<BundleFinalize> finalize;
             std::vector<ResolvedDependency> resolved;
+            std::shared_ptr<const PreparedBuild> prepared;
         };
         std::optional<Dispatch> dispatch;
         std::optional<Error> admission_error;
@@ -1109,6 +1226,8 @@ void Session::schedule_jobs() {
                 pending.selector = std::move(selected).value();
                 if (const auto payload = payloads_.find(node); payload != payloads_.end())
                     pending.finalize = payload->second;
+                if (auto prepared = prepared_.extract(node))
+                    pending.prepared = std::move(prepared.mapped());
                 auto basis = store_.working_owner();
                 auto resolved = resolve_dependency_owners(*basis, pending.depends);
                 if (!resolved) {
@@ -1129,15 +1248,26 @@ void Session::schedule_jobs() {
         Dispatch pending = std::move(dispatch).value();
         std::vector<DependencyArtifact> artifacts;
         std::optional<Error> dependency_error;
-        for (ResolvedDependency& dependency : pending.resolved) {
+        const bool use_prepared = pending.prepared != nullptr &&
+                                  pending.prepared->dependencies.size() == pending.resolved.size();
+        for (std::size_t index = 0; index < pending.resolved.size(); ++index) {
+            ResolvedDependency& dependency = pending.resolved[index];
+            if (use_prepared && pending.prepared->dependencies[index].ref == dependency.ref) {
+                const PreparedDependency& prepared = pending.prepared->dependencies[index];
+                artifacts.push_back(DependencyArtifact{dependency.ref, prepared.result,
+                                                       std::move(dependency.outputs),
+                                                       prepared.projection});
+                continue;
+            }
             auto decoded = dependency.fact->result();
             if (!decoded) {
                 dependency_error = decoded.error();
                 break;
             }
             artifacts.push_back(DependencyArtifact{dependency.ref, std::move(decoded).value(),
-                                                   std::move(dependency.outputs)});
+                                                   std::move(dependency.outputs), nullptr});
         }
+        pending.prepared.reset();
         std::optional<Error> submit_error = dependency_error;
         if (!submit_error) {
             auto queued = executor_->submit(
@@ -1292,6 +1422,18 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
         result.metadata = std::move(decoded).value();
     }
     return Result<LookupResult>::success(std::move(result));
+}
+
+std::shared_ptr<const ProjectedResult> Session::prepared_projection(const JobRef& ref) const {
+    std::lock_guard lock(mutex_);
+    for (const auto& [node, build] : prepared_) {
+        static_cast<void>(node);
+        for (const PreparedDependency& dependency : build->dependencies) {
+            if (dependency.ref == ref)
+                return dependency.projection;
+        }
+    }
+    return nullptr;
 }
 
 std::shared_ptr<storage::StoreHandle> Session::store() const {
@@ -1605,6 +1747,7 @@ Result<Barrier> Session::retire() {
         // Planning data is dead at retirement: nothing is admitted any
         // more, and jobs still running settle through complete_job.
         payloads_.clear();
+        prepared_.clear();
         snapshot_.state = SnapshotState::closed;
         // Already settled at retirement: release resident-store
         // ownership now instead of holding a whole generation for

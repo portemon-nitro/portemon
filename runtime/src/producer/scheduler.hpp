@@ -22,13 +22,16 @@ enum class SweepMode : std::uint8_t { off, paused, on };
 
 // idle: declared, not wanted. waiting: wanted, a dependency is not
 // committed. needs_build: wanted finalizer whose dependencies are
-// committed and whose payload has not been handed out. building:
-// payload handed out. ready: queued on an admission lane. running:
-// admitted to the executor.
+// committed and whose inputs are not prepared yet. preparing: a worker
+// is projecting its dependencies. prepared: inputs ready, payload not
+// handed out. building: payload handed out. ready: queued on an
+// admission lane. running: admitted to the executor.
 enum class NodeState : std::uint8_t {
     idle,
     waiting,
     needs_build,
+    preparing,
+    prepared,
     building,
     ready,
     running,
@@ -90,8 +93,20 @@ class Scheduler final {
     // Fails every job that has not started, with one shared error.
     void fail_pending(const Error& error);
 
-    // Up to `maximum` finalizers whose payload is wanted, strongest
-    // urgency first; each is handed out once.
+    // Finalizers whose inputs should be prepared now, strongest urgency
+    // first, while fewer than the build window are prepared or being
+    // prepared; each is handed out once.
+    [[nodiscard]] std::vector<NodeId> take_preparations();
+    [[nodiscard]] bool preparable() const;
+    // How many finalizers may be prepared ahead of their hand-out.
+    void set_build_window(std::size_t window) noexcept { build_window_ = window; }
+    [[nodiscard]] std::size_t building_count() const noexcept { return building_count_; }
+    // False when the node is not being prepared.
+    [[nodiscard]] bool preparation_done(NodeId node);
+    void fail_preparation(NodeId node, Error error);
+
+    // Up to `maximum` prepared finalizers, strongest urgency first; each
+    // is handed out once.
     [[nodiscard]] std::vector<NodeId> take_builds(std::size_t maximum);
     // False when the node is not a handed-out build.
     [[nodiscard]] bool payload_supplied(NodeId node);
@@ -127,6 +142,9 @@ class Scheduler final {
     void settle(NodeId node, bool ready);
     void fail_from(NodeId origin, std::uint32_t error_index);
     void refill_sweep();
+    // Finalizers preparing or prepared that count against the build window
+    // when a build of `urgency` is to be prepared.
+    [[nodiscard]] std::size_t prepared_ahead(Urgency urgency) const;
     [[nodiscard]] std::optional<NodeId> take_ready(std::deque<NodeId>& lane, Urgency urgency);
     [[nodiscard]] Urgency urgency_of(NodeId node) const {
         return static_cast<Urgency>(urgency_[node] - 1U);
@@ -152,6 +170,7 @@ class Scheduler final {
     std::deque<NodeId> ready_required_;
     std::deque<NodeId> ready_near_;
     std::array<std::deque<NodeId>, 3> ready_sweep_;
+    std::array<std::deque<NodeId>, 3> preparations_;
     std::array<std::deque<NodeId>, 3> builds_;
     std::vector<Settlement> settled_;
     std::vector<NodeId> scratch_;
@@ -164,6 +183,10 @@ class Scheduler final {
 
     std::size_t queued_count_ = 0;
     std::size_t running_count_ = 0;
+    std::size_t building_count_ = 0;
+    // Finalizers preparing or prepared.
+    std::size_t prepared_count_ = 0;
+    std::size_t build_window_ = 1;
 };
 
 } // namespace portemon::runtime::producer

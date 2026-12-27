@@ -5,6 +5,7 @@
 #include "runtime/src/producer/job.hpp"
 
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace portemon::runtime::producer {
@@ -18,6 +19,10 @@ namespace portemon::runtime::producer {
 // Whether every table of the tree is ordered by key, so lookups may bisect.
 [[nodiscard]] bool projection_is_ordered(const LiteralValue& value);
 
+// The projection of a job result, ready for ordered lookups.
+[[nodiscard]] Result<std::shared_ptr<const ProjectedResult>>
+make_projection(const OperationResult& result);
+
 // The value at `path` inside a projected result; fails with "path leaves the
 // result" or "path is absent from the result". The pointer stays valid as
 // long as `projected` does.
@@ -27,7 +32,8 @@ namespace portemon::runtime::producer {
 // Replaces every leaf reference in a finalize record value with the value it
 // names inside the dependency's projected result, so the result encodes
 // exactly as if Lua had written the value inline. Each dependency is
-// projected at most once per resolver; a reference to an undeclared
+// projected at most once per resolver, unless a worker already prepared its
+// projection; a reference to an undeclared
 // dependency or an absent path fails with an error naming both.
 class LeafResolver final {
   public:
@@ -41,7 +47,7 @@ class LeafResolver final {
     [[nodiscard]] Result<LiteralValue> resolve_value(const LiteralValue& value, std::size_t depth);
 
     const std::vector<DependencyArtifact>& dependencies_;
-    std::map<JobRef, LiteralValue> projected_;
+    std::map<JobRef, std::shared_ptr<const ProjectedResult>> projected_;
 };
 
 } // namespace portemon::runtime::producer

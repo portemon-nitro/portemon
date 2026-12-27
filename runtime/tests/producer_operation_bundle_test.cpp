@@ -374,6 +374,25 @@ void bundle_leaf_tests(const producer::Operation& bundle_operation) {
         PORTEMON_CHECK(whole->find("feedface") != std::string::npos &&
                        whole->find("hello") != std::string::npos);
 
+    // A projection a worker prepared is read as is, without projecting the
+    // result again (the prepared one differs, so the output shows which was used).
+    {
+        auto other = messages;
+        other.bank_sha1 = "cafebabe";
+        auto prepared = producer::make_projection(producer::OperationResult{other});
+        PORTEMON_CHECK(prepared);
+        if (prepared) {
+            auto prepared_dependency = dependency(messages_job);
+            prepared_dependency.projection = std::move(prepared).value();
+            const auto from_prepared = bundle_manifest_text(bundle_operation, leaf_manifest,
+                                                            {std::move(prepared_dependency)});
+            PORTEMON_CHECK(from_prepared.has_value());
+            if (from_prepared)
+                PORTEMON_CHECK(from_prepared->find("cafebabe") != std::string::npos &&
+                               from_prepared->find("feedface") == std::string::npos);
+        }
+    }
+
     // An undeclared dependency or an absent path fails the job naming both.
     const auto failure_text = [&](const producer::LiteralValue& manifest,
                                   std::vector<producer::DependencyArtifact> artifacts) {

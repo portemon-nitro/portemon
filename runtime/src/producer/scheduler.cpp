@@ -13,7 +13,12 @@ bool terminal(NodeState state) noexcept {
 
 bool counts_as_queued(NodeState state) noexcept {
     return state == NodeState::waiting || state == NodeState::needs_build ||
+           state == NodeState::preparing || state == NodeState::prepared ||
            state == NodeState::building || state == NodeState::ready;
+}
+
+bool is_prepared_ahead(NodeState state) noexcept {
+    return state == NodeState::preparing || state == NodeState::prepared;
 }
 
 } // namespace
@@ -84,11 +89,19 @@ void Scheduler::set_state(NodeId node, NodeState next) noexcept {
         --queued_count_;
     if (previous == NodeState::running)
         --running_count_;
+    if (previous == NodeState::building)
+        --building_count_;
+    if (is_prepared_ahead(previous))
+        --prepared_count_;
     state_[node] = next;
     if (counts_as_queued(next))
         ++queued_count_;
     if (next == NodeState::running)
         ++running_count_;
+    if (next == NodeState::building)
+        ++building_count_;
+    if (is_prepared_ahead(next))
+        ++prepared_count_;
 }
 
 void Scheduler::demand(std::span<const NodeId> roots, Urgency urgency) {
@@ -136,12 +149,16 @@ void Scheduler::apply_raise(NodeId node) {
             make_runnable(node);
         break;
     case NodeState::needs_build:
+        preparations_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
+        break;
+    case NodeState::prepared:
         builds_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
         break;
     case NodeState::ready:
         push_ready(node);
         break;
     case NodeState::waiting:
+    case NodeState::preparing:
     case NodeState::building:
     case NodeState::running:
     case NodeState::committed:
@@ -153,7 +170,7 @@ void Scheduler::apply_raise(NodeId node) {
 void Scheduler::make_runnable(NodeId node) {
     if (graph_->finalizer(node) && !has_payload(node)) {
         set_state(node, NodeState::needs_build);
-        builds_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
+        preparations_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
         return;
     }
     set_state(node, NodeState::ready);
@@ -312,6 +329,61 @@ void Scheduler::fail_pending(const Error& error) {
     refill_sweep();
 }
 
+std::size_t Scheduler::prepared_ahead(Urgency urgency) const {
+    if (urgency == Urgency::sweep || sweep_mode_ == SweepMode::on)
+        return prepared_count_;
+    // Prepared sweep builds wait for the sweep to run; they must not hold
+    // slots against the player's own work.
+    const auto& waiting = builds_[static_cast<std::size_t>(Urgency::sweep)];
+    const auto idle =
+        static_cast<std::size_t>(std::count_if(waiting.begin(), waiting.end(), [this](NodeId node) {
+            return state_[node] == NodeState::prepared && urgency_of(node) == Urgency::sweep;
+        }));
+    return prepared_count_ - idle;
+}
+
+std::vector<NodeId> Scheduler::take_preparations() {
+    std::vector<NodeId> taken;
+    const auto drain = [&](Urgency urgency) {
+        auto& lane = preparations_[static_cast<std::size_t>(urgency)];
+        while (prepared_ahead(urgency) < build_window_ && !lane.empty()) {
+            const NodeId node = lane.front();
+            lane.pop_front();
+            if (state_[node] != NodeState::needs_build || urgency_of(node) != urgency)
+                continue;
+            set_state(node, NodeState::preparing);
+            taken.push_back(node);
+        }
+    };
+    drain(Urgency::required);
+    drain(Urgency::near);
+    if (sweep_mode_ == SweepMode::on)
+        drain(Urgency::sweep);
+    return taken;
+}
+
+bool Scheduler::preparable() const {
+    const auto open = [this](Urgency urgency) {
+        return !preparations_[static_cast<std::size_t>(urgency)].empty() &&
+               prepared_ahead(urgency) < build_window_;
+    };
+    return open(Urgency::required) || open(Urgency::near) ||
+           (sweep_mode_ == SweepMode::on && open(Urgency::sweep));
+}
+
+bool Scheduler::preparation_done(NodeId node) {
+    if (state_[node] != NodeState::preparing)
+        return false;
+    set_state(node, NodeState::prepared);
+    builds_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
+    return true;
+}
+
+void Scheduler::fail_preparation(NodeId node, Error error) {
+    assert(state_[node] == NodeState::preparing);
+    failed(node, std::move(error));
+}
+
 std::vector<NodeId> Scheduler::take_builds(std::size_t maximum) {
     std::vector<NodeId> taken;
     const auto drain = [&](Urgency urgency) {
@@ -319,7 +391,7 @@ std::vector<NodeId> Scheduler::take_builds(std::size_t maximum) {
         while (taken.size() < maximum && !lane.empty()) {
             const NodeId node = lane.front();
             lane.pop_front();
-            if (state_[node] != NodeState::needs_build || urgency_of(node) != urgency)
+            if (state_[node] != NodeState::prepared || urgency_of(node) != urgency)
                 continue;
             set_state(node, NodeState::building);
             taken.push_back(node);
