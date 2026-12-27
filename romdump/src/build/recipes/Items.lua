@@ -1041,25 +1041,33 @@ function Items.buildPokemonCareFinalize(results, version)
       totalTicks = header.totalTicks,
     }
   end
+  -- Only the programs a species' front header runs; back-facing headers
+  -- belong to the battle presentation.
+  local frontPrograms = {}
+  for _, motion in pairs(hatchMotionSpecies) do
+    frontPrograms[motion.program] = true
+  end
   local hatchMotionPrograms = {}
   for _, program in ipairs(hatchPictureTracks.headerPrograms or {}) do
-    local samples = {}
-    for index, sample in ipairs(program.samples) do
-      local record = {
-        durationTicks = sample.durationTicks,
-        dx = sample.offsetX,
-        dy = sample.offsetY,
-        scaleX = sample.scaleX,
-        scaleY = sample.scaleY,
-        rotationTurns = sample.rotationTurns,
-        visible = sample.visible,
-      }
-      if sample.paletteBlend ~= nil then
-        record.paletteBlend = sample.paletteBlend
+    if frontPrograms[program.programId] then
+      local samples = {}
+      for index, sample in ipairs(program.samples) do
+        local record = {
+          durationTicks = sample.durationTicks,
+          dx = sample.offsetX,
+          dy = sample.offsetY,
+          scaleX = sample.scaleX,
+          scaleY = sample.scaleY,
+          rotationTurns = sample.rotationTurns,
+          visible = sample.visible,
+        }
+        if sample.paletteBlend ~= nil then
+          record.paletteBlend = sample.paletteBlend
+        end
+        samples[index] = record
       end
-      samples[index] = record
+      hatchMotionPrograms[program.programId] = { samples = samples }
     end
-    hatchMotionPrograms[program.programId] = { samples = samples }
   end
   local hatchSubWindows = PokemonCareSources.hatchSubWindows
   local hatch = {
