@@ -307,7 +307,8 @@ LiteralValue project(const MonIconVisualResult& visual) {
     TableBuilder result;
     result.set("naix", num(visual.naix));
     result.set("palette", num(visual.palette));
-    result.set("framePixels", string_sequence(visual.frame_pixels));
+    if (!visual.appearance_hash.empty())
+        result.set("appearanceHash", str(visual.appearance_hash));
     return result.finish();
 }
 
@@ -404,6 +405,10 @@ LiteralValue project(const ScriptSummaryResult& summary) {
     result.set("generationKey", str(summary.generation_key));
     result.set("marker", str(summary.marker));
     result.set("memberIds", number_sequence(summary.member_ids));
+    TableBuilder audio;
+    for (const ScriptMemberAudio& member : summary.member_audio)
+        audio.set(std::to_string(member.member_id), string_sequence(member.sequences));
+    result.set("memberAudioSequences", audio.finish());
     return result.finish();
 }
 

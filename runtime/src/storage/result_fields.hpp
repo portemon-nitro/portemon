@@ -534,7 +534,7 @@ PORTEMON_RESULT_FIELDS(producer::MonFootprintAtlasResult,
 PORTEMON_RESULT_FIELDS(producer::MonIconVisualResult,
                        (naix, "naix"),
                        (palette, "palette"),
-                       (frame_pixels, "framePixels"))
+                       (appearance_hash, "appearanceHash"))
 PORTEMON_RESULT_FIELDS(producer::MonIndexedPortraitColorResult,
                        (r, "r"),
                        (g, "g"),
@@ -793,10 +793,14 @@ PORTEMON_RESULT_FIELDS(producer::ScriptOpcodeCoverage,
                        (name, "name"),
                        (occurrences, "occurrences"),
                        (unsupported_occurrences, "unsupportedOccurrences"))
+PORTEMON_RESULT_FIELDS(producer::ScriptMemberAudio,
+                       (member_id, "memberId"),
+                       (sequences, "sequences"))
 PORTEMON_RESULT_FIELDS(producer::ScriptSummaryResult,
                        (generation_key, "generationKey"),
                        (marker, "marker"),
-                       (member_ids, "memberIds"))
+                       (member_ids, "memberIds"),
+                       (member_audio, "memberAudio"))
 PORTEMON_RESULT_FIELDS(producer::ScriptUnsupported,
                        (opcode, "opcode"),
                        (original_name, "originalName"),

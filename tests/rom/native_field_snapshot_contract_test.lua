@@ -712,7 +712,7 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "summary receipt matches the ScriptCache index marker")
     Assert.equal(active.generation, summaryResult.generationKey,
       "summary result preserves the exact generation digest")
-    Assert.keySet(summaryResult, "generationKey,marker,memberIds",
+    Assert.keySet(summaryResult, "generationKey,marker,memberAudioSequences,memberIds",
       "summary result keeps its strict persisted projection")
     local dependencyFamilies = {}
     for _, dependency in ipairs(summaryFact.depends) do
@@ -734,6 +734,8 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "restored CallStd target retains its schema-declared asset need")
     Assert.deepEqual(active.index.memberAudioSequences["3"], { "SEQ_NONE", "SEQ_PV" },
       "summary carries the standard target's union of per-resource audio dependencies")
+    Assert.deepEqual(summaryResult.memberAudioSequences, active.index.memberAudioSequences,
+      "the summary result publishes the closure the index file carries")
     Assert.isTrue(ScriptCacheValue.isReady(scriptCache, summaryResult.marker),
       "ScriptCache accepts restored member output and the new summary")
     local memberPath = ScriptCacheValue.memberPath(active.generation, 0)

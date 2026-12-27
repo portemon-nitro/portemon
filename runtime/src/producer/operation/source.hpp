@@ -273,10 +273,19 @@ struct ScriptMemberResult final {
     friend bool operator==(const ScriptMemberResult&, const ScriptMemberResult&) = default;
 };
 
+// The transitive audio closure of one planned script member: sorted unique
+// canonical sequence symbols.
+struct ScriptMemberAudio final {
+    std::uint32_t member_id;
+    std::vector<std::string> sequences;
+    friend bool operator==(const ScriptMemberAudio&, const ScriptMemberAudio&) = default;
+};
+
 struct ScriptSummaryResult final {
     std::string generation_key;
     std::string marker;
     std::vector<std::uint32_t> member_ids;
+    std::vector<ScriptMemberAudio> member_audio = {};
     friend bool operator==(const ScriptSummaryResult&, const ScriptSummaryResult&) = default;
 };
 struct SourceFactResult final {

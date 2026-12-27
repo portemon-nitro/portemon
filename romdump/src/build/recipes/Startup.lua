@@ -1224,24 +1224,6 @@ function Startup.buildEndingFinalize(results)
       credits = EndingAssetCache.DIR .. "/credits.lua",
     },
   }
-  -- Validate the built bundle with the runtime's own contract checker
-  -- before anything publishes: a missing follower/icon/cursor part
-  -- fails the build here instead of at ending load time.
-  local sectionsByName = { registration = registration, showcase = showcase, credits = credits }
-  local function loadBundleSection(_, path)
-    if path == EndingAssetCache.indexPath() then
-      return index
-    end
-    for name, section in pairs(sectionsByName) do
-      if path == index.sections[name] then
-        return section
-      end
-    end
-    return nil
-  end
-  Checkpoint.here()
-  EndingAssetCache.load({ loadLua = loadBundleSection })
-  Checkpoint.here()
   table.sort(references)
   return {
     records = {

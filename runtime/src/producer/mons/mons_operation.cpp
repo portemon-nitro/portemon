@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <optional>
 #include <set>
 
@@ -513,14 +514,14 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
 
 Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputValue& parameters,
                                          const InputValue& outputs) {
-    if (!exact_fields(sources, {"pokemonIcons"}) || !optional_fields(parameters, {"pixels"}, {}) ||
-        !exact_fields(outputs, {"frames"}))
+    if (!exact_fields(sources, {"pokemonIcons"}) ||
+        !optional_fields(parameters, {"appearanceHash"}, {}) || !exact_fields(outputs, {"frames"}))
         return Result<Operation>::failure(invalid("mon icon-visual profile is invalid"));
     MonIconVisualOperation operation{};
-    if (const InputValue* pixels_value = field(parameters.as_table(), "pixels")) {
-        if (!input_boolean(pixels_value, operation.pixels) || !operation.pixels)
+    if (const InputValue* hash_value = field(parameters.as_table(), "appearanceHash")) {
+        if (!input_boolean(hash_value, operation.appearance_hash) || !operation.appearance_hash)
             return Result<Operation>::failure(
-                invalid("mon icon-visual pixels must be true when present"));
+                invalid("mon icon-visual appearanceHash must be true when present"));
     }
     if (!input_source_path(field(sources.as_table(), "pokemonIcons"), operation.icon_archive_path))
         return Result<Operation>::failure(invalid("mon icon-visual source is invalid"));
@@ -2097,7 +2098,31 @@ decode_mon_portrait_combo(const rom::SourceOwner& source_owner, const std::strin
     return Result<MonPortraitComboPixels>::success(std::move(combo));
 }
 
+// DJB2 over the bytes of `range`, as "<hash:08x>:<byte count>".
+template <class Range> std::string content_hash(const Range& range) {
+    std::uint32_t hash = 5381U;
+    std::size_t size = 0;
+    for (const auto value : range) {
+        hash = hash * 33U + static_cast<std::uint8_t>(value);
+        ++size;
+    }
+    char text[32];
+    const int length =
+        std::snprintf(text, sizeof text, "%08x:%zu", static_cast<unsigned>(hash), size);
+    return std::string(text, static_cast<std::size_t>(length));
+}
+
 } // namespace
+
+std::string icon_appearance_hash(const std::array<raster::Image, 2>& frames) {
+    std::string joined;
+    for (const raster::Image& frame : frames) {
+        if (!joined.empty())
+            joined += '|';
+        joined += content_hash(frame.pixels);
+    }
+    return content_hash(joined);
+}
 
 Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& visual_operation,
                                                  OperationExecutionContext context) {
@@ -2120,21 +2145,19 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
     if (!frames)
         return Result<PreparedArtifact>::failure(frames.error());
     std::vector<std::pair<std::string, std::string>> generated;
-    std::vector<std::string> frame_pixels;
+    std::string appearance;
+    if (visual_operation.appearance_hash)
+        appearance = icon_appearance_hash(frames.value());
     for (std::size_t frame = 0; frame < 2U; ++frame) {
         auto encoded = raster::encode_g4im(frames.value()[frame]);
         if (!encoded)
             return Result<PreparedArtifact>::failure(encoded.error());
-        if (visual_operation.pixels)
-            frame_pixels.push_back(std::string(static_cast<const char*>(static_cast<const void*>(
-                                                   frames.value()[frame].pixels.data())),
-                                               frames.value()[frame].pixels.size()));
         generated.emplace_back(visual_operation.frames.directory + std::to_string(selected->naix) +
                                    "-" + std::to_string(selected->palette) + "-" +
                                    std::to_string(frame) + visual_operation.frames.suffix,
                                std::move(encoded).value());
     }
-    MonIconVisualResult result{selected->naix, selected->palette, std::move(frame_pixels)};
+    MonIconVisualResult result{selected->naix, selected->palette, std::move(appearance)};
     std::vector<std::string> output_paths;
     std::vector<PreparedOutput> outputs;
     for (auto& [path, bytes] : generated) {

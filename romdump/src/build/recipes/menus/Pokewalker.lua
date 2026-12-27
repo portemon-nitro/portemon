@@ -8,6 +8,7 @@
 -- (the former specialized walker compiler's composition, now seated
 -- at the recipe boundary).
 
+local Checkpoint = require("romdump.src.build.Checkpoint")
 local PokewalkerSources = require("romdump.src.config.PokewalkerSources")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local HgssArchives = require("romdump.src.config.HgssArchives")
@@ -270,7 +271,7 @@ function Pokewalker.families(version)
     name = "pokewalker.icon-fingerprint",
     operation = "hgss.mon_icon_visual",
     sources = { pokemonIcons = { kind = "rom_file", path = HgssArchives.resolve("pokemon_icons", version.id).path } },
-    parameters = { pixels = true },
+    parameters = { appearanceHash = true },
     outputs = {
       frames = { kind = "id", directory = assetDir .. "/icon-fingerprints/", suffix = ".g4im" },
     },
@@ -586,6 +587,7 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
   local courses = {}
   local previousWatts = -1
   for courseId = 0, sources.courseRecordCount - 1 do
+    Checkpoint.here()
     local row = rows[courseId + 1]
     assert(
       row.routeImageId >= 1 and row.routeImageId <= sources.routeImageCount,
@@ -710,6 +712,7 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
 
   local rasters = {}
   for _, raster in ipairs(sources.lcdRasters) do
+    Checkpoint.here()
     local bytes = wordsBytes(result("pokewalker.lcd-" .. raster.key).words)
     rasters[raster.key] = {
       width = raster.width,
@@ -730,6 +733,7 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
   assert(font ~= nil, "walker font member does not decode: " .. tostring(fontErr and fontErr.message or fontErr))
   local glyphs = {}
   for code = 1, font.numGlyphs do
+    Checkpoint.here()
     local glyphIndex = font.glyphIndexForCode(code)
     local glyph = font.glyphPixels(glyphIndex)
     local flat = {}
@@ -749,6 +753,7 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
   local scores = {}
   local sizeBytes = wordsBytes(result("pokewalker.score-sizes").words)
   for scoreId = 0, sources.scoreCount - 1 do
+    Checkpoint.here()
     local label = "walker score " .. scoreId
     local size = string.byte(sizeBytes, scoreId + 1)
     assert(size ~= nil and size >= 2 and size % 2 == 0, label .. " size is not an even note-record length")

@@ -3,7 +3,6 @@
 -- `count`, `leaf`, `inventory`, `bytes`) and returns `{records, references}`.
 
 local Checkpoint = require("romdump.src.build.Checkpoint")
-local MonCache = require("libs.assets.src.MonCache")
 local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
 
 local builders = {}
@@ -151,7 +150,7 @@ local function finalizePokewalker(plan, _, reader)
   local fingerprints = {}
   for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
     local ref = plan:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
-    fingerprints[combo.naix .. ":" .. combo.palette] = MonCache.iconAppearanceHash(reader.field(ref, { "framePixels" }))
+    fingerprints[combo.naix .. ":" .. combo.palette] = reader.field(ref, { "appearanceHash" })
     Checkpoint.here()
   end
   return Menus.buildPokewalkerFinalize(byName, versionId(plan), fingerprints)

@@ -497,6 +497,33 @@ void result_projection_tests() {
     auto nothing = producer::project_result(producer::OperationResult{});
     PORTEMON_CHECK(nothing && std::holds_alternative<std::monostate>(nothing.value().value));
 
+    // The script summary carries each member's audio closure under its decimal id,
+    // and the icon fingerprint only the appearance hash it was asked for.
+    producer::ScriptSummaryResult summary{
+        "generation", "marker", {7U, 12U}, {{7U, {"SEQ_A", "SEQ_B"}}, {12U, {}}}};
+    auto summary_projection = producer::project_result(producer::OperationResult{summary});
+    PORTEMON_CHECK(summary_projection);
+    if (summary_projection) {
+        const auto key = [](const char* text) { return producer::LiteralKey{std::string(text)}; };
+        const auto second = producer::walk_projection_path(
+            summary_projection.value(),
+            {key("memberAudioSequences"), key("7"), producer::LiteralKey{std::int64_t{2}}});
+        PORTEMON_CHECK(second && std::get<std::string>(second.value()->value) == "SEQ_B");
+        const auto empty = producer::walk_projection_path(summary_projection.value(),
+                                                          {key("memberAudioSequences"), key("12")});
+        PORTEMON_CHECK(empty && std::holds_alternative<producer::LiteralValue::TableOwner>(
+                                    empty.value()->value));
+        PORTEMON_CHECK(!producer::walk_projection_path(summary_projection.value(),
+                                                       {key("memberAudioSequences"), key("8")}));
+    }
+    auto icon_projection = producer::project_result(
+        producer::OperationResult{producer::MonIconVisualResult{4U, 1U, "64ce4a3e:21"}});
+    PORTEMON_CHECK(icon_projection &&
+                   literal_field(icon_projection.value(), "appearanceHash") != nullptr);
+    auto plain_icon = producer::project_result(
+        producer::OperationResult{producer::MonIconVisualResult{4U, 1U, ""}});
+    PORTEMON_CHECK(plain_icon && literal_field(plain_icon.value(), "appearanceHash") == nullptr);
+
     // A non-finite number never reaches Lua or an encoded bundle.
     producer::MessageEntriesResult unencodable;
     unencodable.entries.push_back(producer::MessageEntryResult{

@@ -54,6 +54,7 @@ local WorkQueue = require("romdump.src.build.WorkQueue")
 ---@field _flushRetryAt number?
 ---@field _flushFailure table<string, unknown>|string|nil
 ---@field _audioIndexValue table<string, unknown>? adopted audio sequence index
+---@field _scriptSummaryHandle PortemonRuntimeResult? committed script summary result
 local ProductionSession = {}
 ProductionSession.__index = ProductionSession
 
@@ -62,8 +63,8 @@ local BUDGET_ORDINARY_SECONDS = 0.003
 local BUDGET_LOADING_SECONDS = 0.012
 -- Jobs declared per native call and checkpoint of a graph walk.
 local DECLARE_BATCH = 100
--- Node budget of one native literal conversion (about a millisecond).
-local LITERAL_MAX_NODES = 20000
+-- Node budget of one native literal conversion (a few milliseconds).
+local LITERAL_MAX_NODES = 2500
 -- Finalizer builds handed out at once: one while idle, more while the
 -- player waits, a full batch in batch mode.
 local BUILDS_IDLE = 1
@@ -255,8 +256,7 @@ function ProductionSession:_adoptCommitted(name)
     return nil
   end
   Checkpoint.here()
-  self.plan:adopt(name, handle:get())
-  Checkpoint.here()
+  self.plan:adopt(name, assert(FinalizeReader.readResult(handle, name), "inventory has no result: " .. name))
   return self.plan.adopted[name]
 end
 
@@ -723,6 +723,17 @@ local function memberHandle(self, kind, key, urgency)
   return nil
 end
 
+-- The committed script summary result, opened once.
+---@return PortemonRuntimeResult
+function ProductionSession:_scriptSummary()
+  local summary = self._scriptSummaryHandle
+  if summary == nil then
+    summary = assert(self.session:result(self.plan:reference("script-summary")), "the script summary is not committed")
+    self._scriptSummaryHandle = summary
+  end
+  return summary
+end
+
 -- Adopted audio sequence metadata by id and by symbol, built once.
 ---@param sourcePlan table<string, unknown>
 ---@return table<string, unknown> audioIndex
@@ -785,13 +796,10 @@ function ProductionSession:_expandLogical(handle)
     local scriptSequences = {}
     local scriptBankId = field.scriptBankId
     if type(scriptBankId) == "number" and scriptBankId % 1 == 0 and scriptBankId >= 0 then
-      local ScriptCache = require("libs.assets.src.ScriptCache")
-      local active, activeError = ScriptCache.loadActive(reader)
-      assert(active ~= nil, tostring(activeError))
-      Checkpoint.here()
-      local closure, closureError = ScriptCache.audioSequencesForMember(active.index, math.floor(scriptBankId))
-      assert(closure ~= nil, tostring(closureError))
-      scriptSequences = closure
+      scriptSequences = assert(
+        self:_scriptSummary():get({ "memberAudioSequences", tostring(math.floor(scriptBankId)) }),
+        "script member " .. tostring(scriptBankId) .. " has no published audio closure"
+      )
     end
     local LogicalFieldPlan = require("romdump.src.build.recipes.support.LogicalFieldPlan")
     local members =

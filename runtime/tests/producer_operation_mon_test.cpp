@@ -17,6 +17,7 @@
 #include "runtime/src/producer/map/scene.hpp"
 #include "runtime/src/producer/map/terrain.hpp"
 #include "runtime/src/producer/model/model.hpp"
+#include "runtime/src/producer/mons/mons_operation.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/profile.hpp"
 #include "runtime/src/producer/selector.hpp"
@@ -671,11 +672,23 @@ void mon_indexed_portrait_operation_tests() {
 
 } // namespace
 
+// The walker producer stamps this hash into the manifest; the value for these
+// frames is the one the Lua `MonCache.iconAppearanceHash` computes.
+void icon_appearance_hash_tests() {
+    std::array<producer::raster::Image, 2> frames{};
+    frames[0].pixels = {1, 2, 3, 4, 250, 251, 252, 255};
+    frames[1].pixels = {5, 6, 7, 8, 9, 10, 11, 12};
+    PORTEMON_CHECK(producer::operation_detail::icon_appearance_hash(frames) == "64ce4a3e:21");
+    frames[1].pixels.back() = 13;
+    PORTEMON_CHECK(producer::operation_detail::icon_appearance_hash(frames) != "64ce4a3e:21");
+}
+
 void producer_operation_mon_tests() {
     mon_catalog_operation_uses_closed_source_and_output_bindings();
     mon_layout_operation_uses_closed_source_and_output_bindings();
     pokedex_data_operation_tests();
     mon_indexed_portrait_operation_tests();
+    icon_appearance_hash_tests();
 }
 
 } // namespace portemon::runtime::tests

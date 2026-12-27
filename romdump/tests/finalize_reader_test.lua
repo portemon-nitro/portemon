@@ -76,8 +76,33 @@ function T.a_large_array_result_is_read_across_several_slices()
     queue:run(2)
     slices = slices + 1
   end
-  Assert.isTrue(slices > 1, "the fetch suspends between element chunks")
+  Assert.isTrue(slices > 1, "the fetch suspends between elements")
   Assert.deepEqual(result, value, "the sliced read still rebuilds the whole result")
+end
+
+function T.an_adopted_inventory_is_read_across_slices_by_its_layout()
+  local pages = {}
+  for index = 1, 100 do
+    pages[index] = { { naix = index, palette = 0, selectors = { "s" .. index } } }
+  end
+  local value = { iconPageIds = { 1, 2 }, iconPageCombos = pages, portraitPageIds = {}, portraitPageCombos = pages }
+  local handle = fakeSession({ ["mon-layout"] = value }):result({ family = "mon-layout", selector = {} })
+  local now = 0
+  local queue = WorkQueue.new(function()
+    now = now + 1
+    return now
+  end)
+  local result
+  queue:push("read", 0, function()
+    result = FinalizeReader.readResult(handle, "mon-layout")
+  end, error)
+  local slices = 0
+  while queue:count() > 0 do
+    queue:run(2)
+    slices = slices + 1
+  end
+  Assert.isTrue(slices > 1, "the inventory read suspends between element chunks")
+  Assert.deepEqual(result, value, "the sliced inventory equals the whole result, empty arrays included")
 end
 
 function T.other_results_are_read_whole_and_a_handle_opens_once()

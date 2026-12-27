@@ -369,7 +369,8 @@ void close_summary_targets(const SourceInventory* inventory, SummaryAccumulation
 
 void build_summary_closures(const SourceInventory* inventory, SummaryAccumulation& accumulation,
                             std::vector<std::pair<std::string, LiteralValue>>& audio_closure,
-                            std::vector<std::pair<std::string, LiteralValue>>& asset_closure) {
+                            std::vector<std::pair<std::string, LiteralValue>>& asset_closure,
+                            std::vector<ScriptMemberAudio>& member_audio) {
     auto& audio_by_member = accumulation.audio_by_member;
     auto& assets_by_member = accumulation.assets_by_member;
     for (const SourceScriptMember& planned : inventory->script_members) {
@@ -380,6 +381,9 @@ void build_summary_closures(const SourceInventory* inventory, SummaryAccumulatio
             audio.push_back(literal_string(sequence));
         for (const std::string& asset : assets_by_member[planned.member_id])
             assets.push_back(literal_string(asset));
+        member_audio.push_back(ScriptMemberAudio{planned.member_id,
+                                                 {audio_by_member[planned.member_id].begin(),
+                                                  audio_by_member[planned.member_id].end()}});
         audio_closure.emplace_back(member_key, literal_array(std::move(audio)));
         asset_closure.emplace_back(member_key, literal_array(std::move(assets)));
     }
@@ -457,7 +461,8 @@ Result<PreparedArtifact> execute_script_summary(const ScriptSummaryOperation& sc
     close_summary_targets(inventory, accumulation);
     std::vector<std::pair<std::string, LiteralValue>> audio_closure;
     std::vector<std::pair<std::string, LiteralValue>> asset_closure;
-    build_summary_closures(inventory, accumulation, audio_closure, asset_closure);
+    std::vector<ScriptMemberAudio> member_audio;
+    build_summary_closures(inventory, accumulation, audio_closure, asset_closure, member_audio);
     auto& expected = accumulation.expected;
     auto& resources = accumulation.resources;
     auto& script_ids = accumulation.script_ids;
@@ -512,7 +517,7 @@ Result<PreparedArtifact> execute_script_summary(const ScriptSummaryOperation& sc
     const std::string coverage_path = script_summary.coverage.path;
     std::vector<std::string> paths{path, coverage_path};
     ScriptSummaryResult result{inventory->script_generation_key, inventory->script_marker,
-                               inventory->script_member_ids};
+                               inventory->script_member_ids, std::move(member_audio)};
     OperationResult operation_result{std::move(result)};
     auto paths_valid = validate_operation_result_paths(operation_result, paths);
     if (!paths_valid)

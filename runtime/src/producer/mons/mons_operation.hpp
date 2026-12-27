@@ -2,6 +2,10 @@
 #pragma once
 
 #include "runtime/src/producer/operation_support.hpp"
+#include "runtime/src/producer/ui/raster.hpp"
+
+#include <array>
+#include <string>
 
 namespace portemon::runtime::producer::operation_detail {
 
@@ -59,6 +63,11 @@ validate_mon_catalog_result_paths(const OperationResult&,
 [[nodiscard]] Result<std::monostate>
 validate_mon_indexed_portrait_result_paths(const OperationResult&,
                                            const std::vector<std::string>& output_paths);
+
+// The canonical icon appearance discriminator: a DJB2 content hash per decoded
+// frame ("<hash:08x>:<byte count>"), joined with "|" in frame order and hashed
+// again.
+[[nodiscard]] std::string icon_appearance_hash(const std::array<raster::Image, 2>& frames);
 
 [[nodiscard]] Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_operation,
                                                            OperationExecutionContext context);

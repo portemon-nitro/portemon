@@ -8,11 +8,10 @@ local PlanValidation = require("romdump.src.build.plan.PlanValidation")
 local FinalizeReader = {}
 
 -- Results whose arrays hold thousands of records are read element by
--- element with a checkpoint between chunks, so one fetch never costs a
+-- element with a checkpoint after each, so one fetch never costs a
 -- frame: a whole-result `get` converts everything in one native call.
 -- Each layout names the scalar fields and the arrays of one result family
 -- (exact name, or the prefix of a family group).
-local ARRAY_ELEMENTS_PER_CHECKPOINT = 16
 local TRACK_TABLE = {
   scalars = { "metadataSha1" },
   arrays = { "headerPrograms", "programSha1s", "programsUsed", "tracks" },
@@ -22,6 +21,10 @@ local LAYOUTS = {
   ["pokemon-care.hatch-pictures"] = TRACK_TABLE,
   ["ending.mon-tracks"] = TRACK_TABLE,
   ["battle-global.catalog-transitions"] = { scalars = {}, arrays = { "resources" } },
+  ["mon-layout"] = {
+    scalars = {},
+    arrays = { "iconPageIds", "iconPageCombos", "portraitPageIds", "portraitPageCombos" },
+  },
 }
 local MESSAGE_BANK_PREFIX = "battle-global.message-"
 local MESSAGE_BANK = { scalars = { "bankEntryCount", "bankSha1", "bankSize" }, arrays = { "entries" } }
@@ -51,13 +54,29 @@ local function readLayout(handle, layout)
       local array = {}
       for index = 1, count do
         array[index] = handle:get({ field, index })
-        if index % ARRAY_ELEMENTS_PER_CHECKPOINT == 0 then
-          Checkpoint.here()
-        end
+        Checkpoint.here()
       end
       value[field] = array
+    else
+      value[field] = handle:get({ field })
     end
   end
+  return value
+end
+
+-- The whole result of one committed job, sliced by its layout when it has one.
+---@param handle PortemonRuntimeResult
+---@param family string
+---@return table<string, unknown>?
+function FinalizeReader.readResult(handle, family)
+  local layout = layoutOf(family)
+  local value
+  if layout ~= nil then
+    value = readLayout(handle, layout)
+  else
+    value = handle:get()
+  end
+  Checkpoint.here()
   return value
 end
 
@@ -87,15 +106,7 @@ function FinalizeReader.new(session, plan, owner)
   -- The whole result; a committed job without a projection reads as an empty table.
   function reader.result(leaf)
     local handle, ref = handleOf(leaf)
-    local layout = layoutOf(ref.family)
-    local value
-    if layout ~= nil then
-      value = readLayout(handle, layout)
-    else
-      value = handle:get()
-    end
-    Checkpoint.here()
-    return value or {}
+    return FinalizeReader.readResult(handle, ref.family) or {}
   end
   -- One field of a result, nil when absent along the path.
   function reader.field(leaf, path)
