@@ -8,6 +8,7 @@
 
 local Assert = require("tests.support.Assert")
 local BagCache = require("libs.assets.src.BagCache")
+local BerryPots = require("libs.hgss.src.field.BerryPots")
 local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
 local Drive = require("tests.support.BerryPotsDrive")
 local FieldState = require("game.hgss.src.field.FieldState")
@@ -35,6 +36,46 @@ local function readyVersions()
     end
   end
   return versions
+end
+
+-- Every canvas pixel in a small host neighbourhood of one native
+-- MAIN-pane point, resolved through the plan's own placement.
+---@param image love.ImageData
+---@param placement table<string, unknown>
+---@param nx number native x
+---@param ny number native y
+---@return table[] pixels { r, g, b } in 0..255
+local function nativeNeighborhood(image, placement, nx, ny)
+  local origin = assert(placement.origin or placement.frame, "the main placement carries its origin")
+  local scale = assert(placement.scale, "the main placement carries its scale")
+  local cx = math.floor(origin.x + (nx + 0.5) * scale)
+  local cy = math.floor(origin.y + (ny + 0.5) * scale)
+  local pixels = {}
+  for dy = -3, 3 do
+    for dx = -3, 3 do
+      local x, y = cx + dx, cy + dy
+      if x >= 0 and y >= 0 and x < image:getWidth() and y < image:getHeight() then
+        local r, g, b = image:getPixel(x, y)
+        pixels[#pixels + 1] = { r = r * 255, g = g * 255, b = b * 255 }
+      end
+    end
+  end
+  return pixels
+end
+
+---@param image love.ImageData
+---@param placement table<string, unknown>
+---@param nx number
+---@param ny number
+---@param pred fun(p: table<string, number>): boolean
+---@return boolean
+local function anyNative(image, placement, nx, ny, pred)
+  for _, pixel in ipairs(nativeNeighborhood(image, placement, nx, ny)) do
+    if pred(pixel) then
+      return true
+    end
+  end
+  return false
 end
 
 -- The demand recorded for one request kind in the fixture host log.
@@ -118,6 +159,19 @@ local function childOf(runtime)
   local status = assert(runtime.applicationHost, "the presented field owns its application host"):status()
   Assert.equal(status.phase, "application", "the planter owns the presented field")
   return assert(status.application, "the planter publishes its presented status"), status
+end
+
+-- The MAIN-pane placement of a presented planter child status.
+---@param child table<string, unknown>
+---@return table<string, unknown> placement
+local function mainPlacementOf(child)
+  local plan = assert(child.presentation, "the planter child carries its plan")
+  for _, pane in ipairs(assert(plan.panes, "the planter plan carries its panes")) do
+    if pane.id == "main" then
+      return assert(pane.placement, "the main pane carries its placement")
+    end
+  end
+  error("the planter plan places the main pane", 0)
 end
 
 local function inputKeyOf(runtime)
@@ -208,6 +262,40 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
       Assert.isTrue(bag:add("CHERI_BERRY", 1), "setup stocks a berry through the live Bag owner")
       Assert.isTrue(bag:add("GROWTH_MULCH", 1), "setup stocks a mulch through the live Bag owner")
       Assert.notNil(bag:tryRegister(PLANTER), "the planter occupies a registered slot")
+      -- Stage pots 1-3 at growth stages 2/3/5 (pot 0 stays empty for
+      -- the three-row menu below) so sprite alignment is observable
+      -- in the idle frame. The far-future RTC reference makes the
+      -- entry catch-up rebase on rollback and advance nothing.
+      runtime.berryPots = BerryPots.new(
+        Drive.recordWith({
+          [2] = Drive.potRecord({
+            berryKey = "CHERI_BERRY",
+            stage = 2,
+            moisture = 30,
+            yield = 0,
+            minutesToNextStage = 100,
+            health = 5,
+          }),
+          [3] = Drive.potRecord({
+            berryKey = "CHERI_BERRY",
+            stage = 3,
+            moisture = 100,
+            yield = 0,
+            minutesToNextStage = 100,
+            health = 5,
+          }),
+          [4] = Drive.potRecord({
+            berryKey = "CHERI_BERRY",
+            stage = 5,
+            moisture = 10,
+            yield = 3,
+            minutesToNextStage = 100,
+            health = 5,
+          }),
+        }, 9007199254740991),
+        bag,
+        assert(runtime.gameStats, "the presented field owns its stats owner")
+      )
       local width, height = love.graphics.getDimensions()
       local before = render(scope, state, width, height)
 
@@ -250,6 +338,17 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         }
         return #Drive.menuRowsOf(screen) == 3
       end, "the presented context menu opens")
+      -- At menu creation every row prints in the normal ink; the
+      -- focused row is marked by its border tiles alone. The
+      -- selected ink appears only on the confirmation toggle.
+      local menuFrame = render(scope, state, width, height)
+      local menuPlacement = mainPlacementOf(childOf(runtime))
+      Assert.isTrue(
+        anyNative(menuFrame, menuPlacement, 184, 72, function(p)
+          return p.r < 200 and p.g > 150 and p.b > 120
+        end),
+        "the focused row keeps the normal ink until confirmation"
+      )
       confirmEdge(runtime, state)
       waitPlan(runtime, state, "bag", "the restricted Bag excursion presents over the planter")
       local excursion = render(scope, state, width, height)
@@ -275,6 +374,41 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         }
         return Drive.isIdlePhase(screen)
       end, "the returned planter accepts input")
+
+      -- Sprite alignment against the retail anchors: each clip
+      -- frame paints at its sprite position plus its signed cell
+      -- origin exactly once, so the stage-3 plant sits in pot 2's
+      -- soil, the stage-5 plant in pot 3's, the short cursor
+      -- brackets pot 0, and the cancel button fills the corner.
+      local idleFrame = render(scope, state, width, height)
+      local mainPlacement = mainPlacementOf(childOf(runtime))
+      local function plantBlue(p)
+        return p.b > 150 and p.g > 120 and p.r > 90 and p.b > p.r + 40
+      end
+      Assert.isTrue(
+        anyNative(idleFrame, mainPlacement, 81, 90, plantBlue),
+        "the growing plant paints inside the third pot at its retail anchor"
+      )
+      Assert.isFalse(
+        anyNative(idleFrame, mainPlacement, 73, 66, plantBlue),
+        "the growing plant is not drawn twice its cell origin above the pot"
+      )
+      Assert.isTrue(
+        anyNative(idleFrame, mainPlacement, 108, 88, plantBlue),
+        "the ripe plant paints inside the fourth pot at its retail anchor"
+      )
+      Assert.isTrue(
+        anyNative(idleFrame, mainPlacement, 14, 83, function(p)
+          return p.r > 200 and p.g > 120 and p.g < 210 and p.b < 90
+        end),
+        "the short cursor brackets the first pot at its retail anchor"
+      )
+      Assert.isTrue(
+        anyNative(idleFrame, mainPlacement, 240, 180, function(p)
+          return p.b > p.r + 80 and p.b > p.g + 20
+        end),
+        "the cancel button fills the lower-right corner at its retail sprite position"
+      )
       cancelEdge(runtime, state)
       advanceUntil(state, function()
         return not Drive.applicationOpen(runtime)

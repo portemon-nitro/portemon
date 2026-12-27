@@ -3455,14 +3455,21 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
   )
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "beginning the slider drag stays silent")
+  local dragBeginKey = controller:view().key
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 78 } })
   Assert.equal(controller:view().search.criteria.height.min, 78, "the drag stages the captured bound")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "dragging the slider plays the cursor tone on change"
   )
+  Assert.isTrue(
+    controller:view().key ~= dragBeginKey,
+    "a slider drag move that changes the bound publishes a new resource generation"
+  )
+  local movedKey = controller:view().key
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 78 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "an unchanged slider drag stays silent")
+  Assert.equal(controller:view().key, movedKey, "an unchanged slider drag keeps the resource generation")
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 78 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "ending the slider drag stays silent")
   press(controller, { { type = "activate", action = "editor-ok" } })

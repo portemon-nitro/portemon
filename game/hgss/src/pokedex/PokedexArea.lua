@@ -334,6 +334,13 @@ function PokedexArea:update()
       self._phase = "rest"
       self._refreshQ = 0
       self._pulseTick = 0
+      -- Settling restores the first marker bank: when the refresh ran
+      -- on the alternate bank, that palette swap changes prepared
+      -- sprite choices, so it publishes a replacement generation
+      -- exactly like the midpoint rebuild.
+      if self._blinkPhase ~= 0 then
+        changed = true
+      end
       self._blinkPhase = 0
     end
     return changed

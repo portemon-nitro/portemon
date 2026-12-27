@@ -1771,9 +1771,12 @@ function PokedexController:_handleDrag(event)
         self._search:moveDrag(math.floor(value))
         local moved = self._search:criteria()[criterion]
         assert(type(moved) == "table", "search reads its dragged slider bounds")
-        -- Slider drags play the cursor tone on change only.
+        -- Slider drags play the cursor tone and publish a new resource
+        -- generation on change only: the bound digits are prepared
+        -- sprite choices, so a moved bound needs its own closure.
         if moved[endpoint] ~= before then
           self:_emitSound("SEQ_SE_GS_ZKN03")
+          self:_bumpKey()
         end
       end
     elseif phase == "end" then
