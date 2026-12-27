@@ -107,7 +107,8 @@ Result<EmitterRecord> decode_emitter(const codec::Reader& reader, std::size_t& c
     emitter.id = emitter_id;
     emitter.flag = reader.u32le(base_offset).value();
     for (unsigned index = 0; index < 3U; ++index)
-        emitter.position[index] = to_s32(reader.u32le(base_offset + 4U + index * 4U).value());
+        emitter.position[index] =
+            to_s32(reader.u32le(base_offset + 4U + static_cast<std::size_t>(index) * 4U).value());
     emitter.generation_count = to_s32(reader.u32le(base_offset + 16U).value());
     emitter.radius = to_s32(reader.u32le(base_offset + 20U).value());
     emitter.length = to_s32(reader.u32le(base_offset + 24U).value());

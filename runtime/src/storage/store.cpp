@@ -399,7 +399,8 @@ void StoreHandle::close() noexcept {
 }
 
 ArtifactFact::ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
-                           std::vector<std::string> output_paths, producer::OperationResult result)
+                           std::vector<std::string> output_paths,
+                           const producer::OperationResult& result)
     : job(std::move(job_ref)), depends(std::move(dependencies)), paths(std::move(output_paths)) {
     auto encoded = snapshot_detail::encode_result_block(result);
     if (!encoded)

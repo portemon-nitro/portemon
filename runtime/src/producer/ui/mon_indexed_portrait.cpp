@@ -43,13 +43,16 @@ Result<Decoded> decode_indexed_portrait(std::span<const std::byte> character_byt
     }
     Decoded decoded;
     for (std::size_t frame = 0; frame < 2U; ++frame) {
-        std::string indices(80U * 80U, '\0');
+        std::string indices(std::size_t{80U} * 80U, '\0');
         for (std::size_t y = 0; y < 80U; ++y) {
             for (std::size_t byte_x = 0; byte_x < 40U; ++byte_x) {
-                const std::uint8_t packed =
-                    static_cast<std::uint8_t>(unscanned[y * 80U + frame * 40U + byte_x]);
-                indices[y * 80U + byte_x * 2U] = static_cast<char>(packed & 0x0fU);
-                indices[y * 80U + byte_x * 2U + 1U] = static_cast<char>(packed >> 4U);
+                const std::uint8_t packed = static_cast<std::uint8_t>(
+                    unscanned[static_cast<std::size_t>(y) * 80U +
+                              static_cast<std::size_t>(frame) * 40U + byte_x]);
+                indices[static_cast<std::size_t>(y) * 80U + static_cast<std::size_t>(byte_x) * 2U] =
+                    static_cast<char>(packed & 0x0fU);
+                indices[static_cast<std::size_t>(y) * 80U + static_cast<std::size_t>(byte_x) * 2U +
+                        1U] = static_cast<char>(packed >> 4U);
             }
         }
         decoded.frames.push_back(std::move(indices));

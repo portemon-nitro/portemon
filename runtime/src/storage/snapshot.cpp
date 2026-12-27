@@ -49,6 +49,10 @@ class IndexWriter final {
     }
 };
 
+const char* as_chars(const std::byte* bytes) noexcept {
+    return static_cast<const char*>(static_cast<const void*>(bytes));
+}
+
 class IndexReader final {
   public:
     explicit IndexReader(std::span<const std::byte> bytes) : bytes_(bytes) {}
@@ -84,7 +88,7 @@ class IndexReader final {
         std::uint64_t size = 0;
         if (!varint(size) || size > bytes_.size())
             return false;
-        value.assign(reinterpret_cast<const char*>(bytes_.data()), static_cast<std::size_t>(size));
+        value.assign(as_chars(bytes_.data()), static_cast<std::size_t>(size));
         bytes_ = bytes_.subspan(static_cast<std::size_t>(size));
         return true;
     }
@@ -111,10 +115,6 @@ Result<ImmutableBuffer> immutable(std::span<const std::byte> bytes,
     if (!appended)
         return Result<ImmutableBuffer>::failure(appended.error());
     return std::move(builder).seal();
-}
-
-const char* as_chars(const std::byte* bytes) noexcept {
-    return static_cast<const char*>(static_cast<const void*>(bytes));
 }
 
 bool add_capacity(std::size_t& total, std::size_t count, std::size_t element_size) noexcept {
@@ -225,80 +225,84 @@ struct IndexData final {
     std::vector<IndexJob> jobs;
 };
 
-Result<IndexData> read_index(std::span<const std::byte> bytes) {
-    if (bytes.size() < 9)
-        return Result<IndexData>::failure(malformed("snapshot index is truncated"));
-    const std::uint32_t stored_crc = codec::read_zip_u32(bytes, bytes.size() - 4);
-    const auto payload = bytes.subspan(0, bytes.size() - 4);
-    if (checksum(payload) != stored_crc)
-        return Result<IndexData>::failure(malformed("snapshot index checksum is invalid"));
-    IndexReader reader{payload};
+Result<std::monostate> read_index_header(IndexReader& reader) {
     std::uint8_t magic[4] = {};
     for (std::uint8_t& part : magic)
         if (!reader.byte(part))
-            return Result<IndexData>::failure(malformed("snapshot index is truncated"));
+            return Result<std::monostate>::failure(malformed("snapshot index is truncated"));
     if (magic[0] != 'P' || magic[1] != 'C' || magic[2] != 'I' || magic[3] != 'X')
-        return Result<IndexData>::failure(malformed("snapshot index magic is invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index magic is invalid"));
     std::uint64_t format = 0;
     if (!reader.varint(format) || format != index_format)
-        return Result<IndexData>::failure(malformed("snapshot index format is unsupported"));
-    IndexData data;
+        return Result<std::monostate>::failure(malformed("snapshot index format is unsupported"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_identity(IndexReader& reader, IndexData& data) {
     std::uint64_t schema = 0;
     if (!reader.varint(schema) || schema > std::numeric_limits<std::uint32_t>::max() ||
         !reader.text(data.identity.version_id) || !reader.text(data.identity.rom_sha1) ||
         !reader.text(data.identity.asset_revision) || !reader.text(data.identity.script_api) ||
         !reader.text(data.identity.producer_id) || !reader.text(data.identity.generation_id))
-        return Result<IndexData>::failure(malformed("snapshot index identity is invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index identity is invalid"));
     data.identity.schema = static_cast<std::uint32_t>(schema);
     if (!reader.varint(data.revision))
-        return Result<IndexData>::failure(malformed("snapshot index revision is invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index revision is invalid"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_scopes(IndexReader& reader, IndexData& data) {
     bool has_first_play = false;
     if (!reader.boolean(has_first_play))
-        return Result<IndexData>::failure(malformed("snapshot index record is invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
     if (has_first_play) {
         std::string scope;
         if (!reader.text(scope))
-            return Result<IndexData>::failure(malformed("snapshot index record is invalid"));
+            return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
         data.first_play_scope = std::move(scope);
     }
     bool has_scopes = false;
     if (!reader.boolean(has_scopes))
-        return Result<IndexData>::failure(malformed("snapshot index record is invalid"));
-    if (has_scopes) {
-        data.scopes.emplace();
-        std::uint64_t milestones = 0;
-        if (!reader.count(milestones))
-            return Result<IndexData>::failure(malformed("snapshot index scopes are invalid"));
-        for (std::uint64_t index = 0; index < milestones; ++index) {
-            std::string name;
-            std::uint64_t roots = 0;
-            if (!reader.text(name) || !reader.count(roots))
-                return Result<IndexData>::failure(malformed("snapshot index scopes are invalid"));
-            std::vector<producer::JobRef> refs;
-            refs.reserve(static_cast<std::size_t>(roots));
-            for (std::uint64_t root = 0; root < roots; ++root) {
-                producer::JobRef ref;
-                if (!reader.job_ref(ref))
-                    return Result<IndexData>::failure(
-                        malformed("snapshot index scopes are invalid"));
-                refs.push_back(std::move(ref));
-            }
-            data.scopes->milestones.emplace_back(std::move(name), std::move(refs));
-        }
-        std::uint64_t complete = 0;
-        if (!reader.count(complete))
-            return Result<IndexData>::failure(malformed("snapshot index scopes are invalid"));
-        data.scopes->complete.reserve(static_cast<std::size_t>(complete));
-        for (std::uint64_t root = 0; root < complete; ++root) {
+        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
+    if (!has_scopes)
+        return Result<std::monostate>::success();
+    data.scopes.emplace();
+    std::uint64_t milestones = 0;
+    if (!reader.count(milestones))
+        return Result<std::monostate>::failure(malformed("snapshot index scopes are invalid"));
+    for (std::uint64_t index = 0; index < milestones; ++index) {
+        std::string name;
+        std::uint64_t roots = 0;
+        if (!reader.text(name) || !reader.count(roots))
+            return Result<std::monostate>::failure(malformed("snapshot index scopes are invalid"));
+        std::vector<producer::JobRef> refs;
+        refs.reserve(static_cast<std::size_t>(roots));
+        for (std::uint64_t root = 0; root < roots; ++root) {
             producer::JobRef ref;
             if (!reader.job_ref(ref))
-                return Result<IndexData>::failure(malformed("snapshot index scopes are invalid"));
-            data.scopes->complete.push_back(std::move(ref));
+                return Result<std::monostate>::failure(
+                    malformed("snapshot index scopes are invalid"));
+            refs.push_back(std::move(ref));
         }
+        data.scopes->milestones.emplace_back(std::move(name), std::move(refs));
     }
+    std::uint64_t complete = 0;
+    if (!reader.count(complete))
+        return Result<std::monostate>::failure(malformed("snapshot index scopes are invalid"));
+    data.scopes->complete.reserve(static_cast<std::size_t>(complete));
+    for (std::uint64_t root = 0; root < complete; ++root) {
+        producer::JobRef ref;
+        if (!reader.job_ref(ref))
+            return Result<std::monostate>::failure(malformed("snapshot index scopes are invalid"));
+        data.scopes->complete.push_back(std::move(ref));
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_files(IndexReader& reader, IndexData& data) {
     std::uint64_t file_count = 0;
     if (!reader.count(file_count))
-        return Result<IndexData>::failure(malformed("snapshot index files are invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index files are invalid"));
     data.files.reserve(static_cast<std::size_t>(file_count));
     for (std::uint64_t index = 0; index < file_count; ++index) {
         IndexFile file;
@@ -308,33 +312,39 @@ Result<IndexData> read_index(std::span<const std::byte> bytes) {
             file.logical_size > UINT32_MAX || file.packed_size > UINT32_MAX ||
             file.crc32 > UINT32_MAX || file.packed_crc32 > UINT32_MAX ||
             (file.method != 0 && file.method != 8))
-            return Result<IndexData>::failure(malformed("snapshot index files are invalid"));
+            return Result<std::monostate>::failure(malformed("snapshot index files are invalid"));
         data.files.push_back(std::move(file));
     }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_jobs(IndexReader& reader, IndexData& data) {
     std::uint64_t job_count = 0;
     if (!reader.count(job_count))
-        return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+        return Result<std::monostate>::failure(malformed("snapshot index jobs are invalid"));
     data.jobs.reserve(static_cast<std::size_t>(job_count));
     for (std::uint64_t index = 0; index < job_count; ++index) {
         IndexJob job;
         std::uint64_t dependencies = 0;
         std::uint64_t files = 0;
         if (!reader.job_ref(job.job) || !reader.count(dependencies))
-            return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+            return Result<std::monostate>::failure(malformed("snapshot index jobs are invalid"));
         job.dependencies.reserve(static_cast<std::size_t>(dependencies));
         for (std::uint64_t dependency = 0; dependency < dependencies; ++dependency) {
             std::uint64_t value = 0;
             if (!reader.varint(value))
-                return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+                return Result<std::monostate>::failure(
+                    malformed("snapshot index jobs are invalid"));
             job.dependencies.push_back(value);
         }
         if (!reader.count(files))
-            return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+            return Result<std::monostate>::failure(malformed("snapshot index jobs are invalid"));
         job.files.reserve(static_cast<std::size_t>(files));
         for (std::uint64_t file = 0; file < files; ++file) {
             std::uint64_t value = 0;
             if (!reader.varint(value))
-                return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+                return Result<std::monostate>::failure(
+                    malformed("snapshot index jobs are invalid"));
             job.files.push_back(value);
         }
         std::uint64_t type_index = 0;
@@ -344,12 +354,29 @@ Result<IndexData> read_index(std::span<const std::byte> bytes) {
             !reader.varint(job.block.offset) || !reader.varint(job.block.packed_size) ||
             !reader.varint(job.block.size) || !reader.varint(packed_crc32) || type_index > 65535U ||
             method > 8U || packed_crc32 > UINT32_MAX)
-            return Result<IndexData>::failure(malformed("snapshot index jobs are invalid"));
+            return Result<std::monostate>::failure(malformed("snapshot index jobs are invalid"));
         job.block.method = static_cast<std::uint32_t>(method);
         job.block.type_index = static_cast<std::uint32_t>(type_index);
         job.block.packed_crc32 = static_cast<std::uint32_t>(packed_crc32);
         data.jobs.push_back(std::move(job));
     }
+    return Result<std::monostate>::success();
+}
+
+Result<IndexData> read_index(std::span<const std::byte> bytes) {
+    if (bytes.size() < 9)
+        return Result<IndexData>::failure(malformed("snapshot index is truncated"));
+    const std::uint32_t stored_crc = codec::read_zip_u32(bytes, bytes.size() - 4);
+    const auto payload = bytes.subspan(0, bytes.size() - 4);
+    if (checksum(payload) != stored_crc)
+        return Result<IndexData>::failure(malformed("snapshot index checksum is invalid"));
+    IndexReader reader{payload};
+    IndexData data;
+    PORTEMON_RETURN_IF_ERROR(read_index_header(reader));
+    PORTEMON_RETURN_IF_ERROR(read_index_identity(reader, data));
+    PORTEMON_RETURN_IF_ERROR(read_index_scopes(reader, data));
+    PORTEMON_RETURN_IF_ERROR(read_index_files(reader, data));
+    PORTEMON_RETURN_IF_ERROR(read_index_jobs(reader, data));
     if (!reader.done())
         return Result<IndexData>::failure(malformed("snapshot index has trailing bytes"));
     return Result<IndexData>::success(std::move(data));
@@ -410,7 +437,7 @@ Result<std::map<std::string, ZipMemberInfo>> read_zip_members(std::span<const st
 } // namespace
 
 Result<std::shared_ptr<SnapshotCursor>>
-SnapshotCursor::create(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting) {
+SnapshotCursor::create(SnapshotCut cut, const std::shared_ptr<ByteAccounting>& accounting) {
     using ResultType = Result<std::shared_ptr<SnapshotCursor>>;
     try {
         return ResultType::success(std::make_shared<SnapshotCursor>(std::move(cut), accounting));
@@ -534,6 +561,157 @@ Result<producer::StreamChunk> SnapshotCursor::owned_chunk(std::vector<std::byte>
     return Result<producer::StreamChunk>::success(producer::StreamChunk{owner, span, false});
 }
 
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::header_stage(std::size_t maximum_bytes) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    if (archive_offset_ > std::numeric_limits<std::uint32_t>::max())
+        return ChunkResult::failure(Error{ErrorCode::overflow, "snapshot offset exceeds ZIP32"});
+    local_offsets_.push_back(static_cast<std::uint32_t>(archive_offset_));
+    if (!charge_stream_capacity())
+        return ChunkResult::failure(Error{ErrorCode::overflow, "snapshot accounting overflow"});
+    ZipMember member;
+    if (stage_ == Stage::index_header) {
+        member = ZipMember{std::string(index_name), static_cast<std::uint32_t>(index_.size()),
+                           static_cast<std::uint32_t>(index_.size()), 0, checksum(index_)};
+        stage_ = Stage::index_body;
+    } else if (stage_ == Stage::results_header) {
+        const std::size_t size = results_ != nullptr ? results_->size() : 0;
+        member = ZipMember{std::string(results_name), static_cast<std::uint32_t>(size),
+                           static_cast<std::uint32_t>(size), 0,
+                           results_ != nullptr ? checksum(results_->bytes()) : 0};
+        stage_ = Stage::results_body;
+        body_offset_ = 0;
+    } else {
+        const StoreEntry& entry = sorted_entries_[member_index_];
+        if (entry.blob.buffer == nullptr || entry.blob.buffer->size() > UINT32_MAX ||
+            entry.blob.logical_size > UINT32_MAX || entry.path.size() > UINT16_MAX)
+            return ChunkResult::failure(
+                Error{ErrorCode::overflow, "snapshot asset exceeds ZIP32 limits"});
+        member = ZipMember{entry.path, static_cast<std::uint32_t>(entry.blob.logical_size),
+                           static_cast<std::uint32_t>(entry.blob.buffer->size()),
+                           static_cast<std::uint16_t>(entry.blob.method), entry.blob.crc32};
+        stage_ = Stage::entry_body;
+        body_offset_ = 0;
+    }
+    std::vector<std::byte> header;
+    codec::append_zip_local_header(header, member);
+    auto chunk = owned_chunk(std::move(header), maximum_bytes);
+    if (!chunk)
+        return ChunkResult::failure(std::move(chunk).error());
+    return ChunkResult::success(std::optional<producer::StreamChunk>{std::move(chunk).value()});
+}
+
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::index_body_stage(std::size_t maximum_bytes) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    if (index_.empty()) {
+        stage_ = Stage::results_header;
+        return ChunkResult::success(std::nullopt);
+    }
+    auto created = immutable(std::span<const std::byte>(index_), accounting_);
+    if (!created)
+        return ChunkResult::failure(created.error());
+    pending_ = std::move(created).value();
+    stage_ = Stage::results_header;
+    auto chunk = owned_chunk({}, maximum_bytes);
+    if (!chunk)
+        return ChunkResult::failure(std::move(chunk).error());
+    return ChunkResult::success(std::optional<producer::StreamChunk>{std::move(chunk).value()});
+}
+
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::results_body_stage(std::size_t maximum_bytes) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    const auto bytes = results_ != nullptr ? results_->bytes() : std::span<const std::byte>{};
+    const std::size_t length = std::min(maximum_bytes, bytes.size() - body_offset_);
+    const auto span = bytes.subspan(body_offset_, length);
+    const ImmutableBuffer owner = results_;
+    body_offset_ += length;
+    archive_offset_ += length;
+    if (body_offset_ == bytes.size())
+        stage_ = sorted_entries_.empty() ? Stage::central_directory : Stage::entry_header;
+    if (bytes.empty())
+        return ChunkResult::success(std::nullopt);
+    return ChunkResult::success(
+        std::optional<producer::StreamChunk>{producer::StreamChunk{owner, span, false}});
+}
+
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::entry_body_stage(std::size_t maximum_bytes) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    const StoreEntry& entry = sorted_entries_[member_index_];
+    const auto bytes = entry.blob.buffer->bytes();
+    const std::size_t length = std::min(maximum_bytes, bytes.size() - body_offset_);
+    const auto span = bytes.subspan(body_offset_, length);
+    const ImmutableBuffer owner = entry.blob.buffer;
+    body_offset_ += length;
+    archive_offset_ += length;
+    if (body_offset_ == bytes.size()) {
+        ++member_index_;
+        stage_ = member_index_ == sorted_entries_.size() ? Stage::central_directory
+                                                         : Stage::entry_header;
+    }
+    if (bytes.empty())
+        return ChunkResult::success(std::nullopt);
+    return ChunkResult::success(
+        std::optional<producer::StreamChunk>{producer::StreamChunk{owner, span, false}});
+}
+
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::central_directory_stage(std::size_t maximum_bytes) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    if (archive_offset_ > UINT32_MAX)
+        return ChunkResult::failure(
+            Error{ErrorCode::overflow, "snapshot central directory exceeds ZIP32"});
+    central_offset_ = static_cast<std::size_t>(archive_offset_);
+    const ZipMember index_member{std::string(index_name), static_cast<std::uint32_t>(index_.size()),
+                                 static_cast<std::uint32_t>(index_.size()), 0, checksum(index_)};
+    codec::append_zip_central_header(central_directory_, index_member, local_offsets_[0]);
+    const std::size_t results_size = results_ != nullptr ? results_->size() : 0;
+    const ZipMember results_member{std::string(results_name),
+                                   static_cast<std::uint32_t>(results_size),
+                                   static_cast<std::uint32_t>(results_size), 0,
+                                   results_ != nullptr ? checksum(results_->bytes()) : 0};
+    codec::append_zip_central_header(central_directory_, results_member, local_offsets_[1]);
+    for (std::size_t index_number = 0; index_number < sorted_entries_.size(); ++index_number) {
+        const StoreEntry& entry = sorted_entries_[index_number];
+        const ZipMember member{entry.path, static_cast<std::uint32_t>(entry.blob.logical_size),
+                               static_cast<std::uint32_t>(entry.blob.buffer->size()),
+                               static_cast<std::uint16_t>(entry.blob.method), entry.blob.crc32};
+        codec::append_zip_central_header(central_directory_, member,
+                                         local_offsets_[index_number + 2]);
+    }
+    stage_ = Stage::end_record;
+    if (!charge_stream_capacity())
+        return ChunkResult::failure(Error{ErrorCode::overflow, "snapshot accounting overflow"});
+    auto created = immutable(central_directory_, accounting_);
+    if (!created)
+        return ChunkResult::failure(created.error());
+    pending_ = std::move(created).value();
+    auto chunk = owned_chunk({}, maximum_bytes);
+    if (!chunk)
+        return ChunkResult::failure(std::move(chunk).error());
+    return ChunkResult::success(std::optional<producer::StreamChunk>{std::move(chunk).value()});
+}
+
+Result<std::optional<producer::StreamChunk>>
+SnapshotCursor::end_record_stage(std::size_t maximum_bytes, std::size_t members) {
+    using ChunkResult = Result<std::optional<producer::StreamChunk>>;
+    const std::size_t central_size = central_directory_.size();
+    if (central_size > UINT32_MAX || central_offset_ > UINT32_MAX)
+        return ChunkResult::failure(
+            Error{ErrorCode::overflow, "snapshot central directory exceeds ZIP32"});
+    std::vector<std::byte> record;
+    codec::append_zip_end_record(record, static_cast<std::uint16_t>(members),
+                                 static_cast<std::uint32_t>(central_size),
+                                 static_cast<std::uint32_t>(central_offset_));
+    stage_ = Stage::done;
+    auto chunk = owned_chunk(std::move(record), maximum_bytes);
+    if (!chunk)
+        return ChunkResult::failure(std::move(chunk).error());
+    return ChunkResult::success(std::optional<producer::StreamChunk>{std::move(chunk).value()});
+}
+
 Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
     if (maximum_bytes == 0)
         return Result<producer::StreamChunk>::failure(
@@ -555,139 +733,194 @@ Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
         return Result<producer::StreamChunk>::failure(
             Error{ErrorCode::overflow, "snapshot exceeds ZIP32 member limits"});
     while (true) {
-        if (stage_ == Stage::index_header || stage_ == Stage::results_header ||
-            stage_ == Stage::entry_header) {
-            if (archive_offset_ > std::numeric_limits<std::uint32_t>::max())
-                return Result<producer::StreamChunk>::failure(
-                    Error{ErrorCode::overflow, "snapshot offset exceeds ZIP32"});
-            local_offsets_.push_back(static_cast<std::uint32_t>(archive_offset_));
-            if (!charge_stream_capacity())
-                return Result<producer::StreamChunk>::failure(
-                    Error{ErrorCode::overflow, "snapshot accounting overflow"});
-            ZipMember member;
-            if (stage_ == Stage::index_header) {
-                member =
-                    ZipMember{std::string(index_name), static_cast<std::uint32_t>(index_.size()),
-                              static_cast<std::uint32_t>(index_.size()), 0, checksum(index_)};
-                stage_ = Stage::index_body;
-            } else if (stage_ == Stage::results_header) {
-                const std::size_t size = results_ != nullptr ? results_->size() : 0;
-                member = ZipMember{std::string(results_name), static_cast<std::uint32_t>(size),
-                                   static_cast<std::uint32_t>(size), 0,
-                                   results_ != nullptr ? checksum(results_->bytes()) : 0};
-                stage_ = Stage::results_body;
-                body_offset_ = 0;
-            } else {
-                const StoreEntry& entry = sorted_entries_[member_index_];
-                if (entry.blob.buffer == nullptr || entry.blob.buffer->size() > UINT32_MAX ||
-                    entry.blob.logical_size > UINT32_MAX || entry.path.size() > UINT16_MAX)
-                    return Result<producer::StreamChunk>::failure(
-                        Error{ErrorCode::overflow, "snapshot asset exceeds ZIP32 limits"});
-                member = ZipMember{entry.path, static_cast<std::uint32_t>(entry.blob.logical_size),
-                                   static_cast<std::uint32_t>(entry.blob.buffer->size()),
-                                   static_cast<std::uint16_t>(entry.blob.method), entry.blob.crc32};
-                stage_ = Stage::entry_body;
-                body_offset_ = 0;
-            }
-            std::vector<std::byte> header;
-            codec::append_zip_local_header(header, member);
-            return owned_chunk(std::move(header), maximum_bytes);
+        auto stepped = Result<std::optional<producer::StreamChunk>>::success(std::nullopt);
+        switch (stage_) {
+        case Stage::index_header:
+        case Stage::results_header:
+        case Stage::entry_header:
+            stepped = header_stage(maximum_bytes);
+            break;
+        case Stage::index_body:
+            stepped = index_body_stage(maximum_bytes);
+            break;
+        case Stage::results_body:
+            stepped = results_body_stage(maximum_bytes);
+            break;
+        case Stage::entry_body:
+            stepped = entry_body_stage(maximum_bytes);
+            break;
+        case Stage::central_directory:
+            stepped = central_directory_stage(maximum_bytes);
+            break;
+        case Stage::end_record:
+            stepped = end_record_stage(maximum_bytes, members);
+            break;
+        case Stage::done:
+            return Result<producer::StreamChunk>::success(producer::StreamChunk{nullptr, {}, true});
         }
-        if (stage_ == Stage::index_body) {
-            if (index_.empty()) {
-                stage_ = Stage::results_header;
-                continue;
-            }
-            auto created = immutable(std::span<const std::byte>(index_), accounting_);
-            if (!created)
-                return Result<producer::StreamChunk>::failure(created.error());
-            pending_ = std::move(created).value();
-            stage_ = Stage::results_header;
-            return owned_chunk({}, maximum_bytes);
-        }
-        if (stage_ == Stage::results_body) {
-            const auto bytes =
-                results_ != nullptr ? results_->bytes() : std::span<const std::byte>{};
-            const std::size_t length = std::min(maximum_bytes, bytes.size() - body_offset_);
-            const auto span = bytes.subspan(body_offset_, length);
-            const ImmutableBuffer owner = results_;
-            body_offset_ += length;
-            archive_offset_ += length;
-            if (body_offset_ == bytes.size())
-                stage_ = sorted_entries_.empty() ? Stage::central_directory : Stage::entry_header;
-            if (bytes.empty())
-                continue;
-            return Result<producer::StreamChunk>::success(
-                producer::StreamChunk{owner, span, false});
-        }
-        if (stage_ == Stage::entry_body) {
-            const StoreEntry& entry = sorted_entries_[member_index_];
-            const auto bytes = entry.blob.buffer->bytes();
-            const std::size_t length = std::min(maximum_bytes, bytes.size() - body_offset_);
-            const auto span = bytes.subspan(body_offset_, length);
-            const ImmutableBuffer owner = entry.blob.buffer;
-            body_offset_ += length;
-            archive_offset_ += length;
-            if (body_offset_ == bytes.size()) {
-                ++member_index_;
-                stage_ = member_index_ == sorted_entries_.size() ? Stage::central_directory
-                                                                 : Stage::entry_header;
-            }
-            if (bytes.empty())
-                continue;
-            return Result<producer::StreamChunk>::success(
-                producer::StreamChunk{owner, span, false});
-        }
-        if (stage_ == Stage::central_directory) {
-            if (archive_offset_ > UINT32_MAX)
-                return Result<producer::StreamChunk>::failure(
-                    Error{ErrorCode::overflow, "snapshot central directory exceeds ZIP32"});
-            central_offset_ = static_cast<std::size_t>(archive_offset_);
-            const ZipMember index_member{
-                std::string(index_name), static_cast<std::uint32_t>(index_.size()),
-                static_cast<std::uint32_t>(index_.size()), 0, checksum(index_)};
-            codec::append_zip_central_header(central_directory_, index_member, local_offsets_[0]);
-            const std::size_t results_size = results_ != nullptr ? results_->size() : 0;
-            const ZipMember results_member{std::string(results_name),
-                                           static_cast<std::uint32_t>(results_size),
-                                           static_cast<std::uint32_t>(results_size), 0,
-                                           results_ != nullptr ? checksum(results_->bytes()) : 0};
-            codec::append_zip_central_header(central_directory_, results_member, local_offsets_[1]);
-            for (std::size_t index_number = 0; index_number < sorted_entries_.size();
-                 ++index_number) {
-                const StoreEntry& entry = sorted_entries_[index_number];
-                const ZipMember member{
-                    entry.path, static_cast<std::uint32_t>(entry.blob.logical_size),
-                    static_cast<std::uint32_t>(entry.blob.buffer->size()),
-                    static_cast<std::uint16_t>(entry.blob.method), entry.blob.crc32};
-                codec::append_zip_central_header(central_directory_, member,
-                                                 local_offsets_[index_number + 2]);
-            }
-            stage_ = Stage::end_record;
-            if (!charge_stream_capacity())
-                return Result<producer::StreamChunk>::failure(
-                    Error{ErrorCode::overflow, "snapshot accounting overflow"});
-            auto created = immutable(central_directory_, accounting_);
-            if (!created)
-                return Result<producer::StreamChunk>::failure(created.error());
-            pending_ = std::move(created).value();
-            return owned_chunk({}, maximum_bytes);
-        }
-        if (stage_ == Stage::end_record) {
-            const std::size_t central_size = central_directory_.size();
-            if (central_size > UINT32_MAX || central_offset_ > UINT32_MAX)
-                return Result<producer::StreamChunk>::failure(
-                    Error{ErrorCode::overflow, "snapshot central directory exceeds ZIP32"});
-            std::vector<std::byte> record;
-            codec::append_zip_end_record(record, static_cast<std::uint16_t>(members),
-                                         static_cast<std::uint32_t>(central_size),
-                                         static_cast<std::uint32_t>(central_offset_));
-            stage_ = Stage::done;
-            return owned_chunk(std::move(record), maximum_bytes);
-        }
-        return Result<producer::StreamChunk>::success(producer::StreamChunk{nullptr, {}, true});
+        if (!stepped)
+            return Result<producer::StreamChunk>::failure(std::move(stepped).error());
+        auto chunk = std::move(stepped).value();
+        if (chunk)
+            return Result<producer::StreamChunk>::success(std::move(*chunk));
     }
 }
+
+namespace {
+
+using MemberMap = std::map<std::string, ZipMemberInfo>;
+
+bool identity_matches(const producer::GenerationIdentity& identity,
+                      const producer::GenerationIdentity& expected) {
+    return identity.schema == expected.schema && identity.version_id == expected.version_id &&
+           identity.rom_sha1 == expected.rom_sha1 &&
+           identity.asset_revision == expected.asset_revision &&
+           identity.script_api == expected.script_api &&
+           identity.producer_id == expected.producer_id &&
+           identity.generation_id == expected.generation_id;
+}
+
+Result<std::monostate> hydrate_entries(const IndexData& data, const MemberMap& members,
+                                       std::span<const std::byte> bytes,
+                                       const std::shared_ptr<ByteAccounting>& accounting,
+                                       GenerationStore::State& state) {
+    // Duplicate paths are excluded by the strict-sorted check
+    // after this loop, which runs before the state is used.
+    for (const IndexFile& file : data.files) {
+        const auto member = members.find(file.path);
+        if (member == members.end() || member->second.method != file.method ||
+            member->second.logical_size != file.logical_size ||
+            member->second.packed_size != file.packed_size || member->second.crc != file.crc32)
+            return Result<std::monostate>::failure(
+                malformed("snapshot entry metadata does not match ZIP"));
+        const auto packed =
+            bytes.subspan(member->second.body_offset, static_cast<std::size_t>(file.packed_size));
+        if (checksum(packed) != file.packed_crc32)
+            return Result<std::monostate>::failure(
+                malformed("snapshot entry packed checksum is invalid"));
+        // Entries are resident packed bodies, charged as prepared.
+        auto created = BufferBuilder::create(packed.size(), accounting, ByteCategory::prepared);
+        if (!created)
+            return Result<std::monostate>::failure(created.error());
+        auto builder = std::move(created).value();
+        if (auto appended = builder.append(packed); !appended)
+            return Result<std::monostate>::failure(appended.error());
+        auto sealed = std::move(builder).seal();
+        if (!sealed)
+            return Result<std::monostate>::failure(sealed.error());
+        StoredBlob blob;
+        blob.buffer = std::move(sealed).value();
+        blob.logical_size = file.logical_size;
+        blob.method = static_cast<std::uint32_t>(file.method);
+        blob.crc32 = static_cast<std::uint32_t>(file.crc32);
+        blob.packed_crc32 = static_cast<std::uint32_t>(file.packed_crc32);
+        blob.packed_crc32_known = true;
+        state.entries.emplace(file.path, StoreEntry{file.path, std::move(blob)});
+    }
+    // Entries must be sorted by path, as the writer emits them.
+    bool sorted = true;
+    for (std::size_t i = 1; i < data.files.size(); ++i)
+        sorted = sorted && data.files[i - 1].path < data.files[i].path;
+    if (!sorted)
+        return Result<std::monostate>::failure(malformed("snapshot entries are not sorted"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> hydrate_jobs(const IndexData& data, std::span<const std::byte> results_bytes,
+                                    const ImmutableBuffer& results_owner,
+                                    GenerationStore::State& state,
+                                    std::set<producer::JobRef>& known_jobs,
+                                    std::set<std::string>& referenced_paths) {
+    // Strict canonical order also proves job identities unique;
+    // known_jobs collects them for the first-play scope check.
+    std::optional<producer::JobRef> previous_job;
+    for (const IndexJob& job : data.jobs) {
+        if (previous_job && !(*previous_job < job.job))
+            return Result<std::monostate>::failure(
+                malformed("snapshot artifacts are not canonically ordered"));
+        previous_job = job.job;
+        known_jobs.insert(job.job);
+    }
+    for (const IndexJob& job : data.jobs) {
+        std::vector<producer::JobRef> dependencies;
+        std::uint64_t previous_dependency = 0;
+        bool first_dependency = true;
+        for (const std::uint64_t dependency : job.dependencies) {
+            if (dependency >= data.jobs.size() ||
+                (!first_dependency && dependency <= previous_dependency))
+                return Result<std::monostate>::failure(
+                    malformed("snapshot artifact dependency is invalid"));
+            first_dependency = false;
+            previous_dependency = dependency;
+            dependencies.push_back(data.jobs[static_cast<std::size_t>(dependency)].job);
+        }
+        std::vector<std::string> paths;
+        for (const std::uint64_t file : job.files) {
+            if (file >= data.files.size())
+                return Result<std::monostate>::failure(
+                    malformed("snapshot artifact file index is out of range"));
+            const std::string& path = data.files[static_cast<std::size_t>(file)].path;
+            paths.push_back(path);
+            referenced_paths.insert(path);
+        }
+        const EncodedResultBlock& block = job.block;
+        if (block.offset > results_bytes.size() ||
+            block.packed_size > results_bytes.size() - block.offset ||
+            block.type_index >= std::variant_size_v<producer::OperationResult> ||
+            (block.method != 0 && block.method != 8))
+            return Result<std::monostate>::failure(
+                malformed("snapshot result block range is invalid"));
+        const auto packed = results_bytes.subspan(static_cast<std::size_t>(block.offset),
+                                                  static_cast<std::size_t>(block.packed_size));
+        if (checksum(packed) != block.packed_crc32)
+            return Result<std::monostate>::failure(
+                malformed("snapshot result block checksum is invalid"));
+        EncodedResultBlock owned = block;
+        owned.owner = results_owner;
+        auto fact = std::make_shared<const ArtifactFact>(
+            ArtifactFact::restored(job.job, std::move(dependencies), std::move(paths), owned));
+        state.facts.emplace(job.job, std::move(fact));
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_snapshot_scopes(const IndexData& data,
+                                                const std::set<producer::JobRef>& known_jobs) {
+    if (data.scopes) {
+        const auto& scopes = *data.scopes;
+        std::set<std::string> names;
+        bool canonical = true;
+        for (std::size_t i = 0; i < scopes.milestones.size(); ++i) {
+            const auto& [name, roots] = scopes.milestones[i];
+            canonical = canonical && !name.empty() && names.insert(name).second &&
+                        std::is_sorted(roots.begin(), roots.end()) &&
+                        std::adjacent_find(roots.begin(), roots.end()) == roots.end() &&
+                        (i == 0 || scopes.milestones[i - 1].first < name);
+        }
+        canonical = canonical && std::is_sorted(scopes.complete.begin(), scopes.complete.end()) &&
+                    std::adjacent_find(scopes.complete.begin(), scopes.complete.end()) ==
+                        scopes.complete.end();
+        if (!canonical)
+            return Result<std::monostate>::failure(malformed("snapshot scopes are invalid"));
+    }
+    if (data.first_play_scope) {
+        if (!data.scopes)
+            return Result<std::monostate>::failure(
+                malformed("snapshot first-play scope is invalid"));
+        const auto milestone = std::find_if(
+            data.scopes->milestones.begin(), data.scopes->milestones.end(),
+            [&data](const auto& item) { return item.first == *data.first_play_scope; });
+        if (milestone == data.scopes->milestones.end() ||
+            !std::all_of(
+                milestone->second.begin(), milestone->second.end(),
+                [&known_jobs](const producer::JobRef& root) { return known_jobs.contains(root); }))
+            return Result<std::monostate>::failure(
+                malformed("snapshot first-play scope is not ready"));
+    }
+    return Result<std::monostate>::success();
+}
+
+} // namespace
 
 // NOLINTNEXTLINE(performance-unnecessary-value-param): this operation consumes the archive owner.
 Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
@@ -717,14 +950,7 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
         if (!index)
             return Result<HydratedCandidate>::failure(index.error());
         const IndexData& data = index.value();
-        const producer::GenerationIdentity& identity = data.identity;
-        if (identity.schema != expected_identity.schema ||
-            identity.version_id != expected_identity.version_id ||
-            identity.rom_sha1 != expected_identity.rom_sha1 ||
-            identity.asset_revision != expected_identity.asset_revision ||
-            identity.script_api != expected_identity.script_api ||
-            identity.producer_id != expected_identity.producer_id ||
-            identity.generation_id != expected_identity.generation_id)
+        if (!identity_matches(data.identity, expected_identity))
             return Result<HydratedCandidate>::failure(
                 malformed("snapshot identity does not match"));
         if (members.size() != data.files.size() + 2)
@@ -737,137 +963,17 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
         auto results_buffer = immutable(results_bytes, accounting);
         if (!results_buffer)
             return Result<HydratedCandidate>::failure(results_buffer.error());
-
         GenerationStore::State state;
         state.revision = data.revision;
-        // Duplicate paths are excluded by the strict-sorted check
-        // after this loop, which runs before the state is used.
-        for (const IndexFile& file : data.files) {
-            const auto member = members.find(file.path);
-            if (member == members.end() || member->second.method != file.method ||
-                member->second.logical_size != file.logical_size ||
-                member->second.packed_size != file.packed_size || member->second.crc != file.crc32)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot entry metadata does not match ZIP"));
-            const auto packed = bytes.subspan(member->second.body_offset,
-                                              static_cast<std::size_t>(file.packed_size));
-            if (checksum(packed) != file.packed_crc32)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot entry packed checksum is invalid"));
-            // Entries are resident packed bodies, charged as prepared.
-            auto created = BufferBuilder::create(packed.size(), accounting, ByteCategory::prepared);
-            if (!created)
-                return Result<HydratedCandidate>::failure(created.error());
-            auto builder = std::move(created).value();
-            if (auto appended = builder.append(packed); !appended)
-                return Result<HydratedCandidate>::failure(appended.error());
-            auto sealed = std::move(builder).seal();
-            if (!sealed)
-                return Result<HydratedCandidate>::failure(sealed.error());
-            StoredBlob blob;
-            blob.buffer = std::move(sealed).value();
-            blob.logical_size = file.logical_size;
-            blob.method = static_cast<std::uint32_t>(file.method);
-            blob.crc32 = static_cast<std::uint32_t>(file.crc32);
-            blob.packed_crc32 = static_cast<std::uint32_t>(file.packed_crc32);
-            blob.packed_crc32_known = true;
-            state.entries.emplace(file.path, StoreEntry{file.path, std::move(blob)});
-        }
-        // Entries must be sorted by path, as the writer emits them.
-        bool sorted = true;
-        for (std::size_t i = 1; i < data.files.size(); ++i)
-            sorted = sorted && data.files[i - 1].path < data.files[i].path;
-        if (!sorted)
-            return Result<HydratedCandidate>::failure(malformed("snapshot entries are not sorted"));
-
-        // Strict canonical order also proves job identities unique;
-        // known_jobs collects them for the first-play scope check.
+        PORTEMON_RETURN_IF_ERROR(hydrate_entries(data, members, bytes, accounting, state));
         std::set<producer::JobRef> known_jobs;
         std::set<std::string> referenced_paths;
-        std::optional<producer::JobRef> previous_job;
-        for (const IndexJob& job : data.jobs) {
-            if (previous_job && !(*previous_job < job.job))
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot artifacts are not canonically ordered"));
-            previous_job = job.job;
-            known_jobs.insert(job.job);
-        }
-        for (const IndexJob& job : data.jobs) {
-            std::vector<producer::JobRef> dependencies;
-            std::uint64_t previous_dependency = 0;
-            bool first_dependency = true;
-            for (const std::uint64_t dependency : job.dependencies) {
-                if (dependency >= data.jobs.size() ||
-                    (!first_dependency && dependency <= previous_dependency))
-                    return Result<HydratedCandidate>::failure(
-                        malformed("snapshot artifact dependency is invalid"));
-                first_dependency = false;
-                previous_dependency = dependency;
-                dependencies.push_back(data.jobs[static_cast<std::size_t>(dependency)].job);
-            }
-            std::vector<std::string> paths;
-            for (const std::uint64_t file : job.files) {
-                if (file >= data.files.size())
-                    return Result<HydratedCandidate>::failure(
-                        malformed("snapshot artifact file index is out of range"));
-                const std::string& path = data.files[static_cast<std::size_t>(file)].path;
-                paths.push_back(path);
-                referenced_paths.insert(path);
-            }
-            const EncodedResultBlock& block = job.block;
-            if (block.offset > results_bytes.size() ||
-                block.packed_size > results_bytes.size() - block.offset ||
-                block.type_index >= std::variant_size_v<producer::OperationResult> ||
-                (block.method != 0 && block.method != 8))
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot result block range is invalid"));
-            const auto packed = results_bytes.subspan(static_cast<std::size_t>(block.offset),
-                                                      static_cast<std::size_t>(block.packed_size));
-            if (checksum(packed) != block.packed_crc32)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot result block checksum is invalid"));
-            EncodedResultBlock owned = block;
-            owned.owner = results_buffer.value();
-            auto fact = std::make_shared<const ArtifactFact>(
-                ArtifactFact::restored(job.job, std::move(dependencies), std::move(paths), owned));
-            state.facts.emplace(job.job, std::move(fact));
-        }
+        PORTEMON_RETURN_IF_ERROR(hydrate_jobs(data, results_bytes, results_buffer.value(), state,
+                                              known_jobs, referenced_paths));
         if (referenced_paths.size() != state.entries.size())
             return Result<HydratedCandidate>::failure(
                 malformed("snapshot contains an unreferenced body"));
-        if (data.scopes) {
-            const auto& scopes = *data.scopes;
-            std::set<std::string> names;
-            bool canonical = true;
-            for (std::size_t i = 0; i < scopes.milestones.size(); ++i) {
-                const auto& [name, roots] = scopes.milestones[i];
-                canonical = canonical && !name.empty() && names.insert(name).second &&
-                            std::is_sorted(roots.begin(), roots.end()) &&
-                            std::adjacent_find(roots.begin(), roots.end()) == roots.end() &&
-                            (i == 0 || scopes.milestones[i - 1].first < name);
-            }
-            canonical = canonical &&
-                        std::is_sorted(scopes.complete.begin(), scopes.complete.end()) &&
-                        std::adjacent_find(scopes.complete.begin(), scopes.complete.end()) ==
-                            scopes.complete.end();
-            if (!canonical)
-                return Result<HydratedCandidate>::failure(malformed("snapshot scopes are invalid"));
-        }
-        if (data.first_play_scope) {
-            if (!data.scopes)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot first-play scope is invalid"));
-            const auto milestone = std::find_if(
-                data.scopes->milestones.begin(), data.scopes->milestones.end(),
-                [&data](const auto& item) { return item.first == *data.first_play_scope; });
-            if (milestone == data.scopes->milestones.end() ||
-                !std::all_of(milestone->second.begin(), milestone->second.end(),
-                             [&known_jobs](const producer::JobRef& root) {
-                                 return known_jobs.contains(root);
-                             }))
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot first-play scope is not ready"));
-        }
+        PORTEMON_RETURN_IF_ERROR(validate_snapshot_scopes(data, known_jobs));
         return Result<HydratedCandidate>::success(
             HydratedCandidate{GenerationStore::from_state(std::move(state)), data.revision,
                               data.scopes, data.first_play_scope});

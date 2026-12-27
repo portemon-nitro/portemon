@@ -65,6 +65,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -130,334 +131,240 @@ decompress_g2d_source(storage::ImmutableBuffer bytes, Lz10Mode mode,
     return std::move(builder).seal();
 }
 
-Result<Operation> decode_operation(const std::string& name, const InputValue& sources,
-                                   const InputValue& parameters, const InputValue& outputs) {
-    if (name == "emit.bytes") {
-        auto output = decode_output(outputs, "file");
-        if (!output)
-            return Result<Operation>::failure(output.error());
-        if (!exact_fields(sources, {"bytes"}) || !empty_record(parameters)) {
-            return Result<Operation>::failure(
-                invalid("emit.bytes sources or parameters are invalid"));
-        }
-        const InputValue* bytes = field(sources.as_table(), "bytes");
-        if (bytes == nullptr || !bytes->is_bytes() || !bytes->as_bytes()) {
-            return Result<Operation>::failure(
-                invalid("emit.bytes requires an immutable byte owner"));
-        }
-        return Result<Operation>::success(
-            Operation{EmitBytes{bytes->as_bytes(), std::move(output).value()}});
+namespace {
+
+Result<Operation> decode_emit_bytes(const InputValue& sources, const InputValue& parameters,
+                                    const InputValue& outputs) {
+    auto output = decode_output(outputs, "file");
+    if (!output)
+        return Result<Operation>::failure(output.error());
+    if (!exact_fields(sources, {"bytes"}) || !empty_record(parameters)) {
+        return Result<Operation>::failure(invalid("emit.bytes sources or parameters are invalid"));
     }
-    if (name == "emit.lua_data") {
-        auto output = decode_output(outputs, "file");
-        if (!output)
-            return Result<Operation>::failure(output.error());
-        if (!empty_record(sources) || !exact_fields(parameters, {"value"})) {
-            return Result<Operation>::failure(
-                invalid("emit.lua_data sources or parameters are invalid"));
-        }
-        const InputValue* value = field(parameters.as_table(), "value");
-        if (value == nullptr)
-            return Result<Operation>::failure(invalid("emit.lua_data value is missing"));
-        auto literal = decode_plain_literal(*value);
-        if (!literal)
-            return Result<Operation>::failure(literal.error());
-        return Result<Operation>::success(
-            Operation{EmitLuaData{std::move(literal).value(), std::move(output).value()}});
+    const InputValue* bytes = field(sources.as_table(), "bytes");
+    if (bytes == nullptr || !bytes->is_bytes() || !bytes->as_bytes()) {
+        return Result<Operation>::failure(invalid("emit.bytes requires an immutable byte owner"));
     }
-    if (name == "emit.bundle") {
-        if (!empty_record(sources) || !empty_record(parameters) || !outputs.is_table() ||
-            outputs.as_table().keys.empty()) {
-            return Result<Operation>::failure(
-                invalid("emit.bundle sources, parameters or outputs are invalid"));
-        }
-        std::vector<BundleOutput> bundle_outputs;
-        std::set<std::pair<std::string, std::string>> paths;
-        const auto& output_table = outputs.as_table();
-        for (std::size_t index = 0; index < output_table.keys.size(); ++index) {
-            const auto* role = std::get_if<std::string>(&output_table.keys[index]);
-            if (role == nullptr || role->empty())
-                return Result<Operation>::failure(invalid("emit.bundle output role is invalid"));
-            const InputValue* binding = field(outputs.as_table(), *role);
-            std::string binding_kind;
-            if (binding != nullptr && exact_fields(*binding, {"kind", "directory", "suffix"}) &&
-                input_string(field(binding->as_table(), "kind"), binding_kind) &&
-                binding_kind == "id") {
-                SelectorIdOutput id_output;
-                if (!input_string(field(binding->as_table(), "directory"), id_output.directory) ||
-                    !input_string(field(binding->as_table(), "suffix"), id_output.suffix) ||
-                    !(id_output.directory.starts_with("assets/generated/") ||
-                      id_output.directory.starts_with("data/generated/")) ||
-                    !id_output.directory.ends_with('/') || id_output.suffix.empty() ||
-                    id_output.suffix.front() != '.' ||
-                    id_output.suffix.find('/') != std::string::npos)
-                    return Result<Operation>::failure(
-                        invalid("emit.bundle id output binding is invalid"));
-                if (!paths.insert({id_output.directory, id_output.suffix}).second)
-                    return Result<Operation>::failure(
-                        invalid("emit.bundle output paths must be unique"));
-                bundle_outputs.push_back({*role, "", id_output});
-                continue;
-            }
-            auto file_output = decode_named_file_output(outputs, *role);
-            if (!file_output)
-                return Result<Operation>::failure(file_output.error());
-            if (!paths.insert({file_output.value().path, ""}).second)
+    return Result<Operation>::success(
+        Operation{EmitBytes{bytes->as_bytes(), std::move(output).value()}});
+}
+
+Result<Operation> decode_emit_lua_data(const InputValue& sources, const InputValue& parameters,
+                                       const InputValue& outputs) {
+    auto output = decode_output(outputs, "file");
+    if (!output)
+        return Result<Operation>::failure(output.error());
+    if (!empty_record(sources) || !exact_fields(parameters, {"value"})) {
+        return Result<Operation>::failure(
+            invalid("emit.lua_data sources or parameters are invalid"));
+    }
+    const InputValue* value = field(parameters.as_table(), "value");
+    if (value == nullptr)
+        return Result<Operation>::failure(invalid("emit.lua_data value is missing"));
+    auto literal = decode_plain_literal(*value);
+    if (!literal)
+        return Result<Operation>::failure(literal.error());
+    return Result<Operation>::success(
+        Operation{EmitLuaData{std::move(literal).value(), std::move(output).value()}});
+}
+
+Result<Operation> decode_emit_bundle(const InputValue& sources, const InputValue& parameters,
+                                     const InputValue& outputs) {
+    if (!empty_record(sources) || !empty_record(parameters) || !outputs.is_table() ||
+        outputs.as_table().keys.empty()) {
+        return Result<Operation>::failure(
+            invalid("emit.bundle sources, parameters or outputs are invalid"));
+    }
+    std::vector<BundleOutput> bundle_outputs;
+    std::set<std::pair<std::string, std::string>> paths;
+    const auto& output_table = outputs.as_table();
+    for (std::size_t index = 0; index < output_table.keys.size(); ++index) {
+        const auto* role = std::get_if<std::string>(&output_table.keys[index]);
+        if (role == nullptr || role->empty())
+            return Result<Operation>::failure(invalid("emit.bundle output role is invalid"));
+        const InputValue* binding = field(outputs.as_table(), *role);
+        std::string binding_kind;
+        if (binding != nullptr && exact_fields(*binding, {"kind", "directory", "suffix"}) &&
+            input_string(field(binding->as_table(), "kind"), binding_kind) &&
+            binding_kind == "id") {
+            SelectorIdOutput id_output;
+            if (!input_string(field(binding->as_table(), "directory"), id_output.directory) ||
+                !input_string(field(binding->as_table(), "suffix"), id_output.suffix) ||
+                !(id_output.directory.starts_with("assets/generated/") ||
+                  id_output.directory.starts_with("data/generated/")) ||
+                !id_output.directory.ends_with('/') || id_output.suffix.empty() ||
+                id_output.suffix.front() != '.' || id_output.suffix.find('/') != std::string::npos)
+                return Result<Operation>::failure(
+                    invalid("emit.bundle id output binding is invalid"));
+            if (!paths.insert({id_output.directory, id_output.suffix}).second)
                 return Result<Operation>::failure(
                     invalid("emit.bundle output paths must be unique"));
-            bundle_outputs.push_back({*role, file_output.value().path, std::nullopt});
+            bundle_outputs.push_back({*role, "", id_output});
+            continue;
         }
-        std::sort(bundle_outputs.begin(), bundle_outputs.end(),
-                  [](const BundleOutput& left, const BundleOutput& right) {
-                      return left.role < right.role;
-                  });
-        return Result<Operation>::success(Operation{EmitBundle{std::move(bundle_outputs)}});
+        auto file_output = decode_named_file_output(outputs, *role);
+        if (!file_output)
+            return Result<Operation>::failure(file_output.error());
+        if (!paths.insert({file_output.value().path, ""}).second)
+            return Result<Operation>::failure(invalid("emit.bundle output paths must be unique"));
+        bundle_outputs.push_back({*role, file_output.value().path, std::nullopt});
     }
-    if (name == "raster.compose") {
-        return decode_raster_compose(sources, parameters, outputs);
-    }
-    if (name == "raster.metrics") {
-        return decode_raster_metrics(sources, parameters, outputs);
-    }
-    if (name == "raster.pack") {
-        return decode_raster_pack(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.screen") {
-        return decode_g2d_screen(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.tile_grid") {
-        return decode_g2d_tile_grid(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.cell") {
-        return decode_g2d_cell(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.cell_bank") {
-        return decode_g2d_cell_bank(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.archive_scan") {
-        return decode_g2d_archive_scan(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.tiles") {
-        return decode_g2d_tiles(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.animation") {
-        return decode_g2d_animation(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.column_frames") {
-        return decode_g2d_column_frames(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.palette") {
-        return decode_g2d_palette(sources, parameters, outputs);
-    }
-    if (name == "hgss.message_entries") {
-        return decode_message_entries(sources, parameters, outputs);
-    }
-    if (name == "hgss.source_facts") {
-        return decode_source_facts(sources, parameters, outputs);
-    }
-    if (name == "nitro.spl.particles") {
-        if (!exact_fields(sources, {"source"}) ||
-            !optional_fields(parameters, {"emitterCount", "shape", "embedPixels"}, {}))
+    std::sort(
+        bundle_outputs.begin(), bundle_outputs.end(),
+        [](const BundleOutput& left, const BundleOutput& right) { return left.role < right.role; });
+    return Result<Operation>::success(Operation{EmitBundle{std::move(bundle_outputs)}});
+}
+
+Result<Operation> decode_spl_particles(const InputValue& sources, const InputValue& parameters,
+                                       const InputValue& outputs) {
+    if (!exact_fields(sources, {"source"}) ||
+        !optional_fields(parameters, {"emitterCount", "shape", "embedPixels"}, {}))
+        return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
+    SplParticlesOperation operation;
+    const InputValue* embed_value = field(parameters.as_table(), "embedPixels");
+    if (embed_value != nullptr) {
+        if (!embed_value->is_boolean())
             return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
-        SplParticlesOperation operation;
-        const InputValue* embed_value = field(parameters.as_table(), "embedPixels");
-        if (embed_value != nullptr) {
-            if (!embed_value->is_boolean())
-                return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
-            operation.embed_pixels = embed_value->as_boolean();
-        }
-        if (operation.embed_pixels && field(parameters.as_table(), "shape") != nullptr)
+        operation.embed_pixels = embed_value->as_boolean();
+    }
+    if (operation.embed_pixels && field(parameters.as_table(), "shape") != nullptr)
+        return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
+    if (operation.embed_pixels) {
+        if (!empty_record(outputs))
             return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
-        if (operation.embed_pixels) {
-            if (!empty_record(outputs))
-                return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
-        } else {
-            if (!exact_fields(outputs, {"textures"}))
-                return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
-            const InputValue* binding = field(outputs.as_table(), "textures");
-            if (binding == nullptr ||
-                !optional_fields(*binding, {"kind", "directory", "suffix", "minDigits", "idBase"},
-                                 {"kind", "directory", "suffix", "minDigits"}))
-                return Result<Operation>::failure(
-                    invalid("SPL particle texture binding is invalid"));
-            const auto& binding_table = binding->as_table();
-            const InputValue* kind = field(binding_table, "kind");
-            std::uint32_t min_digits = 0;
-            std::uint32_t id_base = 0;
-            if (kind == nullptr || !kind->is_string() || kind->as_string() != "id" ||
-                !input_string(field(binding_table, "directory"), operation.textures.directory) ||
-                !input_string(field(binding_table, "suffix"), operation.textures.suffix) ||
-                !input_u32(field(binding_table, "minDigits"), min_digits) || min_digits > 10U)
-                return Result<Operation>::failure(
-                    invalid("SPL particle texture binding is invalid"));
-            if (const InputValue* base_value = field(binding_table, "idBase")) {
-                if (!input_u32(base_value, id_base) || id_base > 4096U)
-                    return Result<Operation>::failure(
-                        invalid("SPL particle texture binding is invalid"));
-            }
-            operation.textures.min_digits = static_cast<std::uint8_t>(min_digits);
-            operation.textures.id_base = id_base;
-            if (!valid_generated_file_path(operation.textures.directory + std::to_string(id_base) +
-                                           operation.textures.suffix))
+    } else {
+        if (!exact_fields(outputs, {"textures"}))
+            return Result<Operation>::failure(invalid("SPL particle inputs are invalid"));
+        const InputValue* binding = field(outputs.as_table(), "textures");
+        if (binding == nullptr ||
+            !optional_fields(*binding, {"kind", "directory", "suffix", "minDigits", "idBase"},
+                             {"kind", "directory", "suffix", "minDigits"}))
+            return Result<Operation>::failure(invalid("SPL particle texture binding is invalid"));
+        const auto& binding_table = binding->as_table();
+        const InputValue* kind = field(binding_table, "kind");
+        std::uint32_t min_digits = 0;
+        std::uint32_t id_base = 0;
+        if (kind == nullptr || !kind->is_string() || kind->as_string() != "id" ||
+            !input_string(field(binding_table, "directory"), operation.textures.directory) ||
+            !input_string(field(binding_table, "suffix"), operation.textures.suffix) ||
+            !input_u32(field(binding_table, "minDigits"), min_digits) || min_digits > 10U)
+            return Result<Operation>::failure(invalid("SPL particle texture binding is invalid"));
+        if (const InputValue* base_value = field(binding_table, "idBase")) {
+            if (!input_u32(base_value, id_base) || id_base > 4096U)
                 return Result<Operation>::failure(
                     invalid("SPL particle texture binding is invalid"));
         }
-        if (const InputValue* count_value = field(parameters.as_table(), "emitterCount")) {
-            std::uint32_t emitter_count = 0;
-            if (!input_u32(count_value, emitter_count) || emitter_count == 0U ||
-                emitter_count > 4096U)
-                return Result<Operation>::failure(invalid("SPL particle emitter count is invalid"));
-            operation.emitter_count = emitter_count;
-        }
-        if (const InputValue* shape_value = field(parameters.as_table(), "shape")) {
-            if (!shape_value->is_string() ||
-                (shape_value->as_string() != "staged" && shape_value->as_string() != "plain"))
-                return Result<Operation>::failure(invalid("SPL particle shape is invalid"));
-            operation.staged_shape = shape_value->as_string() == "staged";
-        }
-        auto source = decode_raster_source(*field(sources.as_table(), "source"));
-        if (!source)
-            return Result<Operation>::failure(source.error());
-        operation.source = std::move(source).value();
-        return Result<Operation>::success(Operation{std::move(operation)});
+        operation.textures.min_digits = static_cast<std::uint8_t>(min_digits);
+        operation.textures.id_base = id_base;
+        if (!valid_generated_file_path(operation.textures.directory + std::to_string(id_base) +
+                                       operation.textures.suffix))
+            return Result<Operation>::failure(invalid("SPL particle texture binding is invalid"));
     }
-    if (name == "nitro.g2d.picture_tracks") {
-        return decode_g2d_picture_tracks(sources, parameters, outputs);
+    if (const InputValue* count_value = field(parameters.as_table(), "emitterCount")) {
+        std::uint32_t emitter_count = 0;
+        if (!input_u32(count_value, emitter_count) || emitter_count == 0U || emitter_count > 4096U)
+            return Result<Operation>::failure(invalid("SPL particle emitter count is invalid"));
+        operation.emitter_count = emitter_count;
     }
-    if (name == "hgss.follower_model_textures") {
-        return decode_follower_model_textures(sources, parameters, outputs);
+    if (const InputValue* shape_value = field(parameters.as_table(), "shape")) {
+        if (!shape_value->is_string() ||
+            (shape_value->as_string() != "staged" && shape_value->as_string() != "plain"))
+            return Result<Operation>::failure(invalid("SPL particle shape is invalid"));
+        operation.staged_shape = shape_value->as_string() == "staged";
     }
-    if (name == "hgss.easy_chat_data") {
-        return decode_easy_chat_data(sources, parameters, outputs);
-    }
-    if (name == "hgss.pokedex_data") {
-        return decode_pokedex_data(sources, parameters, outputs);
-    }
-    if (name == "hgss.phonebook") {
-        return decode_phonebook(sources, parameters, outputs);
-    }
-    if (name == "hgss.overlay_words") {
-        return decode_overlay_words(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.resdat_validate") {
-        return decode_g2d_resdat_validate(sources, parameters, outputs);
-    }
-    if (name == "raster.indexed_highlights") {
-        return decode_raster_indexed_highlights(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.animation_metadata") {
-        return decode_g2d_animation_metadata(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.resdat_frames") {
-        return decode_g2d_resdat_frames(sources, parameters, outputs);
-    }
-    if (name == "nitro.g3d.model") {
-        return decode_g3d_model(sources, parameters, outputs);
-    }
-    if (name == "nitro.g3d.pattern_model") {
-        return decode_pattern_model(sources, parameters, outputs);
-    }
-    if (name == "hgss.building_model") {
-        return decode_building_model(sources, parameters, outputs);
-    }
-    if (name == "hgss.source_plan") {
-        return decode_source_plan(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_cell_index") {
-        return decode_field_cell_index(sources, parameters, outputs);
-    }
-    if (name == "hgss.world_catalog") {
-        return decode_world_catalog(sources, parameters, outputs);
-    }
-    if (name == "hgss.map") {
-        return decode_map(sources, parameters, outputs);
-    }
-    if (name == "hgss.map_data") {
-        return decode_map_data(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_camera") {
-        return decode_field_camera(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_emotes") {
-        return decode_field_emotes(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_cell") {
-        return decode_field_cell(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_font") {
-        return decode_field_font(sources, parameters, outputs);
-    }
-    if (name == "hgss.message_bank") {
-        return decode_message_bank(sources, parameters, outputs);
-    }
-    if (name == "hgss.audio_bank") {
-        return decode_audio_bank(sources, parameters, outputs);
-    }
-    if (name == "hgss.audio_catalog") {
-        return decode_audio_catalog(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_catalog") {
-        return decode_mon_catalog(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_layout") {
-        return decode_mon_layout(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_icon_visual") {
-        return decode_mon_icon_visual(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_portrait_visual") {
-        return decode_mon_portrait_visual(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_indexed_portrait") {
-        return decode_mon_indexed_portrait(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_footprint_atlas") {
-        return decode_mon_footprint_atlas(sources, parameters, outputs);
-    }
-    if (name == "hgss.mon_page_pack") {
-        return decode_mon_page_pack(sources, parameters, outputs);
-    }
-    if (name == "hgss.items") {
-        return decode_items(sources, parameters, outputs);
-    }
-    if (name == "hgss.pokemon_care") {
-        return decode_pokemon_care(sources, parameters, outputs);
-    }
-    if (name == "hgss.follower_interactions") {
-        return decode_follower_interactions(sources, parameters, outputs);
-    }
-    if (name == "hgss.field_actor_visuals") {
-        return decode_field_actor_visuals(sources, parameters, outputs);
-    }
-    if (name == "hgss.startup_loader_visuals") {
-        return decode_field_actor_loader_visuals(sources, parameters, outputs);
-    }
-    if (name == "hgss.encounters") {
-        return decode_encounters(sources, parameters, outputs);
-    }
-    if (name == "hgss.battle_data") {
-        return decode_battle_data(sources, parameters, outputs);
-    }
-    if (name == "hgss.trainers") {
-        return decode_trainers(sources, parameters, outputs);
-    }
-    if (name == "hgss.battle_effect") {
-        return decode_battle_effect(sources, parameters, outputs);
-    }
-    if (name == "hgss.battle_scene") {
-        return decode_battle_scene(sources, parameters, outputs);
-    }
-    if (name == "nitro.g2d.catalog_resource") {
-        return decode_g2d_catalog_resource(sources, parameters, outputs);
-    }
-    if (name == "hgss.audio_summary") {
-        return decode_audio_summary(sources, parameters, outputs);
-    }
-    if (name == "hgss.script_member") {
-        return decode_script_member(sources, parameters, outputs);
-    }
-    if (name == "hgss.script_summary") {
-        return decode_script_summary(sources, parameters, outputs);
+    auto source = decode_raster_source(*field(sources.as_table(), "source"));
+    if (!source)
+        return Result<Operation>::failure(source.error());
+    operation.source = std::move(source).value();
+    return Result<Operation>::success(Operation{std::move(operation)});
+}
+using OperationDecoder = Result<Operation> (*)(const InputValue&, const InputValue&,
+                                               const InputValue&);
+struct NamedOperationDecoder final {
+    std::string_view name;
+    OperationDecoder decode;
+};
+// Every operation whose decoder is a plain forwarding call. The four
+// inline decoders above (emit.*, SPL particles) keep their own arms
+// in decode_operation below.
+constexpr std::array<NamedOperationDecoder, 60> k_named_operation_decoders{{
+    {"raster.compose", &decode_raster_compose},
+    {"raster.metrics", &decode_raster_metrics},
+    {"raster.pack", &decode_raster_pack},
+    {"nitro.g2d.screen", &decode_g2d_screen},
+    {"nitro.g2d.tile_grid", &decode_g2d_tile_grid},
+    {"nitro.g2d.cell", &decode_g2d_cell},
+    {"nitro.g2d.cell_bank", &decode_g2d_cell_bank},
+    {"nitro.g2d.archive_scan", &decode_g2d_archive_scan},
+    {"nitro.g2d.tiles", &decode_g2d_tiles},
+    {"nitro.g2d.animation", &decode_g2d_animation},
+    {"nitro.g2d.column_frames", &decode_g2d_column_frames},
+    {"nitro.g2d.palette", &decode_g2d_palette},
+    {"hgss.message_entries", &decode_message_entries},
+    {"hgss.source_facts", &decode_source_facts},
+    {"nitro.g2d.picture_tracks", &decode_g2d_picture_tracks},
+    {"hgss.follower_model_textures", &decode_follower_model_textures},
+    {"hgss.easy_chat_data", &decode_easy_chat_data},
+    {"hgss.pokedex_data", &decode_pokedex_data},
+    {"hgss.phonebook", &decode_phonebook},
+    {"hgss.overlay_words", &decode_overlay_words},
+    {"nitro.g2d.resdat_validate", &decode_g2d_resdat_validate},
+    {"raster.indexed_highlights", &decode_raster_indexed_highlights},
+    {"nitro.g2d.animation_metadata", &decode_g2d_animation_metadata},
+    {"nitro.g2d.resdat_frames", &decode_g2d_resdat_frames},
+    {"nitro.g3d.model", &decode_g3d_model},
+    {"nitro.g3d.pattern_model", &decode_pattern_model},
+    {"hgss.building_model", &decode_building_model},
+    {"hgss.source_plan", &decode_source_plan},
+    {"hgss.field_cell_index", &decode_field_cell_index},
+    {"hgss.world_catalog", &decode_world_catalog},
+    {"hgss.map", &decode_map},
+    {"hgss.map_data", &decode_map_data},
+    {"hgss.field_camera", &decode_field_camera},
+    {"hgss.field_emotes", &decode_field_emotes},
+    {"hgss.field_cell", &decode_field_cell},
+    {"hgss.field_font", &decode_field_font},
+    {"hgss.message_bank", &decode_message_bank},
+    {"hgss.audio_bank", &decode_audio_bank},
+    {"hgss.audio_catalog", &decode_audio_catalog},
+    {"hgss.mon_catalog", &decode_mon_catalog},
+    {"hgss.mon_layout", &decode_mon_layout},
+    {"hgss.mon_icon_visual", &decode_mon_icon_visual},
+    {"hgss.mon_portrait_visual", &decode_mon_portrait_visual},
+    {"hgss.mon_indexed_portrait", &decode_mon_indexed_portrait},
+    {"hgss.mon_footprint_atlas", &decode_mon_footprint_atlas},
+    {"hgss.mon_page_pack", &decode_mon_page_pack},
+    {"hgss.items", &decode_items},
+    {"hgss.pokemon_care", &decode_pokemon_care},
+    {"hgss.follower_interactions", &decode_follower_interactions},
+    {"hgss.field_actor_visuals", &decode_field_actor_visuals},
+    {"hgss.startup_loader_visuals", &decode_field_actor_loader_visuals},
+    {"hgss.encounters", &decode_encounters},
+    {"hgss.battle_data", &decode_battle_data},
+    {"hgss.trainers", &decode_trainers},
+    {"hgss.battle_effect", &decode_battle_effect},
+    {"hgss.battle_scene", &decode_battle_scene},
+    {"nitro.g2d.catalog_resource", &decode_g2d_catalog_resource},
+    {"hgss.audio_summary", &decode_audio_summary},
+    {"hgss.script_member", &decode_script_member},
+    {"hgss.script_summary", &decode_script_summary},
+}};
+
+} // namespace
+
+Result<Operation> decode_operation(const std::string& name, const InputValue& sources,
+                                   const InputValue& parameters, const InputValue& outputs) {
+    if (name == "emit.bytes")
+        return decode_emit_bytes(sources, parameters, outputs);
+    if (name == "emit.lua_data")
+        return decode_emit_lua_data(sources, parameters, outputs);
+    if (name == "emit.bundle")
+        return decode_emit_bundle(sources, parameters, outputs);
+    if (name == "nitro.spl.particles")
+        return decode_spl_particles(sources, parameters, outputs);
+    for (const NamedOperationDecoder& decoder : k_named_operation_decoders) {
+        if (name == decoder.name)
+            return decoder.decode(sources, parameters, outputs);
     }
     return Result<Operation>::failure(invalid("operation name is unknown"));
 }
@@ -695,8 +602,30 @@ Result<OperationSelector> validate_selector(const Operation& operation,
     return Result<OperationSelector>::success(OperationSelector{});
 }
 
-Result<std::monostate> validate_operation_result(const Operation& operation,
-                                                 const OperationResult& result) {
+namespace {
+
+Result<std::monostate> validate_bundle_definition_result(const OperationResult& result) {
+    const auto* bundle_result = std::get_if<BundleDefinitionResult>(&result);
+    if (bundle_result == nullptr || !is_lower_hex(bundle_result->definition_digest, 64U))
+        return Result<std::monostate>::failure(invalid("bundle definition result is required"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_spl_particles_result(const OperationResult& result) {
+    const auto* spl_result = std::get_if<SplParticlesResult>(&result);
+    bool valid =
+        spl_result != nullptr &&
+        (spl_result->texture_sha1s.empty() ||
+         spl_result->texture_sha1s.size() == spl_result->texture_paths.size()) &&
+        std::all_of(spl_result->texture_paths.begin(), spl_result->texture_paths.end(),
+                    [](const std::string& path) { return valid_generated_file_path(path); });
+    if (!valid)
+        return Result<std::monostate>::failure(invalid("spl particles result is invalid"));
+    return Result<std::monostate>::success();
+}
+
+std::optional<Result<std::monostate>>
+validate_operation_result_primary(const Operation& operation, const OperationResult& result) {
     if (std::holds_alternative<SourcePlan>(operation)) {
         return validate_source_plan_result(result);
     }
@@ -724,11 +653,7 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
         return validate_script_summary_result(result);
     }
     if (std::holds_alternative<EmitBundle>(operation)) {
-        const auto* bundle_result = std::get_if<BundleDefinitionResult>(&result);
-        const auto digest_valid = [](std::string_view value) { return is_lower_hex(value, 64U); };
-        if (bundle_result == nullptr || !digest_valid(bundle_result->definition_digest))
-            return Result<std::monostate>::failure(invalid("bundle definition result is required"));
-        return Result<std::monostate>::success();
+        return validate_bundle_definition_result(result);
     }
     if (std::holds_alternative<PokemonCareOperation>(operation)) {
         return validate_pokemon_care_result(std::get<PokemonCareOperation>(operation), result);
@@ -755,6 +680,15 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
         return validate_field_actor_loader_visuals_result(
             std::get<FieldActorLoaderVisualsOperation>(operation), result);
     }
+    return std::nullopt;
+}
+
+} // namespace
+
+Result<std::monostate> validate_operation_result(const Operation& operation,
+                                                 const OperationResult& result) {
+    if (auto primary = validate_operation_result_primary(operation, result); primary)
+        return *primary;
     if (const auto* pokedex_operation = std::get_if<PokedexDataOperation>(&operation)) {
         return validate_pokedex_data_result(*pokedex_operation, result);
     }
@@ -817,16 +751,7 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
         return validate_phonebook_result(result);
     }
     if (std::holds_alternative<SplParticlesOperation>(operation)) {
-        const auto* spl_result = std::get_if<SplParticlesResult>(&result);
-        bool valid =
-            spl_result != nullptr &&
-            (spl_result->texture_sha1s.empty() ||
-             spl_result->texture_sha1s.size() == spl_result->texture_paths.size()) &&
-            std::all_of(spl_result->texture_paths.begin(), spl_result->texture_paths.end(),
-                        [](const std::string& path) { return valid_generated_file_path(path); });
-        if (!valid)
-            return Result<std::monostate>::failure(invalid("spl particles result is invalid"));
-        return Result<std::monostate>::success();
+        return validate_spl_particles_result(result);
     }
     if (const auto* overlay_operation = std::get_if<OverlayWordsOperation>(&operation)) {
         return validate_overlay_words_result(*overlay_operation, result);
@@ -919,15 +844,19 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     return validate_operation_result(operation, result);
 }
 
-Result<std::monostate> validate_source_inventory(const SourceInventory& inventory) {
-    const auto ids_are_canonical = [](const std::vector<std::uint32_t>& ids) {
-        return std::is_sorted(ids.begin(), ids.end()) &&
-               std::adjacent_find(ids.begin(), ids.end()) == ids.end();
-    };
-    const auto cell_less = [](const SourceCellSelector& left, const SourceCellSelector& right) {
-        return left.matrix_member_id < right.matrix_member_id ||
-               (left.matrix_member_id == right.matrix_member_id && left.index < right.index);
-    };
+namespace {
+
+bool source_ids_are_canonical(const std::vector<std::uint32_t>& ids) {
+    return std::is_sorted(ids.begin(), ids.end()) &&
+           std::adjacent_find(ids.begin(), ids.end()) == ids.end();
+}
+
+bool source_cell_less(const SourceCellSelector& left, const SourceCellSelector& right) {
+    return left.matrix_member_id < right.matrix_member_id ||
+           (left.matrix_member_id == right.matrix_member_id && left.index < right.index);
+}
+
+Result<std::monostate> validate_source_script_identity(const SourceInventory& inventory) {
     const bool has_script_identity = !inventory.script_generation_key.empty() ||
                                      !inventory.script_marker.empty() ||
                                      !inventory.script_member_schema.empty();
@@ -955,14 +884,23 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
          inventory.script_member_schema != schema_ids::script_member_schema))
         return Result<std::monostate>::failure(
             invalid("source inventory script identity is invalid"));
-    if (!ids_are_canonical(inventory.map_ids) || !ids_are_canonical(inventory.message_bank_ids) ||
-        !ids_are_canonical(inventory.map_data_ids) ||
-        !ids_are_canonical(inventory.script_member_ids) ||
-        !ids_are_canonical(inventory.skipped_script_member_ids) ||
-        !ids_are_canonical(inventory.audio_bank_ids) ||
-        !std::is_sorted(inventory.cells.begin(), inventory.cells.end(), cell_less) ||
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_canonical_ids(const SourceInventory& inventory) {
+    if (!source_ids_are_canonical(inventory.map_ids) ||
+        !source_ids_are_canonical(inventory.message_bank_ids) ||
+        !source_ids_are_canonical(inventory.map_data_ids) ||
+        !source_ids_are_canonical(inventory.script_member_ids) ||
+        !source_ids_are_canonical(inventory.skipped_script_member_ids) ||
+        !source_ids_are_canonical(inventory.audio_bank_ids) ||
+        !std::is_sorted(inventory.cells.begin(), inventory.cells.end(), source_cell_less) ||
         std::adjacent_find(inventory.cells.begin(), inventory.cells.end()) != inventory.cells.end())
         return Result<std::monostate>::failure(invalid("source inventory IDs are not canonical"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_cell_index(const SourceInventory& inventory) {
     std::optional<std::uint32_t> previous_matrix;
     for (const SourceCellMatrix& matrix : inventory.cell_index) {
         if ((previous_matrix && matrix.matrix_member_id <= *previous_matrix) || matrix.width == 0 ||
@@ -977,7 +915,7 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
         std::optional<std::uint32_t> previous_cell;
         for (const SourceCellDescriptor& cell : matrix.cells) {
             if (cell.selector.matrix_member_id != matrix.matrix_member_id ||
-                cell.selector.index >= matrix.width * matrix.height ||
+                cell.selector.index >= static_cast<std::uint64_t>(matrix.width) * matrix.height ||
                 (previous_cell && cell.selector.index <= *previous_cell) ||
                 cell.x != cell.selector.index % matrix.width ||
                 cell.z != cell.selector.index / matrix.width || cell.altitude > 255 ||
@@ -1003,9 +941,10 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
                     !variant.headerless;
                 const std::uint32_t slot = (variant.z - 1U) * 3U + (variant.x - 1U);
                 variants_valid = variants_valid && shape_valid &&
-                                 variant.selector.index == base_count +
-                                                               slot * safari_area_type_count +
-                                                               variant.area_type.value_or(0) &&
+                                 variant.selector.index ==
+                                     base_count +
+                                         static_cast<std::uint64_t>(slot) * safari_area_type_count +
+                                         variant.area_type.value_or(0) &&
                                  variant.land_data_member_id ==
                                      safari_first_land_member + variant.area_type.value_or(0) &&
                                  (!previous_variant || variant.selector.index > *previous_variant);
@@ -1017,17 +956,26 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
         }
         previous_matrix = matrix.matrix_member_id;
     }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_selected_cells(const SourceInventory& inventory) {
     std::vector<SourceCellSelector> indexed_cells;
     for (const SourceCellMatrix& matrix : inventory.cell_index) {
         for (const SourceCellDescriptor& cell : matrix.cells)
             indexed_cells.push_back(cell.selector);
     }
-    std::sort(indexed_cells.begin(), indexed_cells.end(), cell_less);
+    std::sort(indexed_cells.begin(), indexed_cells.end(), source_cell_less);
     if (!std::all_of(inventory.cells.begin(), inventory.cells.end(), [&](const auto& cell) {
-            return std::binary_search(indexed_cells.begin(), indexed_cells.end(), cell, cell_less);
+            return std::binary_search(indexed_cells.begin(), indexed_cells.end(), cell,
+                                      source_cell_less);
         }))
         return Result<std::monostate>::failure(
             invalid("source inventory selected cell is absent from its index"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_script_members(const SourceInventory& inventory) {
     if (inventory.script_members.size() != inventory.script_member_ids.size())
         return Result<std::monostate>::failure(
             invalid("source inventory script member projection is incomplete"));
@@ -1054,6 +1002,10 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
                     }))
         return Result<std::monostate>::failure(
             invalid("source inventory script member is both used and skipped"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_map_edges(const SourceInventory& inventory) {
     if (!std::is_sorted(
             inventory.map_cells.begin(), inventory.map_cells.end(),
             [](const auto& left, const auto& right) { return left.map_id < right.map_id; }) ||
@@ -1066,15 +1018,19 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
         if ((previous_map && map.map_id <= *previous_map) ||
             map.map_id != inventory.map_ids[index] ||
             !std::binary_search(inventory.map_ids.begin(), inventory.map_ids.end(), map.map_id) ||
-            !std::is_sorted(map.cells.begin(), map.cells.end(), cell_less) ||
+            !std::is_sorted(map.cells.begin(), map.cells.end(), source_cell_less) ||
             std::adjacent_find(map.cells.begin(), map.cells.end()) != map.cells.end() ||
             !std::all_of(map.cells.begin(), map.cells.end(), [&](const auto& cell) {
                 return std::binary_search(inventory.cells.begin(), inventory.cells.end(), cell,
-                                          cell_less);
+                                          source_cell_less);
             }))
             return Result<std::monostate>::failure(invalid("source inventory map edge is invalid"));
         previous_map = map.map_id;
     }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> validate_source_audio_and_exclusions(const SourceInventory& inventory) {
     const auto sequence_less = [](const SourceAudioSequence& left,
                                   const SourceAudioSequence& right) {
         return std::tie(left.sequence_id, left.symbol, left.bank_id) <
@@ -1109,6 +1065,24 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
         previous_excluded = map.map_id;
     }
     return Result<std::monostate>::success();
+}
+
+} // namespace
+
+Result<std::monostate> validate_source_inventory(const SourceInventory& inventory) {
+    if (auto valid = validate_source_script_identity(inventory); !valid)
+        return valid;
+    if (auto valid = validate_source_canonical_ids(inventory); !valid)
+        return valid;
+    if (auto valid = validate_source_cell_index(inventory); !valid)
+        return valid;
+    if (auto valid = validate_source_selected_cells(inventory); !valid)
+        return valid;
+    if (auto valid = validate_source_script_members(inventory); !valid)
+        return valid;
+    if (auto valid = validate_source_map_edges(inventory); !valid)
+        return valid;
+    return validate_source_audio_and_exclusions(inventory);
 }
 
 Result<std::monostate> validate_field_cell_result(const FieldCellResult& cell) {
@@ -1389,6 +1363,25 @@ validate_operation_result_paths(const OperationResult& result,
 // Overload-set dispatch over the closed operation variant: an
 // alternative without an arm below is a compile error, not a silent
 // fallthrough to the emit.bytes tail.
+template <typename T>
+inline constexpr bool operation_executor_first_group_v =
+    std::is_same_v<T, RasterComposeOperation> || std::is_same_v<T, RasterMetricsOperation> ||
+    std::is_same_v<T, RasterIndexedHighlightsOperation> || std::is_same_v<T, RasterPackOperation> ||
+    std::is_same_v<T, G3dModelOperation> || std::is_same_v<T, PatternModelOperation> ||
+    std::is_same_v<T, BuildingModelOperation> || std::is_same_v<T, G2dCellOperation> ||
+    std::is_same_v<T, G2dCellBankOperation> || std::is_same_v<T, G2dArchiveScanOperation> ||
+    std::is_same_v<T, G2dTilesOperation> || std::is_same_v<T, G2dColumnFramesOperation> ||
+    std::is_same_v<T, G2dAnimationOperation> || std::is_same_v<T, G2dAnimationMetadataOperation> ||
+    std::is_same_v<T, G2dResdatFramesOperation> || std::is_same_v<T, G2dPaletteOperation> ||
+    std::is_same_v<T, MessageEntriesOperation> || std::is_same_v<T, SourceFactsOperation> ||
+    std::is_same_v<T, OverlayWordsOperation> || std::is_same_v<T, FollowerModelTexturesOperation> ||
+    std::is_same_v<T, PictureTracksOperation> || std::is_same_v<T, PhonebookOperation> ||
+    std::is_same_v<T, ResdatValidateOperation> || std::is_same_v<T, MonCatalogOperation> ||
+    std::is_same_v<T, MonLayoutOperation> || std::is_same_v<T, MonIconVisualOperation> ||
+    std::is_same_v<T, MonPortraitVisualOperation> ||
+    std::is_same_v<T, MonIndexedPortraitOperation> ||
+    std::is_same_v<T, MonFootprintAtlasOperation> || std::is_same_v<T, MonPagePackOperation>;
+
 struct OperationExecutor final {
     const Operation& operation_;
     const JobRef& job_;
@@ -1400,6 +1393,7 @@ struct OperationExecutor final {
     std::string_view producer_fingerprint_;
     std::string_view version_id_;
     const BundleFinalize* finalize_;
+    const std::shared_ptr<const std::atomic<bool>>& cancelled_;
 
     [[nodiscard]] OperationExecutionContext context() {
         return OperationExecutionContext{operation_,
@@ -1411,7 +1405,8 @@ struct OperationExecutor final {
                                          selector_,
                                          producer_fingerprint_,
                                          version_id_,
-                                         finalize_};
+                                         finalize_,
+                                         cancelled_};
     }
 
     [[nodiscard]] Result<PreparedArtifact> pack_single(storage::ImmutableBuffer logical,
@@ -1561,7 +1556,8 @@ struct OperationExecutor final {
     }
 
     template <typename T>
-    [[nodiscard]] Result<PreparedArtifact> operator()(const T& configuration) {
+    [[nodiscard]] std::optional<Result<PreparedArtifact>>
+    dispatch_operation_first_group(const T& configuration) {
         using U = std::decay_t<T>;
         if constexpr (std::is_same_v<U, RasterComposeOperation>) {
             return execute_raster_compose(configuration, context());
@@ -1623,87 +1619,109 @@ struct OperationExecutor final {
             return execute_mon_footprint_atlas(configuration, context());
         } else if constexpr (std::is_same_v<U, MonPagePackOperation>) {
             return execute_mon_page_pack(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldCellIndexOperation>) {
-            return execute_field_cell_index(configuration, context());
-        } else if constexpr (std::is_same_v<U, WorldCatalogOperation>) {
-            return execute_world_catalog(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldFontOperation>) {
-            return execute_field_font(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldMessageBankOperation>) {
-            return execute_message_bank(configuration, context());
-        } else if constexpr (std::is_same_v<U, AudioCatalogOperation>) {
-            return execute_audio_catalog(configuration, context());
-        } else if constexpr (std::is_same_v<U, EasyChatDataOperation>) {
-            return execute_easy_chat_data(configuration, context());
-        } else if constexpr (std::is_same_v<U, PokedexDataOperation>) {
-            return execute_pokedex_data(configuration, context());
-        } else if constexpr (std::is_same_v<U, ItemsOperation>) {
-            return execute_items(configuration, context());
-        } else if constexpr (std::is_same_v<U, PokemonCareOperation>) {
-            return execute_pokemon_care(configuration, context());
-        } else if constexpr (std::is_same_v<U, FollowerInteractionsOperation>) {
-            return execute_follower_interactions(configuration, context());
-        } else if constexpr (std::is_same_v<U, BattleEffectOperation>) {
-            return execute_battle_effect(configuration, context());
-        } else if constexpr (std::is_same_v<U, BattleSceneOperation>) {
-            return execute_battle_scene(configuration, context());
-        } else if constexpr (std::is_same_v<U, G2dCatalogResourceOperation>) {
-            return execute_g2d_catalog_resource(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldActorVisualsOperation>) {
-            return execute_field_actor_visuals(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldActorLoaderVisualsOperation>) {
-            return execute_field_actor_loader_visuals(configuration, context());
-        } else if constexpr (std::is_same_v<U, EncountersOperation>) {
-            return execute_encounters(configuration, context());
-        } else if constexpr (std::is_same_v<U, BattleDataOperation>) {
-            return execute_battle_data(configuration, context());
-        } else if constexpr (std::is_same_v<U, TrainersOperation>) {
-            return execute_trainers(configuration, context());
-        } else if constexpr (std::is_same_v<U, AudioSummaryOperation>) {
-            return execute_audio_summary(configuration, context());
-        } else if constexpr (std::is_same_v<U, ScriptMemberOperation>) {
-            return execute_script_member(configuration, context());
-        } else if constexpr (std::is_same_v<U, ScriptSummaryOperation>) {
-            return execute_script_summary(configuration, context());
-        } else if constexpr (std::is_same_v<U, AudioBankOperation>) {
-            return execute_audio_bank(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldCameraOperation>) {
-            return execute_field_camera(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldEmotesOperation>) {
-            return execute_field_emotes(configuration, context());
-        } else if constexpr (std::is_same_v<U, MapDataOperation>) {
-            return execute_map_data(configuration, context());
-        } else if constexpr (std::is_same_v<U, FieldCellOperation>) {
-            return execute_field_cell(configuration, context());
-        } else if constexpr (std::is_same_v<U, MapOperation>) {
-            return execute_map(configuration, context());
-        } else if constexpr (std::is_same_v<U, SourcePlan>) {
-            return execute_source_plan(configuration, context());
-        } else if constexpr (std::is_same_v<U, G2dTileGrid>) {
-            return execute_g2d_tile_grid(configuration, context());
-        } else if constexpr (std::is_same_v<U, G2dScreen>) {
-            return execute_g2d_screen(configuration, context());
         } else {
-            static_assert(always_false_v<U>, "operation alternative needs an execution arm");
-            return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+            static_assert(!operation_executor_first_group_v<U>,
+                          "first-group dispatch fell through for a first-group operation");
+            return std::nullopt;
         }
+    }
+
+    template <typename T>
+    [[nodiscard]] Result<PreparedArtifact> dispatch_operation_second_group(const T& configuration) {
+        using U = std::decay_t<T>;
+        if constexpr (!operation_executor_first_group_v<U>) {
+            if constexpr (std::is_same_v<U, FieldCellIndexOperation>) {
+                return execute_field_cell_index(configuration, context());
+            } else if constexpr (std::is_same_v<U, WorldCatalogOperation>) {
+                return execute_world_catalog(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldFontOperation>) {
+                return execute_field_font(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldMessageBankOperation>) {
+                return execute_message_bank(configuration, context());
+            } else if constexpr (std::is_same_v<U, AudioCatalogOperation>) {
+                return execute_audio_catalog(configuration, context());
+            } else if constexpr (std::is_same_v<U, EasyChatDataOperation>) {
+                return execute_easy_chat_data(configuration, context());
+            } else if constexpr (std::is_same_v<U, PokedexDataOperation>) {
+                return execute_pokedex_data(configuration, context());
+            } else if constexpr (std::is_same_v<U, ItemsOperation>) {
+                return execute_items(configuration, context());
+            } else if constexpr (std::is_same_v<U, PokemonCareOperation>) {
+                return execute_pokemon_care(configuration, context());
+            } else if constexpr (std::is_same_v<U, FollowerInteractionsOperation>) {
+                return execute_follower_interactions(configuration, context());
+            } else if constexpr (std::is_same_v<U, BattleEffectOperation>) {
+                return execute_battle_effect(configuration, context());
+            } else if constexpr (std::is_same_v<U, BattleSceneOperation>) {
+                return execute_battle_scene(configuration, context());
+            } else if constexpr (std::is_same_v<U, G2dCatalogResourceOperation>) {
+                return execute_g2d_catalog_resource(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldActorVisualsOperation>) {
+                return execute_field_actor_visuals(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldActorLoaderVisualsOperation>) {
+                return execute_field_actor_loader_visuals(configuration, context());
+            } else if constexpr (std::is_same_v<U, EncountersOperation>) {
+                return execute_encounters(configuration, context());
+            } else if constexpr (std::is_same_v<U, BattleDataOperation>) {
+                return execute_battle_data(configuration, context());
+            } else if constexpr (std::is_same_v<U, TrainersOperation>) {
+                return execute_trainers(configuration, context());
+            } else if constexpr (std::is_same_v<U, AudioSummaryOperation>) {
+                return execute_audio_summary(configuration, context());
+            } else if constexpr (std::is_same_v<U, ScriptMemberOperation>) {
+                return execute_script_member(configuration, context());
+            } else if constexpr (std::is_same_v<U, ScriptSummaryOperation>) {
+                return execute_script_summary(configuration, context());
+            } else if constexpr (std::is_same_v<U, AudioBankOperation>) {
+                return execute_audio_bank(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldCameraOperation>) {
+                return execute_field_camera(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldEmotesOperation>) {
+                return execute_field_emotes(configuration, context());
+            } else if constexpr (std::is_same_v<U, MapDataOperation>) {
+                return execute_map_data(configuration, context());
+            } else if constexpr (std::is_same_v<U, FieldCellOperation>) {
+                return execute_field_cell(configuration, context());
+            } else if constexpr (std::is_same_v<U, MapOperation>) {
+                return execute_map(configuration, context());
+            } else if constexpr (std::is_same_v<U, SourcePlan>) {
+                return execute_source_plan(configuration, context());
+            } else if constexpr (std::is_same_v<U, G2dTileGrid>) {
+                return execute_g2d_tile_grid(configuration, context());
+            } else if constexpr (std::is_same_v<U, G2dScreen>) {
+                return execute_g2d_screen(configuration, context());
+            } else {
+                static_assert(always_false_v<U>, "operation alternative needs an execution arm");
+                return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+            }
+        }
+        return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+    }
+
+    template <typename T>
+    [[nodiscard]] Result<PreparedArtifact> operator()(const T& configuration) {
+        if (auto dispatched = dispatch_operation_first_group(configuration); dispatched)
+            return *dispatched;
+        return dispatch_operation_second_group(configuration);
     }
 };
 
-Result<PreparedArtifact>
-execute_operation(const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
-                  const rom::SourceOwner& source_owner,
-                  std::vector<DependencyArtifact> dependency_artifacts,
-                  const std::shared_ptr<storage::ByteAccounting>& accounting,
-                  const OperationSelector& selector, std::string_view producer_fingerprint,
-                  std::string_view version_id, const BundleFinalize* finalize) {
+Result<PreparedArtifact> execute_operation(
+    const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
+    const rom::SourceOwner& source_owner, std::vector<DependencyArtifact> dependency_artifacts,
+    const std::shared_ptr<storage::ByteAccounting>& accounting, const OperationSelector& selector,
+    std::string_view producer_fingerprint, std::string_view version_id,
+    const BundleFinalize* finalize, const std::shared_ptr<const std::atomic<bool>>& cancelled) {
+    if (cancelled != nullptr && cancelled->load(std::memory_order_acquire))
+        return Result<PreparedArtifact>::failure(
+            Error{ErrorCode::cancelled, "production job was cancelled"});
     auto dependencies_valid = validate_dependency_artifacts(depends, dependency_artifacts);
     if (!dependencies_valid)
         return Result<PreparedArtifact>::failure(dependencies_valid.error());
-    auto artifact = std::visit(OperationExecutor{operation, job, depends, source_owner,
-                                                 dependency_artifacts, accounting, selector,
-                                                 producer_fingerprint, version_id, finalize},
-                               operation);
+    auto artifact = std::visit(
+        OperationExecutor{operation, job, depends, source_owner, dependency_artifacts, accounting,
+                          selector, producer_fingerprint, version_id, finalize, cancelled},
+        operation);
     if (!artifact)
         return artifact;
     // Every result is validated once here, at the single execution

@@ -34,8 +34,4 @@ execute_audio_catalog(const AudioCatalogOperation& catalog_operation,
 execute_audio_summary(const AudioSummaryOperation& summary_operation,
                       OperationExecutionContext context);
 
-[[nodiscard]] bool valid_audio_bank_configuration(const AudioBankOperation& configuration);
-[[nodiscard]] bool valid_audio_catalog_configuration(const AudioCatalogOperation& configuration);
-[[nodiscard]] bool valid_audio_summary_configuration(const AudioSummaryOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

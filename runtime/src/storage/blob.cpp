@@ -5,8 +5,10 @@
 #include "runtime/src/codec/hash.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace portemon::runtime::storage {
 namespace {
@@ -36,8 +38,9 @@ Result<StoredBlob> StoredBlob::pack(ImmutableBuffer logical,
     if (!compressed)
         return Result<StoredBlob>::failure(compressed.error());
     const std::uint32_t logical_crc = codec::crc32(bytes);
-    if (compressed.value()) {
-        auto body = compact(*compressed.value(), std::move(accounting), category);
+    const std::optional<std::vector<std::byte>>& compressed_bytes = compressed.value();
+    if (compressed_bytes) {
+        auto body = compact(compressed_bytes.value(), std::move(accounting), category);
         if (!body)
             return Result<StoredBlob>::failure(body.error());
         StoredBlob blob;

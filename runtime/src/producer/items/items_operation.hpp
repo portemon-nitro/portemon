@@ -19,7 +19,4 @@ decode_items(const InputValue& sources, const InputValue& parameters, const Inpu
 [[nodiscard]] Result<PreparedArtifact>
 execute_pokemon_care(const PokemonCareOperation& care_operation, OperationExecutionContext context);
 
-[[nodiscard]] bool valid_items_configuration(const ItemsOperation& configuration);
-[[nodiscard]] bool valid_pokemon_care_configuration(const PokemonCareOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

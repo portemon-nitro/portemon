@@ -6,6 +6,7 @@
 #include "runtime/src/codec/reader.hpp"
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>

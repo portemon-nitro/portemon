@@ -408,8 +408,23 @@ NcerSummary summarize_ncer(const NcerBank& decoded) {
     return NcerSummary{static_cast<std::uint32_t>(decoded.cells.size()), object_count};
 }
 
-Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
-    const codec::Reader reader(bytes);
+namespace {
+
+struct NanrBlockHeader final {
+    std::size_t payload;
+    std::size_t chunk_size;
+    std::uint16_t animation_count;
+    std::uint16_t frame_table_count;
+    std::uint32_t animations_offset;
+    std::uint32_t frames_offset;
+    std::uint32_t data_offset;
+};
+
+Result<NanrBlockHeader> read_nanr_block_header(const codec::Reader& reader,
+                                               std::span<const std::byte> bytes) {
+    const auto fail = [](const char* context) {
+        return Result<NanrBlockHeader>::failure(invalid(context));
+    };
     const auto magic = reader.ascii(0, 4);
     const auto bom = reader.u16le(4);
     const auto file_size = reader.u32le(8);
@@ -418,15 +433,14 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
     if (!magic || magic.value() != "RNAN" || !bom || bom.value() != 0xfeffU || !file_size ||
         file_size.value() != bytes.size() || !header_size || header_size.value() < 16U ||
         header_size.value() > bytes.size() || !block_count)
-        return malformed_animation("NANR header is malformed");
-
+        return fail("NANR header is malformed");
     auto block_found = find_block_impl(bytes, "RNAN", "ABNK", false, "NANR");
     if (!block_found)
-        return malformed_animation(block_found.error().context);
+        return Result<NanrBlockHeader>::failure(block_found.error());
     const std::size_t payload = static_cast<std::size_t>(block_found.value().data() - bytes.data());
     const std::size_t chunk_size = block_found.value().size();
     if (chunk_size < 0x18U)
-        return malformed_animation("NANR animation block is shorter than its header");
+        return fail("NANR animation block is shorter than its header");
     const auto animation_count = reader.u16le(payload);
     const auto frame_table_count = reader.u16le(payload + 2U);
     const auto animations_offset = reader.u32le(payload + 4U);
@@ -438,103 +452,132 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
         frames_offset.value() > chunk_size ||
         frame_table_count.value() > (chunk_size - frames_offset.value()) / 8U ||
         data_offset.value() > chunk_size)
-        return malformed_animation("NANR animation or frame table exceeds the block");
+        return fail("NANR animation or frame table exceeds the block");
+    return Result<NanrBlockHeader>::success(
+        NanrBlockHeader{payload, chunk_size, animation_count.value(), frame_table_count.value(),
+                        animations_offset.value(), frames_offset.value(), data_offset.value()});
+}
 
-    NanrBank bank;
-    bank.animations.reserve(animation_count.value());
-    std::uint64_t total_frames = 0;
-    constexpr std::uint64_t max_total_frames = 1U << 18U;
+std::int32_t nanr_signed16(std::uint16_t value) {
+    return value >= 0x8000U ? static_cast<std::int32_t>(value) - 0x10000
+                            : static_cast<std::int32_t>(value);
+}
+
+Result<NanrFrame> decode_nanr_frame(const codec::Reader& reader, const NanrBlockHeader& header,
+                                    std::uint32_t animation_type, std::size_t frame_table_index,
+                                    std::uint16_t& duration) {
+    const auto fail = [](const char* context) {
+        return Result<NanrFrame>::failure(invalid(context));
+    };
+    const std::size_t frame_record = header.payload + header.frames_offset + frame_table_index * 8U;
+    const auto frame_data_offset = reader.u32le(frame_record);
+    const auto duration_word = reader.u16le(frame_record + 4U);
+    if (!frame_data_offset || !duration_word ||
+        frame_data_offset.value() > header.chunk_size - header.data_offset)
+        return fail("NANR frame record exceeds the block");
+    duration = duration_word.value();
+    const std::size_t property = header.payload + header.data_offset + frame_data_offset.value();
+    const std::size_t property_size = animation_type == 0U ? 2U : animation_type == 2U ? 8U : 16U;
+    if (property_size > header.chunk_size - header.data_offset - frame_data_offset.value())
+        return fail("NANR frame property exceeds the block");
+    const auto cell = reader.u16le(property);
+    if (!cell)
+        return fail("NANR frame cell index is truncated");
+    NanrFrame frame{cell.value(), duration, "none", 0, 0, 1.0, 1.0, 0.0};
+    if (animation_type == 2U) {
+        const auto translate_x = reader.u16le(property + 4U);
+        const auto translate_y = reader.u16le(property + 6U);
+        if (!translate_x || !translate_y)
+            return fail("NANR translation property is truncated");
+        frame.element = "translate";
+        frame.translate_x = nanr_signed16(translate_x.value());
+        frame.translate_y = nanr_signed16(translate_y.value());
+    } else if (animation_type == 1U) {
+        const auto rotation = reader.u16le(property + 2U);
+        const auto scale_x = reader.u32le(property + 4U);
+        const auto scale_y = reader.u32le(property + 8U);
+        const auto translate_x = reader.u16le(property + 12U);
+        const auto translate_y = reader.u16le(property + 14U);
+        if (!rotation || !scale_x || !scale_y || !translate_x || !translate_y)
+            return fail("NANR affine property is truncated");
+        frame.element = "affine";
+        frame.translate_x = nanr_signed16(translate_x.value());
+        frame.translate_y = nanr_signed16(translate_y.value());
+        frame.scale_x = static_cast<double>(static_cast<std::int32_t>(scale_x.value())) / 4096.0;
+        frame.scale_y = static_cast<double>(static_cast<std::int32_t>(scale_y.value())) / 4096.0;
+        frame.rotation = static_cast<double>(rotation.value()) * 360.0 / 65536.0;
+    }
+    return Result<NanrFrame>::success(std::move(frame));
+}
+
+Result<NanrAnimation> decode_nanr_animation(const codec::Reader& reader,
+                                            const NanrBlockHeader& header,
+                                            std::size_t animation_index,
+                                            std::uint64_t& total_frames) {
+    const auto fail = [](std::string context) {
+        return Result<NanrAnimation>::failure(invalid(std::move(context)));
+    };
     constexpr std::string_view play_modes[] = {"", "forward", "forward_loop", "reverse",
                                                "reverse_loop"};
-    for (std::size_t animation_index = 0; animation_index < animation_count.value();
-         ++animation_index) {
-        const std::size_t sequence = payload + animations_offset.value() + animation_index * 16U;
-        const auto frame_count = reader.u16le(sequence);
-        const auto loop_start = reader.u16le(sequence + 2U);
-        const auto animation_type_word = reader.u32le(sequence + 4U);
-        const auto play_mode = reader.u32le(sequence + 8U);
-        const auto first_frame_offset = reader.u32le(sequence + 12U);
-        if (!frame_count || !loop_start || !animation_type_word || !play_mode ||
-            !first_frame_offset || frame_count.value() == 0U || play_mode.value() > 4U ||
-            play_mode.value() == 0U || loop_start.value() >= frame_count.value())
-            return malformed_animation("NANR animation sequence metadata is invalid at animation " +
-                                       std::to_string(animation_index) + " offset " +
-                                       std::to_string(sequence));
-        const std::uint32_t animation_type = animation_type_word.value() & 0xffffU;
-        const std::uint32_t cell_type = animation_type_word.value() >> 16U;
-        if (animation_type > 2U || (cell_type != 1U && cell_type != 2U) ||
-            first_frame_offset.value() % 8U != 0U)
-            return malformed_animation("NANR animation type or frame offset is invalid");
-        total_frames += frame_count.value();
-        if (total_frames > max_total_frames)
-            return malformed_animation("NANR total frame count exceeds the limit at animation " +
-                                       std::to_string(animation_index));
-        const std::size_t first_frame = first_frame_offset.value() / 8U;
-        if (first_frame > frame_table_count.value() ||
-            frame_count.value() > frame_table_count.value() - first_frame)
-            return malformed_animation("NANR animation frame range exceeds the frame table");
+    const std::size_t sequence = header.payload + header.animations_offset + animation_index * 16U;
+    const auto frame_count = reader.u16le(sequence);
+    const auto loop_start = reader.u16le(sequence + 2U);
+    const auto animation_type_word = reader.u32le(sequence + 4U);
+    const auto play_mode = reader.u32le(sequence + 8U);
+    const auto first_frame_offset = reader.u32le(sequence + 12U);
+    if (!frame_count || !loop_start || !animation_type_word || !play_mode || !first_frame_offset ||
+        frame_count.value() == 0U || play_mode.value() > 4U || play_mode.value() == 0U ||
+        loop_start.value() >= frame_count.value())
+        return fail("NANR animation sequence metadata is invalid at animation " +
+                    std::to_string(animation_index) + " offset " + std::to_string(sequence));
+    const std::uint32_t animation_type = animation_type_word.value() & 0xffffU;
+    const std::uint32_t cell_type = animation_type_word.value() >> 16U;
+    if (animation_type > 2U || (cell_type != 1U && cell_type != 2U) ||
+        first_frame_offset.value() % 8U != 0U)
+        return fail("NANR animation type or frame offset is invalid");
+    total_frames += frame_count.value();
+    if (total_frames > (1U << 18U))
+        return fail("NANR total frame count exceeds the limit at animation " +
+                    std::to_string(animation_index));
+    const std::size_t first_frame = first_frame_offset.value() / 8U;
+    if (first_frame > header.frame_table_count ||
+        frame_count.value() > header.frame_table_count - first_frame)
+        return fail("NANR animation frame range exceeds the frame table");
 
-        NanrAnimation animation{
-            std::string(play_modes[play_mode.value()]), loop_start.value(), 0U, {}};
-        animation.frames.reserve(frame_count.value());
-        for (std::size_t frame_index = 0; frame_index < frame_count.value(); ++frame_index) {
-            const std::size_t frame_record =
-                payload + frames_offset.value() + (first_frame + frame_index) * 8U;
-            const auto frame_data_offset = reader.u32le(frame_record);
-            const auto duration = reader.u16le(frame_record + 4U);
-            if (!frame_data_offset || !duration ||
-                frame_data_offset.value() > chunk_size - data_offset.value())
-                return malformed_animation("NANR frame record exceeds the block");
-            const std::size_t property = payload + data_offset.value() + frame_data_offset.value();
-            const std::size_t property_size = animation_type == 0U   ? 2U
-                                              : animation_type == 2U ? 8U
-                                                                     : 16U;
-            if (property_size > chunk_size - data_offset.value() - frame_data_offset.value())
-                return malformed_animation("NANR frame property exceeds the block");
-            const auto cell = reader.u16le(property);
-            if (!cell)
-                return malformed_animation("NANR frame cell index is truncated");
-            NanrFrame frame{cell.value(), duration.value(), "none", 0, 0, 1.0, 1.0, 0.0};
-            if (animation_type == 2U) {
-                const auto translate_x = reader.u16le(property + 4U);
-                const auto translate_y = reader.u16le(property + 6U);
-                if (!translate_x || !translate_y)
-                    return malformed_animation("NANR translation property is truncated");
-                frame.element = "translate";
-                frame.translate_x = translate_x.value() >= 0x8000U
-                                        ? static_cast<std::int32_t>(translate_x.value()) - 0x10000
-                                        : translate_x.value();
-                frame.translate_y = translate_y.value() >= 0x8000U
-                                        ? static_cast<std::int32_t>(translate_y.value()) - 0x10000
-                                        : translate_y.value();
-            } else if (animation_type == 1U) {
-                const auto rotation = reader.u16le(property + 2U);
-                const auto scale_x = reader.u32le(property + 4U);
-                const auto scale_y = reader.u32le(property + 8U);
-                const auto translate_x = reader.u16le(property + 12U);
-                const auto translate_y = reader.u16le(property + 14U);
-                if (!rotation || !scale_x || !scale_y || !translate_x || !translate_y)
-                    return malformed_animation("NANR affine property is truncated");
-                frame.element = "affine";
-                frame.translate_x = translate_x.value() >= 0x8000U
-                                        ? static_cast<std::int32_t>(translate_x.value()) - 0x10000
-                                        : translate_x.value();
-                frame.translate_y = translate_y.value() >= 0x8000U
-                                        ? static_cast<std::int32_t>(translate_y.value()) - 0x10000
-                                        : translate_y.value();
-                frame.scale_x =
-                    static_cast<double>(static_cast<std::int32_t>(scale_x.value())) / 4096.0;
-                frame.scale_y =
-                    static_cast<double>(static_cast<std::int32_t>(scale_y.value())) / 4096.0;
-                frame.rotation = static_cast<double>(rotation.value()) * 360.0 / 65536.0;
-            }
-            animation.total_duration += duration.value();
-            animation.frames.push_back(std::move(frame));
-        }
-        if (animation.total_duration == 0U &&
-            (animation.play_mode == "forward_loop" || animation.play_mode == "reverse_loop"))
-            return malformed_animation("NANR looping animation cannot advance");
-        bank.animations.push_back(std::move(animation));
+    NanrAnimation animation{std::string(play_modes[play_mode.value()]), loop_start.value(), 0U, {}};
+    animation.frames.reserve(frame_count.value());
+    for (std::size_t frame_index = 0; frame_index < frame_count.value(); ++frame_index) {
+        std::uint16_t duration = 0;
+        auto frame =
+            decode_nanr_frame(reader, header, animation_type, first_frame + frame_index, duration);
+        if (!frame)
+            return Result<NanrAnimation>::failure(frame.error());
+        animation.total_duration += duration;
+        animation.frames.push_back(std::move(frame).value());
+    }
+    if (animation.total_duration == 0U &&
+        (animation.play_mode == "forward_loop" || animation.play_mode == "reverse_loop"))
+        return fail("NANR looping animation cannot advance");
+    return Result<NanrAnimation>::success(std::move(animation));
+}
+
+} // namespace
+
+Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
+    const codec::Reader reader(bytes);
+    const auto header = read_nanr_block_header(reader, bytes);
+    if (!header)
+        return malformed_animation(header.error().context);
+    NanrBank bank;
+    bank.animations.reserve(header.value().animation_count);
+    std::uint64_t total_frames = 0;
+    for (std::size_t animation_index = 0; animation_index < header.value().animation_count;
+         ++animation_index) {
+        auto animation =
+            decode_nanr_animation(reader, header.value(), animation_index, total_frames);
+        if (!animation)
+            return malformed_animation(animation.error().context);
+        bank.animations.push_back(std::move(animation).value());
     }
     return Result<NanrBank>::success(std::move(bank));
 }

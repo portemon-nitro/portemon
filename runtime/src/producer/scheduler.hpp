@@ -76,6 +76,14 @@ class Scheduler final {
         // never scans queued jobs waiting on dependencies.
         std::size_t pending_deps = 0;
     };
+    // Push a ready job onto its urgency lane; sweep entries stay
+    // ordered by size class (normal, heavy, jumbo; FIFO within).
+    void push_ready(const JobRef& ref, Urgency urgency, JobSize size);
+    // After a success: decrement each dependent's pending count and
+    // push those whose last dependency this was onto their lanes.
+    void wake_dependents(const JobRef& ref);
+    // After a failure: fail every queued transitive dependent.
+    void fail_dependents(const JobRef& ref);
     std::map<JobRef, Record> jobs_;
     std::map<JobRef, std::vector<JobRef>> dependents_;
     std::deque<JobRef> required_;

@@ -442,6 +442,44 @@ void JobExecutor::shutdown() noexcept {
 std::size_t JobExecutor::worker_count() const noexcept { return worker_count_; }
 
 void JobExecutor::worker_loop() noexcept {
+    const auto run_source_admission = [this](auto& source_task) {
+        std::optional<Result<rom::VerifiedCartridge>> outcome;
+        try {
+            outcome = rom::verify_cartridge_selection(
+                source_task.bytes, source_task.catalog, std::move(source_task.expected_version_id),
+                std::move(source_task.display_name), source_task.format,
+                std::move(source_task.zip_entry), source_task.accounting);
+        } catch (const std::bad_alloc&) {
+            allocation_fatal();
+        } catch (const std::exception& error) {
+            outcome = Result<rom::VerifiedCartridge>::failure(terminal(error.what()));
+        } catch (...) {
+            outcome = Result<rom::VerifiedCartridge>::failure(
+                terminal("source admission threw an exception"));
+        }
+        Result<rom::VerifiedCartridge> result = std::move(*outcome);
+        if (result && source_task.descriptor_path)
+            result.value().descriptor.path = source_task.descriptor_path;
+        publish_finished(SourceAdmissionFinished{std::move(source_task.state), std::move(result)});
+    };
+    const auto run_source_inspection = [this](auto& inspection_task) {
+        std::optional<Result<rom::SourceInspectionResult>> outcome;
+        try {
+            outcome = rom::inspect_source(inspection_task.source, inspection_task.query,
+                                          inspection_task.accounting);
+        } catch (const std::bad_alloc&) {
+            allocation_fatal();
+        } catch (const std::exception& error) {
+            outcome = Result<rom::SourceInspectionResult>::failure(terminal(error.what()));
+        } catch (...) {
+            outcome = Result<rom::SourceInspectionResult>::failure(
+                terminal("source inspection threw an exception"));
+        }
+        Result<rom::SourceInspectionResult> result = std::move(*outcome);
+        inspection_task.source.reset();
+        publish_finished(
+            SourceInspectionFinished{std::move(inspection_task.state), std::move(result)});
+    };
     for (;;) {
         Task task{JobTask{}};
         {
@@ -461,45 +499,11 @@ void JobExecutor::worker_loop() noexcept {
             }
         }
         if (auto* source_task = std::get_if<SourceAdmissionTask>(&task)) {
-            std::optional<Result<rom::VerifiedCartridge>> outcome;
-            try {
-                outcome = rom::verify_cartridge_selection(
-                    source_task->bytes, source_task->catalog,
-                    std::move(source_task->expected_version_id),
-                    std::move(source_task->display_name), source_task->format,
-                    std::move(source_task->zip_entry), source_task->accounting);
-            } catch (const std::bad_alloc&) {
-                allocation_fatal();
-            } catch (const std::exception& error) {
-                outcome = Result<rom::VerifiedCartridge>::failure(terminal(error.what()));
-            } catch (...) {
-                outcome = Result<rom::VerifiedCartridge>::failure(
-                    terminal("source admission threw an exception"));
-            }
-            Result<rom::VerifiedCartridge> result = std::move(*outcome);
-            if (result && source_task->descriptor_path)
-                result.value().descriptor.path = source_task->descriptor_path;
-            publish_finished(
-                SourceAdmissionFinished{std::move(source_task->state), std::move(result)});
+            run_source_admission(*source_task);
             continue;
         }
         if (auto* inspection_task = std::get_if<SourceInspectionTask>(&task)) {
-            std::optional<Result<rom::SourceInspectionResult>> outcome;
-            try {
-                outcome = rom::inspect_source(inspection_task->source, inspection_task->query,
-                                              inspection_task->accounting);
-            } catch (const std::bad_alloc&) {
-                allocation_fatal();
-            } catch (const std::exception& error) {
-                outcome = Result<rom::SourceInspectionResult>::failure(terminal(error.what()));
-            } catch (...) {
-                outcome = Result<rom::SourceInspectionResult>::failure(
-                    terminal("source inspection threw an exception"));
-            }
-            Result<rom::SourceInspectionResult> result = std::move(*outcome);
-            inspection_task->source.reset();
-            publish_finished(
-                SourceInspectionFinished{std::move(inspection_task->state), std::move(result)});
+            run_source_inspection(*inspection_task);
             continue;
         }
         JobTask job_task = std::move(std::get<JobTask>(task));
@@ -520,7 +524,8 @@ void JobExecutor::worker_loop() noexcept {
                     : std::string_view{},
                 job_task.version_id != nullptr ? std::string_view(*job_task.version_id)
                                                : std::string_view{},
-                job_task.finalize.has_value() ? &job_task.finalize.value() : nullptr);
+                job_task.finalize.has_value() ? &job_task.finalize.value() : nullptr,
+                job_task.cancelled);
         } catch (const std::bad_alloc&) {
             allocation_fatal();
         } catch (const std::exception& error) {
@@ -530,6 +535,12 @@ void JobExecutor::worker_loop() noexcept {
                 Result<PreparedArtifact>::failure(terminal("production job threw an exception"));
         }
         Result<PreparedArtifact> result = std::move(*outcome);
+        // Cancellation that landed while the operation ran discards
+        // its result instead of publishing work nobody will commit.
+        if (job_task.cancelled != nullptr && job_task.cancelled->load(std::memory_order_acquire)) {
+            result =
+                Result<PreparedArtifact>::failure(cancelled_error("production job was cancelled"));
+        }
         publish_finished(JobFinished{std::move(job_task.job), std::move(result),
                                      std::move(job_task.completion)});
     }
@@ -565,114 +576,139 @@ void JobExecutor::coordinator_loop() noexcept {
                 }
                 if (task) {
                     lock.unlock();
-                    try {
-                        task();
-                    } catch (const std::bad_alloc&) {
-                        allocation_fatal();
-                    } catch (const std::exception& error) {
-                        executor_fatal(error.what());
-                    } catch (...) {
-                        // Coordinator tasks must report failure through their owning state.
-                    }
+                    run_coordinator_task(task);
                     continue;
                 }
-                completion = std::move(*completion_slots_[completion_head_]);
-                completion_slots_[completion_head_].reset();
+                auto& slot = completion_slots_[completion_head_];
+                if (!slot.has_value())
+                    continue;
+                completion = std::move(slot).value();
+                slot.reset();
                 completion_head_ = (completion_head_ + 1) % completion_slots_.size();
                 --completion_count_;
                 completion_space_.notify_one();
             }
-            std::visit(
-                [](auto&& finished) {
-                    using T = std::decay_t<decltype(finished)>;
-                    if constexpr (std::is_same_v<T, JobFinished>) {
-                        try {
-                            finished.completion(std::move(finished.job),
-                                                std::move(finished.result));
-                        } catch (const std::bad_alloc&) {
-                            allocation_fatal();
-                        } catch (const std::exception& error) {
-                            // The callback owns failure latching; an
-                            // escaping exception here is a programming
-                            // error, and losing the completion would
-                            // strand its ticket. End the process.
-                            executor_fatal(error.what());
-                        } catch (...) {
-                            executor_fatal("completion callback threw an exception");
-                        }
-                    } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
-                        std::function<void(storage::ImmutableBuffer)> encode_icon;
-                        std::optional<storage::ImmutableBuffer> banner;
-                        {
-                            std::lock_guard lock(finished.state->mutex);
-                            if (finished.state->cancellation_requested) {
-                                finished.state->verified.reset();
-                                finished.state->state = "cancelled";
-                                finished.state->stage = "cancelled";
-                                finished.state->progress = 1.0;
-                                return;
-                            }
-                            if (!finished.result) {
-                                finished.state->error = finished.result.error();
-                                finished.state->state = "failed";
-                                finished.state->stage = "failed";
-                                finished.state->progress = 1.0;
-                                return;
-                            }
-                            rom::VerifiedCartridge verified = std::move(finished.result).value();
-                            finished.state->descriptor = verified.descriptor;
-                            finished.state->icon_error = verified.banner_error;
-                            if (verified.banner_rgba) {
-                                auto builder = storage::BufferBuilder::create(4096);
-                                if (builder &&
-                                    builder.value().append(std::span<const std::byte>(
-                                        std::as_bytes(std::span{*verified.banner_rgba})))) {
-                                    auto sealed = std::move(builder).value().seal();
-                                    if (sealed)
-                                        banner = std::move(sealed).value();
-                                }
-                            }
-                            finished.state->verified = std::move(verified);
-                            if (banner && finished.state->encode_icon) {
-                                finished.state->state = "encoding_icon";
-                                finished.state->stage = "encoding_icon";
-                                encode_icon = finished.state->encode_icon;
-                            } else {
-                                if (banner)
-                                    finished.state->icon_error =
-                                        Error{ErrorCode::io, "banner PNG encoder is unavailable"};
-                                finished.state->icon_ready = true;
-                                finished.state->state = "verified";
-                                finished.state->stage = "verified";
-                                finished.state->progress = 1.0;
-                            }
-                        }
-                        if (encode_icon && banner)
-                            encode_icon(*banner);
-                    } else {
-                        std::lock_guard lock(finished.state->mutex);
-                        finished.state->in_flight = false;
-                        if (finished.state->cancellation_requested) {
-                            finished.state->result.reset();
-                            finished.state->state = "cancelled";
-                            finished.state->error =
-                                Error{ErrorCode::source_state, "source inspection was cancelled"};
-                        } else if (finished.result) {
-                            finished.state->result = std::move(finished.result).value();
-                            finished.state->state = "ready";
-                        } else {
-                            finished.state->error = finished.result.error();
-                            finished.state->state = "failed";
-                        }
-                    }
-                },
-                std::move(completion));
+            dispatch_finished(std::move(completion));
         } catch (const std::bad_alloc&) {
             allocation_fatal();
         } catch (...) {
             // Coordinator loop is noexcept: visit failures cannot unwind.
             continue;
         }
+    }
+}
+
+void JobExecutor::run_coordinator_task(const std::function<void()>& task) noexcept {
+    try {
+        task();
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (const std::exception& error) {
+        executor_fatal(error.what());
+    } catch (...) {
+        executor_fatal("coordinator task threw an unknown exception");
+    }
+}
+
+void JobExecutor::dispatch_finished(Finished finished) noexcept {
+    try {
+        std::visit(
+            [this](auto&& done) {
+                using T = std::decay_t<decltype(done)>;
+                if constexpr (std::is_same_v<T, JobFinished>) {
+                    finish_job(std::move(done));
+                } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
+                    finish_source_admission(std::move(done));
+                } else {
+                    finish_source_inspection(std::move(done));
+                }
+            },
+            std::move(finished));
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (...) {
+        std::abort();
+    }
+}
+
+void JobExecutor::finish_job(JobFinished finished) noexcept {
+    try {
+        finished.completion(std::move(finished.job), std::move(finished.result));
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (const std::exception& error) {
+        // The callback owns failure latching; an escaping exception
+        // here is a programming error, and losing the completion
+        // would strand its ticket. End the process.
+        executor_fatal(error.what());
+    } catch (...) {
+        executor_fatal("completion callback threw an exception");
+    }
+}
+
+void JobExecutor::finish_source_admission(SourceAdmissionFinished finished) noexcept {
+    std::function<void(storage::ImmutableBuffer)> encode_icon;
+    std::optional<storage::ImmutableBuffer> banner;
+    {
+        std::lock_guard lock(finished.state->mutex);
+        if (finished.state->cancellation_requested) {
+            finished.state->verified.reset();
+            finished.state->state = "cancelled";
+            finished.state->stage = "cancelled";
+            finished.state->progress = 1.0;
+            return;
+        }
+        if (!finished.result) {
+            finished.state->error = finished.result.error();
+            finished.state->state = "failed";
+            finished.state->stage = "failed";
+            finished.state->progress = 1.0;
+            return;
+        }
+        rom::VerifiedCartridge verified = std::move(finished.result).value();
+        finished.state->descriptor = verified.descriptor;
+        finished.state->icon_error = verified.banner_error;
+        if (verified.banner_rgba) {
+            auto builder = storage::BufferBuilder::create(4096);
+            if (builder && builder.value().append(std::span<const std::byte>(
+                               std::as_bytes(std::span{*verified.banner_rgba})))) {
+                auto sealed = std::move(builder).value().seal();
+                if (sealed)
+                    banner = std::move(sealed).value();
+            }
+        }
+        finished.state->verified = std::move(verified);
+        if (banner && finished.state->encode_icon) {
+            finished.state->state = "encoding_icon";
+            finished.state->stage = "encoding_icon";
+            encode_icon = finished.state->encode_icon;
+        } else {
+            if (banner)
+                finished.state->icon_error =
+                    Error{ErrorCode::io, "banner PNG encoder is unavailable"};
+            finished.state->icon_ready = true;
+            finished.state->state = "verified";
+            finished.state->stage = "verified";
+            finished.state->progress = 1.0;
+        }
+    }
+    if (encode_icon && banner)
+        encode_icon(*banner);
+}
+
+void JobExecutor::finish_source_inspection(SourceInspectionFinished finished) noexcept {
+    std::lock_guard lock(finished.state->mutex);
+    finished.state->in_flight = false;
+    if (finished.state->cancellation_requested) {
+        finished.state->result.reset();
+        finished.state->state = "cancelled";
+        finished.state->error = Error{ErrorCode::source_state, "source inspection was cancelled"};
+    } else if (finished.result) {
+        finished.state->result = std::move(finished.result).value();
+        finished.state->state = "ready";
+    } else {
+        finished.state->error = finished.result.error();
+        finished.state->state = "failed";
     }
 }
 

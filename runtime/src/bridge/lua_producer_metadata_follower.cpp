@@ -21,7 +21,6 @@ void push_follower_interactions_catalog_metadata(
         lua_rawseti(state, banks, static_cast<int>(bank_id));
     }
     lua_setfield(state, table, "nameBanks");
-    return;
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

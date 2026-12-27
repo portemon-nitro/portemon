@@ -294,6 +294,152 @@ struct Analysis final {
     std::set<std::size_t> branch_targets;
 };
 
+struct AnalysisWorkspace final {
+    std::span<const std::byte> bytes;
+    std::size_t data_offset = 0;
+    Analysis analysis;
+    std::vector<State> queue;
+    std::map<std::uint32_t, bool> track_started{{0U, true}};
+    std::map<std::uint32_t, std::map<std::string, Stack>> track_stacks{
+        {0U, std::map<std::string, Stack>{{"", Stack{}}}}};
+    std::map<std::uint32_t, std::vector<std::size_t>> reopen_targets;
+    std::set<std::string> seen_states;
+
+    void add_successor(std::size_t offset, Stack stack, std::uint32_t slot) {
+        queue.push_back(State{offset, std::move(stack), slot});
+    }
+
+    std::optional<Error> process(State state) {
+        if (state.offset >= bytes.size())
+            return std::nullopt;
+        const std::string key = std::to_string(state.offset) + "|" +
+                                std::to_string(state.track_slot) + "|" + stack_key(state.stack);
+        if (!seen_states.insert(key).second)
+            return std::nullopt;
+        if (seen_states.size() > bytes.size() * 32U + 4096U ||
+            queue.size() > bytes.size() * 64U + 8192U)
+            return Error{ErrorCode::invalid_input, "SSEQ analysis state count exceeds its bound"};
+        register_stack(state);
+        const auto found = analysis.commands.find(state.offset);
+        Command command;
+        if (found == analysis.commands.end()) {
+            auto decoded = decode_command(bytes, state.offset);
+            if (!decoded)
+                return decoded.error();
+            command = decoded.value();
+            analysis.commands.emplace(state.offset, command);
+        } else {
+            command = found->second;
+        }
+        return dispatch(state, command);
+    }
+
+    void register_stack(const State& state) {
+        auto& stacks = track_stacks[state.track_slot];
+        const std::string frame_key = stack_key(state.stack);
+        if (stacks.contains(frame_key))
+            return;
+        stacks.emplace(frame_key, state.stack);
+        const auto reopen = reopen_targets.find(state.track_slot);
+        if (reopen != reopen_targets.end())
+            for (const std::size_t target : reopen->second)
+                add_successor(target, state.stack, state.track_slot);
+    }
+
+    void skipped(const State& state, const Command& command) {
+        add_successor(command.next, state.stack, state.track_slot);
+    }
+
+    std::optional<Error> dispatch(const State& state, const Command& command) {
+        const std::uint32_t opcode = command.opcode;
+        if (opcode == 0x93U)
+            handle_open_track(state, command);
+        else if (opcode == 0x94U || opcode == 0x95U || opcode == 0xFDU)
+            handle_branch(state, command);
+        else if (opcode == 0xD4U || opcode == 0xFCU)
+            handle_loop(state, command);
+        else if (opcode != 0xFFU)
+            add_successor(command.next, state.stack, state.track_slot);
+        else if (command.conditional)
+            skipped(state, command);
+        return std::nullopt;
+    }
+
+    void handle_open_track(const State& state, const Command& command) {
+        add_successor(command.next, state.stack, state.track_slot);
+        const std::uint32_t track = command.track.value_or(0U);
+        if (track == state.track_slot)
+            return;
+        analysis.branch_targets.insert(command.offset);
+        const bool retained = track_started[track];
+        track_started[track] = true;
+        const std::size_t absolute = data_offset + command.target.value_or(0U);
+        if (retained) {
+            const auto stacks = track_stacks.find(track);
+            if (stacks != track_stacks.end())
+                for (const auto& [frame_key, destination] : stacks->second)
+                    add_successor(absolute, destination, track);
+            reopen_targets[track].push_back(absolute);
+        } else {
+            add_successor(absolute, {}, track);
+        }
+    }
+
+    void handle_branch(const State& state, const Command& command) {
+        const std::uint32_t opcode = command.opcode;
+        if (command.conditional)
+            skipped(state, command);
+        if (opcode == 0x94U) {
+            analysis.branch_targets.insert(command.offset);
+            add_successor(data_offset + command.target.value_or(0U), state.stack, state.track_slot);
+        } else if (opcode == 0x95U) {
+            if (state.stack.size() < 3U) {
+                analysis.branch_targets.insert(command.offset);
+                add_successor(data_offset + command.target.value_or(0U),
+                              pushed(state.stack, Frame{false, command.next, ""}),
+                              state.track_slot);
+            } else {
+                skipped(state, command);
+            }
+        } else { // 0xFD return
+            if (state.stack.empty())
+                add_successor(command.next, state.stack, state.track_slot);
+            else
+                add_successor(state.stack.back().return_offset, popped(state.stack),
+                              state.track_slot);
+        }
+    }
+
+    void handle_loop(const State& state, const Command& command) {
+        if (command.conditional)
+            skipped(state, command);
+        if (command.opcode == 0xD4U) {
+            if (state.stack.size() < 3U)
+                add_successor(command.next,
+                              pushed(state.stack,
+                                     Frame{true, command.next, classify_loop_count(command.value)}),
+                              state.track_slot);
+            else
+                skipped(state, command);
+            return;
+        }
+        // 0xFC loop end
+        if (state.stack.empty()) {
+            add_successor(command.next, state.stack, state.track_slot);
+        } else if (!state.stack.back().loop) {
+            add_successor(command.next, state.stack, state.track_slot);
+            add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
+        } else if (state.stack.back().count_class == "zero") {
+            add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
+        } else if (state.stack.back().count_class == "one") {
+            add_successor(command.next, popped(state.stack), state.track_slot);
+        } else {
+            add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
+            add_successor(command.next, popped(state.stack), state.track_slot);
+        }
+    }
+};
+
 Result<Analysis> analyze(std::span<const std::byte> bytes) {
     if (bytes.size() < 0x1CU)
         return invalid_value<Analysis>("SSEQ is shorter than its data offset field");
@@ -304,145 +450,30 @@ Result<Analysis> analyze(std::span<const std::byte> bytes) {
                                     (byte_value(0x1AU) << 16U) | (byte_value(0x1BU) << 24U);
     if (data_offset < 0x1CU || data_offset > bytes.size())
         return invalid_value<Analysis>("SSEQ data offset lies outside the file");
-    Analysis analysis;
-    analysis.data_offset = data_offset;
+    AnalysisWorkspace workspace;
+    workspace.bytes = bytes;
+    workspace.data_offset = data_offset;
+    workspace.analysis.data_offset = data_offset;
     std::size_t position = data_offset;
     if (position < bytes.size() && byte_value(position) == 0xFEU) {
         if (position + 3U > bytes.size())
             return invalid_value<Analysis>("SSEQ track mask is truncated");
-        analysis.track_mask = byte_value(position + 1U) | (byte_value(position + 2U) << 8U);
+        workspace.analysis.track_mask =
+            byte_value(position + 1U) | (byte_value(position + 2U) << 8U);
         position += 3U;
     }
-    analysis.entry_offset = position;
+    workspace.analysis.entry_offset = position;
     if (position >= bytes.size())
         return invalid_value<Analysis>("SSEQ contains no commands");
 
-    std::vector<State> queue;
-    queue.push_back(State{position, {}, 0U});
-    std::map<std::uint32_t, bool> track_started{{0U, true}};
-    std::map<std::uint32_t, std::map<std::string, Stack>> track_stacks{
-        {0U, std::map<std::string, Stack>{{"", Stack{}}}}};
-    std::map<std::uint32_t, std::vector<std::size_t>> reopen_targets;
-    std::set<std::string> seen_states;
-
-    const auto add_successor = [&queue](std::size_t offset, Stack stack, std::uint32_t slot) {
-        queue.push_back(State{offset, std::move(stack), slot});
-    };
-
-    while (!queue.empty()) {
-        State state = std::move(queue.back());
-        queue.pop_back();
-        if (state.offset >= bytes.size())
-            continue;
-        const std::string key = std::to_string(state.offset) + "|" +
-                                std::to_string(state.track_slot) + "|" + stack_key(state.stack);
-        if (!seen_states.insert(key).second)
-            continue;
-        if (seen_states.size() > bytes.size() * 32U + 4096U ||
-            queue.size() > bytes.size() * 64U + 8192U)
-            return invalid_value<Analysis>("SSEQ analysis state count exceeds its bound");
-        {
-            auto& stacks = track_stacks[state.track_slot];
-            const std::string frame_key = stack_key(state.stack);
-            if (!stacks.contains(frame_key)) {
-                stacks.emplace(frame_key, state.stack);
-                const auto reopen = reopen_targets.find(state.track_slot);
-                if (reopen != reopen_targets.end())
-                    for (const std::size_t target : reopen->second)
-                        add_successor(target, state.stack, state.track_slot);
-            }
-        }
-        const auto found = analysis.commands.find(state.offset);
-        Command command;
-        if (found == analysis.commands.end()) {
-            auto decoded = decode_command(bytes, state.offset);
-            if (!decoded)
-                return invalid_value<Analysis>(decoded.error().context);
-            command = decoded.value();
-            analysis.commands.emplace(state.offset, command);
-        } else {
-            command = found->second;
-        }
-
-        const std::uint32_t opcode = command.opcode;
-        const bool conditional = command.conditional;
-        const auto skipped = [&] { add_successor(command.next, state.stack, state.track_slot); };
-        if (opcode == 0x93U) {
-            add_successor(command.next, state.stack, state.track_slot);
-            const std::uint32_t track = command.track.value_or(0U);
-            if (track != state.track_slot) {
-                analysis.branch_targets.insert(command.offset);
-                const bool retained = track_started[track];
-                track_started[track] = true;
-                const std::size_t absolute = data_offset + command.target.value_or(0U);
-                if (retained) {
-                    const auto stacks = track_stacks.find(track);
-                    if (stacks != track_stacks.end())
-                        for (const auto& [frame_key, destination] : stacks->second)
-                            add_successor(absolute, destination, track);
-                    reopen_targets[track].push_back(absolute);
-                } else {
-                    add_successor(absolute, {}, track);
-                }
-            }
-        } else if (opcode == 0x94U) {
-            if (conditional)
-                skipped();
-            analysis.branch_targets.insert(command.offset);
-            add_successor(data_offset + command.target.value_or(0U), state.stack, state.track_slot);
-        } else if (opcode == 0x95U) {
-            if (conditional)
-                skipped();
-            if (state.stack.size() < 3U) {
-                analysis.branch_targets.insert(command.offset);
-                add_successor(data_offset + command.target.value_or(0U),
-                              pushed(state.stack, Frame{false, command.next, ""}),
-                              state.track_slot);
-            } else {
-                skipped();
-            }
-        } else if (opcode == 0xFDU) {
-            if (conditional)
-                skipped();
-            if (state.stack.empty())
-                add_successor(command.next, state.stack, state.track_slot);
-            else
-                add_successor(state.stack.back().return_offset, popped(state.stack),
-                              state.track_slot);
-        } else if (opcode == 0xD4U) {
-            if (conditional)
-                skipped();
-            if (state.stack.size() < 3U)
-                add_successor(command.next,
-                              pushed(state.stack,
-                                     Frame{true, command.next, classify_loop_count(command.value)}),
-                              state.track_slot);
-            else
-                skipped();
-        } else if (opcode == 0xFCU) {
-            if (conditional)
-                skipped();
-            if (state.stack.empty()) {
-                add_successor(command.next, state.stack, state.track_slot);
-            } else if (!state.stack.back().loop) {
-                add_successor(command.next, state.stack, state.track_slot);
-                add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
-            } else if (state.stack.back().count_class == "zero") {
-                add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
-            } else if (state.stack.back().count_class == "one") {
-                add_successor(command.next, popped(state.stack), state.track_slot);
-            } else {
-                add_successor(state.stack.back().return_offset, state.stack, state.track_slot);
-                add_successor(command.next, popped(state.stack), state.track_slot);
-            }
-        } else if (opcode == 0xFFU) {
-            if (conditional)
-                skipped();
-        } else {
-            add_successor(command.next, state.stack, state.track_slot);
-        }
+    workspace.queue.push_back(State{position, {}, 0U});
+    while (!workspace.queue.empty()) {
+        State state = std::move(workspace.queue.back());
+        workspace.queue.pop_back();
+        if (auto failed = workspace.process(std::move(state)))
+            return invalid_value<Analysis>(failed->context);
     }
-    return Result<Analysis>::success(std::move(analysis));
+    return Result<Analysis>::success(std::move(workspace.analysis));
 }
 
 bool is_reserved_nop(std::uint32_t opcode) {
@@ -591,6 +622,126 @@ bool track_allocated(std::uint32_t mask, std::uint32_t track) {
 
 } // namespace
 
+namespace {
+
+Result<std::uint32_t> resolve_sseq_target(const Analysis& analysis,
+                                          const std::map<std::size_t, std::uint32_t>& index_of,
+                                          const Command& command) {
+    const std::size_t absolute = analysis.data_offset + command.target.value_or(0U);
+    const auto found = index_of.find(absolute);
+    if (found == index_of.end())
+        return invalid_value<std::uint32_t>("SSEQ branch target at offset " +
+                                            std::to_string(absolute) +
+                                            " is not an instruction boundary");
+    return Result<std::uint32_t>::success(found->second);
+}
+
+std::optional<std::string> sseq_op_name(std::uint32_t opcode) {
+    if (const auto semantic = semantic_op(opcode))
+        return std::string(*semantic);
+    if (opcode < 0x80U)
+        return "note";
+    if (opcode == 0x80U)
+        return "wait";
+    if (opcode == 0x81U)
+        return "program";
+    if (opcode == 0x93U)
+        return "open_track";
+    if (opcode == 0x94U)
+        return "jump";
+    if (opcode == 0x95U)
+        return "call";
+    if (is_reserved_nop(opcode))
+        return "nop";
+    return std::nullopt;
+}
+
+Result<SseqInstruction> lower_sseq_command(const Command& command, std::size_t offset,
+                                           const Analysis& analysis,
+                                           const std::map<std::size_t, std::uint32_t>& index_of) {
+    const std::uint32_t opcode = command.opcode;
+    auto name = sseq_op_name(opcode);
+    if (!name)
+        return invalid_value<SseqInstruction>("SSEQ uses an unsupported command at offset " +
+                                              std::to_string(offset) + " (opcode " +
+                                              std::to_string(opcode) + ")");
+    std::string op = *name;
+    SseqInstruction instruction;
+    instruction.conditional = command.conditional;
+    const bool target_executable = analysis.branch_targets.contains(offset);
+    if (op == "note") {
+        instruction.key = opcode;
+        instruction.velocity = std::min(command.velocity, 0x7FU);
+        instruction.duration = normalize_value(command.value);
+    } else if (op == "wait") {
+        instruction.duration = normalize_value(command.value);
+    } else if (op == "program") {
+        instruction.program = normalize_value(command.value);
+    } else if (op == "open_track") {
+        if (target_executable) {
+            if (!analysis.track_mask ||
+                !track_allocated(*analysis.track_mask, command.track.value_or(0U)))
+                return invalid_value<SseqInstruction>(
+                    "SSEQ open-track destination is not allocated by the track mask");
+            auto target = resolve_sseq_target(analysis, index_of, command);
+            if (!target)
+                return invalid_value<SseqInstruction>(target.error().context);
+            instruction.target = target.value();
+            instruction.track = command.track;
+        } else {
+            op = "nop";
+        }
+    } else if (op == "jump" || op == "call") {
+        if (target_executable) {
+            auto target = resolve_sseq_target(analysis, index_of, command);
+            if (!target)
+                return invalid_value<SseqInstruction>(target.error().context);
+            instruction.target = target.value();
+        } else if (op == "call") {
+            op = "nop";
+        }
+    } else if (op != "nop" && opcode >= 0xB0U && opcode <= 0xBFU) {
+        instruction.var = command.var;
+        instruction.amount = narrowed_s16(command.value);
+        if (op == "compare") {
+            switch (opcode) {
+            case 0xB8U:
+                instruction.condition = "eq";
+                break;
+            case 0xB9U:
+                instruction.condition = "ge";
+                break;
+            case 0xBAU:
+                instruction.condition = "gt";
+                break;
+            case 0xBBU:
+                instruction.condition = "le";
+                break;
+            case 0xBCU:
+                instruction.condition = "lt";
+                break;
+            default:
+                instruction.condition = "ne";
+                break;
+            }
+        }
+    } else if (op != "nop" && opcode >= 0xC0U && opcode <= 0xEFU) {
+        if (op == "loop_begin") {
+            instruction.count = normalize_value(command.value);
+        } else if (op == "transpose" || op == "pitch_bend") {
+            instruction.amount = narrowed_s8(command.value);
+        } else if (op == "sweep") {
+            instruction.amount = narrowed_s16(command.value);
+        } else if (plain_amount_op(op)) {
+            instruction.amount = normalize_value(command.value);
+        }
+    }
+    instruction.op = std::move(op);
+    return Result<SseqInstruction>::success(std::move(instruction));
+}
+
+} // namespace
+
 Result<SseqProgram> lower_sseq(std::span<const std::byte> bytes) {
     auto analyzed = analyze(bytes);
     if (!analyzed)
@@ -606,114 +757,14 @@ Result<SseqProgram> lower_sseq(std::span<const std::byte> bytes) {
         emitted.push_back(offset);
     }
 
-    const auto resolve_target = [&](const Command& command) -> Result<std::uint32_t> {
-        const std::size_t absolute = analysis.data_offset + command.target.value_or(0U);
-        const auto found = index_of.find(absolute);
-        if (found == index_of.end())
-            return invalid_value<std::uint32_t>("SSEQ branch target at offset " +
-                                                std::to_string(absolute) +
-                                                " is not an instruction boundary");
-        return Result<std::uint32_t>::success(found->second);
-    };
-
     SseqProgram program;
     program.instructions.reserve(emitted.size());
     for (const std::size_t offset : emitted) {
-        const Command& command = analysis.commands.at(offset);
-        const std::uint32_t opcode = command.opcode;
-        SseqInstruction instruction;
-        instruction.conditional = command.conditional;
-        std::string op;
-        if (const auto semantic = semantic_op(opcode)) {
-            op = std::string(*semantic);
-        } else if (opcode < 0x80U) {
-            op = "note";
-        } else if (opcode == 0x80U) {
-            op = "wait";
-        } else if (opcode == 0x81U) {
-            op = "program";
-        } else if (opcode == 0x93U) {
-            op = "open_track";
-        } else if (opcode == 0x94U) {
-            op = "jump";
-        } else if (opcode == 0x95U) {
-            op = "call";
-        } else if (is_reserved_nop(opcode)) {
-            op = "nop";
-        } else {
-            return invalid("SSEQ uses an unsupported command at offset " + std::to_string(offset) +
-                           " (opcode " + std::to_string(opcode) + ")");
-        }
-        const bool target_executable = analysis.branch_targets.contains(offset);
-        if (op == "note") {
-            instruction.key = opcode;
-            instruction.velocity = std::min(command.velocity, 0x7FU);
-            instruction.duration = normalize_value(command.value);
-        } else if (op == "wait") {
-            instruction.duration = normalize_value(command.value);
-        } else if (op == "program") {
-            instruction.program = normalize_value(command.value);
-        } else if (op == "open_track") {
-            if (!target_executable) {
-                op = "nop";
-            } else {
-                if (!analysis.track_mask ||
-                    !track_allocated(*analysis.track_mask, command.track.value_or(0U)))
-                    return invalid(
-                        "SSEQ open-track destination is not allocated by the track mask");
-                auto target = resolve_target(command);
-                if (!target)
-                    return invalid(target.error().context);
-                instruction.target = target.value();
-                instruction.track = command.track;
-            }
-        } else if (op == "jump" || op == "call") {
-            if (target_executable) {
-                auto target = resolve_target(command);
-                if (!target)
-                    return invalid(target.error().context);
-                instruction.target = target.value();
-            } else if (op == "call") {
-                op = "nop";
-            }
-        } else if (op != "nop" && opcode >= 0xB0U && opcode <= 0xBFU) {
-            instruction.var = command.var;
-            instruction.amount = narrowed_s16(command.value);
-            if (op == "compare") {
-                switch (opcode) {
-                case 0xB8U:
-                    instruction.condition = "eq";
-                    break;
-                case 0xB9U:
-                    instruction.condition = "ge";
-                    break;
-                case 0xBAU:
-                    instruction.condition = "gt";
-                    break;
-                case 0xBBU:
-                    instruction.condition = "le";
-                    break;
-                case 0xBCU:
-                    instruction.condition = "lt";
-                    break;
-                default:
-                    instruction.condition = "ne";
-                    break;
-                }
-            }
-        } else if (op != "nop" && opcode >= 0xC0U && opcode <= 0xEFU) {
-            if (op == "loop_begin") {
-                instruction.count = normalize_value(command.value);
-            } else if (op == "transpose" || op == "pitch_bend") {
-                instruction.amount = narrowed_s8(command.value);
-            } else if (op == "sweep") {
-                instruction.amount = narrowed_s16(command.value);
-            } else if (plain_amount_op(op)) {
-                instruction.amount = normalize_value(command.value);
-            }
-        }
-        instruction.op = std::move(op);
-        program.instructions.push_back(std::move(instruction));
+        auto instruction =
+            lower_sseq_command(analysis.commands.at(offset), offset, analysis, index_of);
+        if (!instruction)
+            return invalid(instruction.error().context);
+        program.instructions.push_back(std::move(instruction).value());
     }
 
     const auto entry = index_of.find(analysis.entry_offset);

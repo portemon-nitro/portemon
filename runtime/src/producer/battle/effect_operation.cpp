@@ -158,7 +158,7 @@ struct EffectState final {
             *overlay_value > 0xffffffffLL || !address_value)
             return Result<std::span<const std::byte>>::failure(
                 invalid("battle effect overlay table descriptor is incomplete"));
-        const std::string cpu = *cpu_value;
+        const std::string& cpu = *cpu_value;
         const std::uint32_t overlay_id = static_cast<std::uint32_t>(*overlay_value);
         const std::int64_t address = *address_value;
         auto image = overlay_image(cpu, overlay_id);
@@ -478,8 +478,6 @@ parse_blocks(std::span<const std::byte> bytes) {
                                      {"source", context}}));
 }
 
-} // namespace
-
 [[nodiscard]] Result<std::optional<std::string>>
 managed_resource_key(EffectState& state, const std::vector<std::uint32_t>& operands,
                      const std::string& slot, std::int64_t identity) {
@@ -607,6 +605,8 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
         if (!loaded)
             return Result<Lit>::failure(loaded.error());
     }
+    if (!particle_key)
+        return Result<Lit>::failure(invalid("battle effect particle resource is unresolved"));
     state.particle_by_battler[static_cast<std::int64_t>(operands[0])] = *particle_key;
     return Result<Lit>::success(rec({{"resourceKeys", rec({{"particle", str(*particle_key)}})}}));
 }
@@ -654,8 +654,8 @@ resolve_configured_sprite_staging(EffectState& state, const std::vector<std::uin
             auto key = managed_resource_key(state, operands, *slot, identity);
             if (!key)
                 return Result<Lit>::failure(key.error());
-            if (key.value())
-                resource_keys.emplace_back(*slot, str(*key.value()));
+            if (const auto& key_value = key.value(); key_value)
+                resource_keys.emplace_back(*slot, str(*key_value));
         }
     }
     Lit output = rec({{"resourceKeys", literal_record(std::move(resource_keys))},
@@ -685,8 +685,8 @@ resolve_configured_sprite_staging(EffectState& state, const std::vector<std::uin
                 managed_resource_key(state, operands, *slot, static_cast<std::int64_t>(reference));
             if (!key)
                 return Result<Lit>::failure(key.error());
-            if (key.value())
-                resource_keys.emplace_back(*slot, str(*key.value()));
+            if (const auto& key_value = key.value(); key_value)
+                resource_keys.emplace_back(*slot, str(*key_value));
         }
     }
     return Result<Lit>::success(rec({{"resourceKeys", literal_record(std::move(resource_keys))}}));
@@ -1327,6 +1327,9 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
             emitter_placements = placements.value();
             emitter_tables = tables.value();
         }
+        if (!emitter_tables || !emitter_placements)
+            return Result<std::monostate>::failure(
+                invalid("battle effect emitter tables are unavailable"));
         auto staged = stage_closure_particle(state, resource_key, *particle, emitter_tables->first,
                                              emitter_tables->second, *emitter_placements);
         if (!staged)
@@ -1354,12 +1357,9 @@ static Lit rename_resource_keys(const Lit& value,
 // The drawable identity is the character and palette pair: effects pairing
 // one character set with different palettes publish distinct shared
 // resources instead of contradicting one content-addressed artifact.
-[[nodiscard]] Result<std::monostate> rasterize_pending_characters(EffectState& state,
-                                                                  std::vector<Lit>& instructions) {
-    if (state.pending_characters.empty())
-        return Result<std::monostate>::success();
-    std::map<std::string, std::string> pair_by_character;
-    std::map<std::string, std::string> renames;
+[[nodiscard]] Result<std::monostate>
+character_palette_pairs(EffectState& state, const std::vector<Lit>& instructions,
+                        std::map<std::string, std::string>& pair_by_character) {
     for (const Lit& instruction : instructions) {
         const Literal* resource_keys = lit_get(instruction, "resourceKeys");
         if (resource_keys == nullptr || !lit_is_table(*resource_keys))
@@ -1388,90 +1388,110 @@ static Lit rename_resource_keys(const Lit& value,
                 pair_by_character.emplace(character_key, palettes.front());
             }
     }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+rasterize_pending_character(EffectState& state, const std::string& character_key,
+                            const PendingCharacter& pending,
+                            const std::map<std::string, std::string>& pair_by_character,
+                            std::map<std::string, std::string>& renames) {
+    const std::optional<std::string> palette_key = pending.palette_key.has_value()
+                                                       ? pending.palette_key
+                                                       : [&]() -> std::optional<std::string> {
+        const auto found = pair_by_character.find(character_key);
+        return found != pair_by_character.end() ? std::optional<std::string>(found->second)
+                                                : std::nullopt;
+    }();
+    const Literal* palette_payload = nullptr;
+    if (palette_key) {
+        const auto descriptor = state.resolved_resources.find(*palette_key);
+        if (descriptor != state.resolved_resources.end()) {
+            const auto payload = state.resource_payloads.find(descriptor->second.payload);
+            if (payload != state.resource_payloads.end())
+                palette_payload = &payload->second;
+        }
+    }
+    const Literal* colors =
+        palette_payload != nullptr ? lit_get(*palette_payload, "colors") : nullptr;
+    if (colors == nullptr || !lit_is_table(*colors) || lit_idx(*colors, 1) == nullptr ||
+        lit_get(*lit_idx(*colors, 1), "r") == nullptr)
+        return Result<std::monostate>::failure(
+            invalid("battle effect character has no paired palette"));
+    const std::uint32_t depth =
+        static_cast<std::uint32_t>(lit_int(lit_get(pending.chars, "depth")).value_or(0));
+    const std::string tiles = lit_string(lit_get(pending.chars, "tiles")).value_or("");
+    const std::size_t tile_size = depth == 3U ? 32U : 64U;
+    if (tile_size == 0U || tiles.size() % tile_size != 0U)
+        return Result<std::monostate>::failure(
+            invalid("battle effect character tiles are invalid"));
+    const std::uint32_t tile_count = static_cast<std::uint32_t>(tiles.size() / tile_size);
+    std::vector<g2d::PaletteColor> palette_colors;
+    for (std::int64_t position = 1;; ++position) {
+        const Literal* color = lit_idx(*colors, position);
+        if (color == nullptr)
+            break;
+        palette_colors.push_back(g2d::PaletteColor{
+            static_cast<std::uint8_t>(lit_int(lit_get(*color, "r")).value_or(0)),
+            static_cast<std::uint8_t>(lit_int(lit_get(*color, "g")).value_or(0)),
+            static_cast<std::uint8_t>(lit_int(lit_get(*color, "b")).value_or(0)), 255U});
+    }
+    std::vector<g2d::TilePlacement> placements;
+    placements.reserve(tile_count);
+    for (std::uint32_t index = 0; index < tile_count; ++index)
+        placements.push_back(g2d::TilePlacement{index, index, 0U, 0U, false, false, {}});
+    auto raster = g2d::render_tile_arrangement(std::as_bytes(std::span(tiles)), depth,
+                                               palette_colors, tile_count == 0U ? 1U : tile_count,
+                                               1U, placements, state.accounting);
+    if (!raster)
+        return Result<std::monostate>::failure(raster.error());
+    auto decoded = raster::decode_g4im(raster.value()->bytes());
+    if (!decoded)
+        return Result<std::monostate>::failure(decoded.error());
+    if (!palette_key)
+        return Result<std::monostate>::failure(
+            invalid("battle effect character has no paired palette"));
+    const auto palette_descriptor = state.resolved_resources.find(*palette_key);
+    const auto character_descriptor = state.resolved_resources.find(character_key);
+    if (palette_descriptor == state.resolved_resources.end() ||
+        character_descriptor == state.resolved_resources.end())
+        return Result<std::monostate>::failure(
+            invalid("battle effect rasterized character and palette descriptors are staged"));
+    const std::string raster_key =
+        character_key + "/palette/" + palette_descriptor->second.content_identity;
+    const std::string raster_path = state.payload_path_for(raster_key);
+    const std::string identity_input = character_descriptor->second.content_identity + ":" +
+                                       palette_descriptor->second.content_identity;
+    const std::string raster_identity = codec::sha1_hex(
+        std::as_bytes(std::span<const char>(identity_input.data(), identity_input.size())));
+    const ResolvedResource raster_resource{character_descriptor->second.kind, raster_identity,
+                                           raster_path};
+    state.resource_payloads.erase(pending.payload_path);
+    state.resolved_resources.erase(character_key);
+    state.resolved_resources.emplace(raster_key, raster_resource);
+    state.resource_payloads[raster_path] = rec({
+        {"width", num(decoded.value().width)},
+        {"height", num(decoded.value().height)},
+        {"rgba8888",
+         literal_string(bytes_string(std::as_bytes(std::span(decoded.value().pixels))))},
+    });
+    renames.emplace(character_key, raster_key);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> rasterize_pending_characters(EffectState& state,
+                                                                  std::vector<Lit>& instructions) {
+    if (state.pending_characters.empty())
+        return Result<std::monostate>::success();
+    std::map<std::string, std::string> pair_by_character;
+    std::map<std::string, std::string> renames;
+    if (auto checked = character_palette_pairs(state, instructions, pair_by_character); !checked)
+        return Result<std::monostate>::failure(checked.error());
     for (const auto& entry : state.pending_characters) {
-        const std::string& character_key = entry.first;
-        const auto& pending = entry.second;
-        const std::optional<std::string> palette_key = pending.palette_key.has_value()
-                                                           ? pending.palette_key
-                                                           : [&]() -> std::optional<std::string> {
-            const std::string key = character_key;
-            const auto found = pair_by_character.find(key);
-            return found != pair_by_character.end() ? std::optional<std::string>(found->second)
-                                                    : std::nullopt;
-        }();
-        const Literal* palette_payload = nullptr;
-        if (palette_key) {
-            const auto descriptor = state.resolved_resources.find(*palette_key);
-            if (descriptor != state.resolved_resources.end()) {
-                const auto payload = state.resource_payloads.find(descriptor->second.payload);
-                if (payload != state.resource_payloads.end())
-                    palette_payload = &payload->second;
-            }
-        }
-        const Literal* colors =
-            palette_payload != nullptr ? lit_get(*palette_payload, "colors") : nullptr;
-        if (colors == nullptr || !lit_is_table(*colors) || lit_idx(*colors, 1) == nullptr ||
-            lit_get(*lit_idx(*colors, 1), "r") == nullptr)
-            return Result<std::monostate>::failure(
-                invalid("battle effect character has no paired palette"));
-        const std::uint32_t depth =
-            static_cast<std::uint32_t>(lit_int(lit_get(pending.chars, "depth")).value_or(0));
-        const std::string tiles = lit_string(lit_get(pending.chars, "tiles")).value_or("");
-        const std::size_t tile_size = depth == 3U ? 32U : 64U;
-        if (tile_size == 0U || tiles.size() % tile_size != 0U)
-            return Result<std::monostate>::failure(
-                invalid("battle effect character tiles are invalid"));
-        const std::uint32_t tile_count = static_cast<std::uint32_t>(tiles.size() / tile_size);
-        std::vector<g2d::PaletteColor> palette_colors;
-        for (std::int64_t position = 1;; ++position) {
-            const Literal* color = lit_idx(*colors, position);
-            if (color == nullptr)
-                break;
-            palette_colors.push_back(g2d::PaletteColor{
-                static_cast<std::uint8_t>(lit_int(lit_get(*color, "r")).value_or(0)),
-                static_cast<std::uint8_t>(lit_int(lit_get(*color, "g")).value_or(0)),
-                static_cast<std::uint8_t>(lit_int(lit_get(*color, "b")).value_or(0)), 255U});
-        }
-        std::vector<g2d::TilePlacement> placements;
-        placements.reserve(tile_count);
-        for (std::uint32_t index = 0; index < tile_count; ++index)
-            placements.push_back(g2d::TilePlacement{index, index, 0U, 0U, false, false, {}});
-        auto raster = g2d::render_tile_arrangement(
-            std::as_bytes(std::span(tiles)), depth, palette_colors,
-            tile_count == 0U ? 1U : tile_count, 1U, placements, state.accounting);
-        if (!raster)
-            return Result<std::monostate>::failure(raster.error());
-        auto decoded = raster::decode_g4im(raster.value()->bytes());
-        if (!decoded)
-            return Result<std::monostate>::failure(decoded.error());
-        if (!palette_key)
-            return Result<std::monostate>::failure(
-                invalid("battle effect character has no paired palette"));
-        const auto palette_descriptor = state.resolved_resources.find(*palette_key);
-        const auto character_descriptor = state.resolved_resources.find(character_key);
-        if (palette_descriptor == state.resolved_resources.end() ||
-            character_descriptor == state.resolved_resources.end())
-            return Result<std::monostate>::failure(
-                invalid("battle effect rasterized character and palette descriptors are staged"));
-        const std::string raster_key =
-            character_key + "/palette/" + palette_descriptor->second.content_identity;
-        const std::string raster_path = state.payload_path_for(raster_key);
-        const std::string identity_input = character_descriptor->second.content_identity + ":" +
-                                           palette_descriptor->second.content_identity;
-        const std::string raster_identity = codec::sha1_hex(
-            std::as_bytes(std::span<const char>(identity_input.data(), identity_input.size())));
-        const ResolvedResource raster_resource{character_descriptor->second.kind, raster_identity,
-                                               raster_path};
-        state.resource_payloads.erase(pending.payload_path);
-        state.resolved_resources.erase(character_key);
-        state.resolved_resources.emplace(raster_key, raster_resource);
-        state.resource_payloads[raster_path] = rec({
-            {"width", num(decoded.value().width)},
-            {"height", num(decoded.value().height)},
-            {"rgba8888",
-             literal_string(bytes_string(std::as_bytes(std::span(decoded.value().pixels))))},
-        });
-        renames.emplace(character_key, raster_key);
+        if (auto checked = rasterize_pending_character(state, entry.first, entry.second,
+                                                       pair_by_character, renames);
+            !checked)
+            return Result<std::monostate>::failure(checked.error());
     }
     for (Lit& instruction : instructions)
         instruction = rename_resource_keys(instruction, renames);
@@ -1545,6 +1565,8 @@ static void collect_required_context(const Lit& node,
     for (const LitEntry& entry : (*owner)->entries)
         collect_required_context(entry.value, required);
 }
+
+} // namespace
 
 Result<Operation> decode_battle_effect(const InputValue& sources, const InputValue& parameters,
                                        const InputValue& outputs) {

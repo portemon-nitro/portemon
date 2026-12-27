@@ -102,7 +102,8 @@ struct PreparedArtifact final {
     const rom::SourceOwner& source, std::vector<DependencyArtifact> dependency_artifacts = {},
     const std::shared_ptr<storage::ByteAccounting>& accounting = nullptr,
     const OperationSelector& selector = {}, std::string_view producer_fingerprint = {},
-    std::string_view version_id = {}, const BundleFinalize* finalize = nullptr);
+    std::string_view version_id = {}, const BundleFinalize* finalize = nullptr,
+    const std::shared_ptr<const std::atomic<bool>>& cancelled = nullptr);
 
 struct RequestPlan final {
     std::vector<JobRef> roots;
@@ -206,6 +207,11 @@ class JobExecutor final {
 
     void worker_loop() noexcept;
     void coordinator_loop() noexcept;
+    void run_coordinator_task(const std::function<void()>& task) noexcept;
+    void dispatch_finished(Finished finished) noexcept;
+    void finish_job(JobFinished finished) noexcept;
+    void finish_source_admission(SourceAdmissionFinished finished) noexcept;
+    void finish_source_inspection(SourceInspectionFinished finished) noexcept;
     void publish_finished(Finished finished) noexcept;
     [[nodiscard]] std::optional<SourceInspectionTask>
     cancel_source_inspection_locked(const std::shared_ptr<rom::SourceInspectionState>& state);

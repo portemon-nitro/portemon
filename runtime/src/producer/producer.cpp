@@ -129,7 +129,7 @@ void configure_icon_encoding(const std::shared_ptr<rom::SourceAdmissionState>& s
     std::weak_ptr<rom::SourceAdmissionState> weak_state = state;
     std::weak_ptr<HostIoCoordinator> weak_coordinator = coordinator;
     state->encode_icon = [weak_state, host, weak_coordinator,
-                          ticket](storage::ImmutableBuffer rgba8) {
+                          ticket](const storage::ImmutableBuffer& rgba8) {
         auto finish = [weak_state, weak_coordinator, ticket](IoCompletion completion) {
             if (auto live_coordinator = weak_coordinator.lock())
                 live_coordinator->unregister_intake(ticket);
@@ -230,16 +230,13 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
     }
 
     void dispatch(IoCompletion completion) {
-        if (auto* opened = std::get_if<OpenReadCompletion>(&completion)) {
-            on_open(std::move(opened->result));
-        } else if (auto* read = std::get_if<ReadIntoBuilderCompletion>(&completion)) {
-            on_read(std::move(read->result));
-        } else if (auto* closed = std::get_if<CloseReadCompletion>(&completion)) {
-            on_close(closed->result);
+        if (auto* read = std::get_if<ReadFullyCompletion>(&completion)) {
+            on_read_fully(std::move(read->result));
         }
     }
 
     void request_cancel() noexcept {
+        cancelled_->store(true, std::memory_order_release);
         std::lock_guard lock(state_->mutex);
         if (state_->state == "reading" || state_->state == "verifying") {
             state_->cancellation_requested = true;
@@ -249,7 +246,9 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
 
     Result<std::monostate> start() {
         auto submitted =
-            host_->submit(host_->next_token(), OpenRead{IntakeTicket{ticket_}, std::move(input_)});
+            host_->submit(host_->next_token(),
+                          ReadFully{IntakeTicket{ticket_}, std::move(input_), cancelled_,
+                                    progress_bytes_, accounting_, storage::ByteCategory::source});
         if (!submitted)
             return Result<std::monostate>::failure(submitted.error());
         return Result<std::monostate>::success();
@@ -271,11 +270,6 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
         state_->progress = 1.0;
     }
 
-    void set_progress(double progress) {
-        std::lock_guard lock(state_->mutex);
-        state_->progress = std::max(state_->progress, progress);
-    }
-
     void finish_failure(Error error) {
         if (auto coordinator = coordinator_.lock())
             coordinator->unregister_intake(ticket_);
@@ -286,15 +280,7 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
         state_->progress = 1.0;
     }
 
-    void close_after_failure(Error error) {
-        pending_error_ = std::move(error);
-        auto submitted =
-            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
-        if (!submitted)
-            finish_failure(std::move(pending_error_.value()));
-    }
-
-    void on_open(Result<ReadLease> result) {
+    void on_read_fully(Result<storage::ImmutableBuffer> result) {
         if (!result) {
             if (cancellation_requested())
                 finish_cancelled();
@@ -302,99 +288,13 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
                 finish_failure(result.error());
             return;
         }
-        lease_id_ = result.value().id;
-        size_ = result.value().size;
         if (cancellation_requested()) {
-            close_for_cancel();
+            finish_cancelled();
             return;
         }
-        if (size_ > std::numeric_limits<std::uint32_t>::max() ||
-            size_ > std::numeric_limits<std::size_t>::max()) {
-            close_after_failure(Error{ErrorCode::out_of_range, "source input is too large"});
-            return;
-        }
-        auto builder = storage::BufferBuilder::create(static_cast<std::size_t>(size_), accounting_,
-                                                      storage::ByteCategory::source);
-        if (!builder) {
-            close_after_failure(builder.error());
-            return;
-        }
-        builder_ = std::move(builder).value();
-        auto resized = builder_->resize(static_cast<std::size_t>(size_));
-        if (!resized) {
-            close_after_failure(resized.error());
-            return;
-        }
-        read_next();
-    }
-
-    void read_next() {
-        if (cancellation_requested()) {
-            close_for_cancel();
-            return;
-        }
-        if (offset_ == size_) {
-            auto submitted =
-                host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
-            if (!submitted)
-                finish_failure(submitted.error());
-            return;
-        }
-        constexpr std::size_t chunk_size = 128U * 1024U;
-        const std::size_t length =
-            static_cast<std::size_t>(std::min<std::uint64_t>(size_ - offset_, chunk_size));
-        auto builder = std::move(*builder_);
-        builder_.reset();
-        auto submitted = host_->submit(host_->next_token(),
-                                       ReadIntoBuilder{IntakeTicket{ticket_}, lease_id_, offset_,
-                                                       std::move(builder),
-                                                       static_cast<std::size_t>(offset_), length});
-        if (!submitted)
-            close_after_failure(submitted.error());
-    }
-
-    void on_read(Result<storage::BufferBuilder> result) {
-        if (!result) {
-            if (cancellation_requested())
-                close_for_cancel();
-            else
-                close_after_failure(result.error());
-            return;
-        }
-        builder_ = std::move(result).value();
-        if (cancellation_requested()) {
-            builder_.reset();
-            close_for_cancel();
-            return;
-        }
-        constexpr std::size_t chunk_size = 128U * 1024U;
-        offset_ += std::min<std::uint64_t>(size_ - offset_, chunk_size);
-        set_progress(size_ == 0 ? 0.8
-                                : 0.8 * static_cast<double>(offset_) / static_cast<double>(size_));
-        read_next();
-    }
-
-    void on_close(const Result<std::monostate>& result) {
-        lease_id_ = 0;
-        if (cancellation_requested()) {
-            if (!result)
-                finish_failure(result.error());
-            else
-                finish_cancelled();
-            return;
-        }
-        if (pending_error_) {
-            finish_failure(std::move(*pending_error_));
-            return;
-        }
-        if (!result) {
-            finish_failure(result.error());
-            return;
-        }
-        auto sealed = std::move(*builder_).seal();
-        builder_.reset();
-        if (!sealed) {
-            finish_failure(sealed.error());
+        const auto& bytes = result.value();
+        if (bytes == nullptr || bytes->size() > std::numeric_limits<std::uint32_t>::max()) {
+            finish_failure(Error{ErrorCode::out_of_range, "source input is too large"});
             return;
         }
         if (auto coordinator = coordinator_.lock())
@@ -406,20 +306,9 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
             state_->progress = std::max(state_->progress, 0.8);
         }
         auto submitted = executor_->submit_source_admission(
-            state_, std::move(sealed).value(), std::move(catalog_), std::move(expected_version_id_),
+            state_, bytes, std::move(catalog_), std::move(expected_version_id_),
             std::move(display_name_), std::move(format_), std::move(zip_entry_),
             std::move(descriptor_path_), accounting_);
-        if (!submitted)
-            finish_failure(submitted.error());
-    }
-
-    void close_for_cancel() {
-        if (lease_id_ == 0) {
-            finish_cancelled();
-            return;
-        }
-        auto submitted =
-            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted)
             finish_failure(submitted.error());
     }
@@ -437,11 +326,9 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
     std::string format_;
     std::optional<std::string> zip_entry_;
     std::optional<std::string> descriptor_path_;
-    std::optional<storage::BufferBuilder> builder_;
-    std::optional<Error> pending_error_;
-    std::uint64_t lease_id_ = 0;
-    std::uint64_t size_ = 0;
-    std::uint64_t offset_ = 0;
+    std::shared_ptr<std::atomic<bool>> cancelled_ = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<std::uint64_t>> progress_bytes_ =
+        std::make_shared<std::atomic<std::uint64_t>>(0);
 };
 
 class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageWork> {
@@ -450,10 +337,12 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
                      std::shared_ptr<rom::SourceAdmissionState> state, std::uint64_t ticket,
                      ManagedStagePaths paths, storage::ImmutableBuffer source,
                      std::string member_name,
-                     const std::shared_ptr<storage::ByteAccounting>& accounting)
+                     const std::shared_ptr<storage::ByteAccounting>& accounting,
+                     std::shared_ptr<std::atomic<bool>> admission_latch)
         : host_(std::move(host)), coordinator_(std::move(coordinator)), state_(std::move(state)),
           ticket_(ticket), paths_(std::move(paths)), source_(std::move(source)),
-          member_name_(std::move(member_name)), accounting_(accounting) {}
+          member_name_(std::move(member_name)), accounting_(accounting),
+          admission_latch_(std::move(admission_latch)) {}
 
     // Runs on an executor coordinator thread (posted by
     // SourceTicket::stage_managed): building the ZIP header hashes
@@ -467,7 +356,10 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
             return;
         }
         if (cancellation_requested_) {
-            finish_cancelled();
+            // Settle only after the stage cleanup round-trips the
+            // host: a cancellation must never publish "cancelled"
+            // while physical stage work is still unsettled.
+            remove_stage(std::nullopt);
             return;
         }
         archive_ = std::move(archive).value();
@@ -491,6 +383,7 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         if (phase_ == Phase::done)
             return Result<std::monostate>::success();
         cancellation_requested_ = true;
+        cancelled_->store(true, std::memory_order_release);
         if (phase_ != Phase::staged)
             return Result<std::monostate>::success();
         auto coordinator = coordinator_.lock();
@@ -512,28 +405,15 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         std::lock_guard lock(mutex_);
         if (auto* written = std::get_if<WriteOwnedCompletion>(&completion)) {
             on_write(std::move(written->result));
-        } else if (auto* opened = std::get_if<OpenReadCompletion>(&completion)) {
-            on_open(std::move(opened->result));
-        } else if (auto* read = std::get_if<ReadRangeCompletion>(&completion)) {
-            on_read(std::move(read->result));
-        } else if (auto* closed = std::get_if<CloseReadCompletion>(&completion)) {
-            on_close(closed->result);
+        } else if (auto* read = std::get_if<ReadFullyCompletion>(&completion)) {
+            on_read_fully(std::move(read->result));
         } else if (auto* removed = std::get_if<RemoveOwnedCompletion>(&completion)) {
             on_remove(removed->result);
         }
     }
 
   private:
-    enum class Phase : std::uint8_t {
-        idle,
-        writing,
-        opening,
-        reading,
-        closing,
-        removing,
-        staged,
-        done
-    };
+    enum class Phase : std::uint8_t { idle, writing, reading, removing, staged, done };
 
     bool expected_range(std::uint64_t offset, std::span<const std::byte> actual) const {
         if (offset > archive_.size || actual.size() > archive_.size - offset)
@@ -589,110 +469,31 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
             remove_stage(std::nullopt);
             return;
         }
-        phase_ = Phase::opening;
-        auto submitted = host_->submit(
-            host_->next_token(), OpenRead{IntakeTicket{ticket_}, OwnedTemporary{paths_.stage}});
-        if (!submitted)
-            remove_stage(submitted.error());
-    }
-
-    void on_open(Result<ReadLease> result) {
-        if (!result) {
-            remove_stage(cancellation_requested_ ? std::nullopt
-                                                 : std::optional<Error>(result.error()));
-            return;
-        }
-        lease_id_ = result.value().id;
-        if (result.value().size != archive_.size) {
-            close_with_error(Error{ErrorCode::io, "closed managed stage size changed"});
-            return;
-        }
-        if (cancellation_requested_) {
-            close_for_cancellation();
-            return;
-        }
-        read_next();
-    }
-
-    void read_next() {
-        if (offset_ == archive_.size) {
-            close_for_success();
-            return;
-        }
-        constexpr std::size_t chunk_size = 128U * 1024U;
-        const std::size_t length =
-            static_cast<std::size_t>(std::min<std::uint64_t>(archive_.size - offset_, chunk_size));
         phase_ = Phase::reading;
-        auto submitted = host_->submit(
-            host_->next_token(), ReadRange{IntakeTicket{ticket_}, lease_id_, offset_, length});
+        auto submitted =
+            host_->submit(host_->next_token(),
+                          ReadFully{IntakeTicket{ticket_}, OwnedTemporary{paths_.stage}, cancelled_,
+                                    progress_bytes_, accounting_, storage::ByteCategory::source});
         if (!submitted)
-            close_with_error(submitted.error());
+            remove_stage(submitted.error());
     }
 
-    void on_read(Result<storage::ImmutableBuffer> result) {
+    void on_read_fully(Result<storage::ImmutableBuffer> result) {
         if (cancellation_requested_) {
-            close_for_cancellation();
-            return;
-        }
-        if (!result) {
-            close_with_error(result.error());
-            return;
-        }
-        const auto bytes = result.value()->bytes();
-        if (!expected_range(offset_, bytes)) {
-            close_with_error(Error{ErrorCode::codec, "closed managed stage bytes do not verify"});
-            return;
-        }
-        offset_ += bytes.size();
-        {
-            std::lock_guard lock(state_->mutex);
-            state_->progress =
-                std::max(state_->progress, 0.5 + 0.5 * static_cast<double>(offset_) /
-                                                     static_cast<double>(archive_.size));
-        }
-        read_next();
-    }
-
-    void close_for_success() {
-        phase_ = Phase::closing;
-        auto submitted =
-            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
-        if (!submitted)
-            remove_stage(submitted.error());
-    }
-
-    void close_with_error(Error error) {
-        pending_error_ = std::move(error);
-        phase_ = Phase::closing;
-        auto submitted =
-            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
-        if (!submitted) {
-            lease_id_ = 0;
-            remove_stage(std::move(*pending_error_));
-        }
-    }
-
-    void close_for_cancellation() {
-        phase_ = Phase::closing;
-        auto submitted =
-            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
-        if (!submitted)
-            remove_stage(submitted.error());
-    }
-
-    void on_close(const Result<std::monostate>& result) {
-        lease_id_ = 0;
-        if (!result && !pending_error_)
-            pending_error_ = result.error();
-        if (pending_error_ || cancellation_requested_) {
-            auto error = std::move(pending_error_);
-            pending_error_.reset();
-            archive_ = {};
-            remove_stage(std::move(error));
+            remove_stage(std::nullopt);
             return;
         }
         if (!result) {
             remove_stage(result.error());
+            return;
+        }
+        const auto bytes = result.value();
+        if (bytes == nullptr || bytes->size() != archive_.size) {
+            remove_stage(Error{ErrorCode::io, "closed managed stage size changed"});
+            return;
+        }
+        if (!expected_range(0, bytes->bytes())) {
+            remove_stage(Error{ErrorCode::codec, "closed managed stage bytes do not verify"});
             return;
         }
         archive_ = {};
@@ -705,11 +506,6 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
     }
 
     void remove_stage(std::optional<Error> error) {
-        if (lease_id_ != 0) {
-            close_with_error(error.value_or(
-                Error{ErrorCode::terminal, "managed stage cancellation closed its read lease"}));
-            return;
-        }
         if (error)
             pending_error_ = std::move(error);
         archive_ = {};
@@ -717,8 +513,9 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         auto submitted =
             host_->submit(host_->next_token(), RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
         if (!submitted) {
-            finish_failure(pending_error_.value_or(submitted.error()));
+            auto failure = pending_error_.value_or(submitted.error());
             pending_error_.reset();
+            finish_failure(std::move(failure));
         }
     }
 
@@ -746,12 +543,18 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         unregister_intake();
         archive_ = {};
         phase_ = Phase::done;
-        std::lock_guard lock(state_->mutex);
-        state_->verified.reset();
-        state_->icon_png.reset();
-        state_->state = "cancelled";
-        state_->stage = "cancelled";
-        state_->progress = 1.0;
+        {
+            std::lock_guard lock(state_->mutex);
+            state_->verified.reset();
+            state_->icon_png.reset();
+            state_->state = "cancelled";
+            state_->stage = "cancelled";
+            state_->progress = 1.0;
+        }
+        // Physical cleanup has settled: latch the admission slot
+        // busy until the cancelling ticket observes this state.
+        if (admission_latch_ != nullptr)
+            admission_latch_->store(true, std::memory_order_release);
     }
 
     void unregister_intake() {
@@ -772,8 +575,10 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
     std::shared_ptr<storage::ByteAccounting> accounting_;
     ManagedArchiveBytes archive_;
     std::optional<Error> pending_error_;
-    std::uint64_t lease_id_ = 0;
-    std::uint64_t offset_ = 0;
+    std::shared_ptr<std::atomic<bool>> admission_latch_;
+    std::shared_ptr<std::atomic<bool>> cancelled_ = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<std::uint64_t>> progress_bytes_ =
+        std::make_shared<std::atomic<std::uint64_t>>(0);
     std::mutex mutex_;
     Phase phase_ = Phase::idle;
     bool cancellation_requested_ = false;
@@ -801,10 +606,7 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
         return Result<std::monostate>::success();
     }
 
-    void abort(Error error) {
-        pending_error_ = std::move(error);
-        remove_stage();
-    }
+    void abort(Error error) { remove_stage(std::move(error)); }
 
     void dispatch(IoCompletion completion) {
         if (auto* rotated = std::get_if<RotateOwnedCompletion>(&completion)) {
@@ -825,22 +627,26 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
             if (!result || !result.value().published) {
                 icon_failure(result ? Error{ErrorCode::io, "managed icon was not published"}
                                     : result.error());
-                remove_icon_stage();
+                if (paths_.icon_stage.has_value())
+                    remove_icon_stage(paths_.icon_stage.value());
+                else
+                    finish_complete();
             } else {
                 finish_complete();
             }
             return;
         }
         if (!result || !result.value().published) {
-            pending_error_ =
+            Error error =
                 result ? Error{ErrorCode::io, "managed archive was not published"} : result.error();
-            remove_stage();
+            remove_stage(std::move(error));
             return;
         }
-        if (icon_png_ && paths_.icon && paths_.icon_stage && paths_.icon_backup) {
-            auto stream = std::make_shared<BufferStream>(*icon_png_);
+        if (icon_png_.has_value() && paths_.icon.has_value() && paths_.icon_stage.has_value() &&
+            paths_.icon_backup.has_value()) {
+            auto stream = std::make_shared<BufferStream>(icon_png_.value());
             auto submitted = host_->submit(
-                host_->next_token(), WriteOwned{IntakeTicket{ticket_}, *paths_.icon_stage,
+                host_->next_token(), WriteOwned{IntakeTicket{ticket_}, paths_.icon_stage.value(),
                                                 std::move(stream), std::chrono::milliseconds(0)});
             if (!submitted) {
                 icon_failure(submitted.error());
@@ -853,21 +659,36 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
     }
 
     void on_icon_write(Result<ClosedStage> result) {
-        if (!result || result.value().relative_path != *paths_.icon_stage ||
-            result.value().size != (*icon_png_)->size()) {
-            icon_failure(result ? Error{ErrorCode::io, "managed icon stage is inconsistent"}
-                                : result.error());
-            remove_icon_stage();
+        if (!result) {
+            icon_failure(result.error());
+            if (paths_.icon_stage.has_value())
+                remove_icon_stage(paths_.icon_stage.value());
+            return;
+        }
+        if (!paths_.icon.has_value() || !paths_.icon_stage.has_value() ||
+            !paths_.icon_backup.has_value() || !icon_png_.has_value() ||
+            icon_png_.value() == nullptr) {
+            icon_failure(Error{ErrorCode::io, "managed icon stage is inconsistent"});
+            if (paths_.icon_stage.has_value())
+                remove_icon_stage(paths_.icon_stage.value());
+            return;
+        }
+        const auto& closed = result.value();
+        if (closed.relative_path != paths_.icon_stage.value() ||
+            closed.size != icon_png_.value()->size()) {
+            icon_failure(Error{ErrorCode::io, "managed icon stage is inconsistent"});
+            remove_icon_stage(paths_.icon_stage.value());
             return;
         }
         rotating_icon_ = true;
-        auto submitted = host_->submit(
-            host_->next_token(), RotateOwned{IntakeTicket{ticket_}, *paths_.icon,
-                                             *paths_.icon_stage, *paths_.icon_backup, permit_});
+        auto submitted = host_->submit(host_->next_token(),
+                                       RotateOwned{IntakeTicket{ticket_}, paths_.icon.value(),
+                                                   paths_.icon_stage.value(),
+                                                   paths_.icon_backup.value(), permit_});
         if (!submitted) {
             rotating_icon_ = false;
             icon_failure(submitted.error());
-            remove_icon_stage();
+            remove_icon_stage(paths_.icon_stage.value());
         }
     }
 
@@ -885,10 +706,10 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
         state_->progress = 1.0;
     }
 
-    void remove_icon_stage() {
+    void remove_icon_stage(const std::string& stage_path) {
         removing_icon_stage_ = true;
-        auto submitted = host_->submit(host_->next_token(),
-                                       RemoveOwned{IntakeTicket{ticket_}, *paths_.icon_stage});
+        auto submitted =
+            host_->submit(host_->next_token(), RemoveOwned{IntakeTicket{ticket_}, stage_path});
         if (!submitted) {
             removing_icon_stage_ = false;
             finish_complete();
@@ -911,11 +732,15 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
         finish_failure(std::move(error));
     }
 
-    void remove_stage() {
+    void remove_stage(Error error) {
+        pending_error_ = std::move(error);
         auto submitted =
             host_->submit(host_->next_token(), RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
-        if (!submitted)
-            finish_failure(std::move(pending_error_.value()));
+        if (!submitted) {
+            auto failure = pending_error_.value_or(submitted.error());
+            pending_error_.reset();
+            finish_failure(std::move(failure));
+        }
     }
 
     void finish_failure(Error error) {
@@ -1150,6 +975,11 @@ SourceTicketStatus SourceTicket::status() const {
         result.version_id = state_->descriptor->version_id;
         result.descriptor = state_->descriptor;
     }
+    // Observing the settled cancellation releases the producer's
+    // live-admission slot (see Producer::live_admission_is_busy).
+    if (state_->state == "cancelled" && state_->cancellation_requested &&
+        admission_latch_ != nullptr)
+        admission_latch_->store(false, std::memory_order_release);
     return result;
 }
 
@@ -1163,8 +993,11 @@ Result<std::monostate> SourceTicket::cancel() {
     {
         std::lock_guard lock(state_->mutex);
         if (state_->state == "complete" || state_->state == "failed" ||
-            state_->state == "cancelled")
+            state_->state == "cancelled") {
+            if (state_->state == "cancelled" && admission_latch_ != nullptr)
+                admission_latch_->store(false, std::memory_order_release);
             return Result<std::monostate>::success();
+        }
         if (state_->state == "committing")
             return Result<std::monostate>::failure(
                 Error{ErrorCode::source_state, "managed source promotion cannot be cancelled"});
@@ -1230,6 +1063,9 @@ Result<rom::VerifiedCartridge> SourceTicket::take_source() {
         return Result<rom::VerifiedCartridge>::failure(
             Error{ErrorCode::source_state, "source ticket is invalid"});
     std::lock_guard lock(state_->mutex);
+    if (state_->state == "cancelled" && state_->cancellation_requested &&
+        admission_latch_ != nullptr)
+        admission_latch_->store(false, std::memory_order_release);
     if (state_->taken || !state_->verified)
         return Result<rom::VerifiedCartridge>::failure(
             Error{ErrorCode::source_consumed, "verified source ownership was already transferred"});
@@ -1285,9 +1121,9 @@ Result<std::monostate> SourceTicket::stage_managed(ManagedStagePaths paths) {
     }
     stage_paths_ = paths;
     const std::string member_name = paths.member;
-    auto work =
-        std::make_shared<ManagedStageWork>(host_, coordinator_, state_, ticket_, std::move(paths),
-                                           source->bytes(), member_name, accounting_);
+    auto work = std::make_shared<ManagedStageWork>(host_, coordinator_, state_, ticket_,
+                                                   std::move(paths), source->bytes(), member_name,
+                                                   accounting_, admission_latch_);
     auto registered = coordinator_->register_intake(
         ticket_, [work](IoCompletion completion) { work->dispatch(std::move(completion)); });
     if (!registered) {
@@ -1383,13 +1219,9 @@ Result<SourceTicket> Producer::begin_source(storage::ImmutableBuffer bytes,
                                             std::optional<std::string> zip_entry) {
     if (stopped_)
         return Result<SourceTicket>::failure(Error{ErrorCode::closed, "producer is shut down"});
-    if (auto current = live_source_admission_.lock()) {
-        std::lock_guard lock(current->mutex);
-        if (current->state != "complete" && current->state != "failed" &&
-            current->state != "cancelled")
-            return Result<SourceTicket>::failure(
-                Error{ErrorCode::source_busy, "another source admission is still live"});
-    }
+    if (live_admission_is_busy())
+        return Result<SourceTicket>::failure(
+            Error{ErrorCode::source_busy, "another source admission is still live"});
     if (next_intake_ticket_ == 0 ||
         next_intake_ticket_ == std::numeric_limits<std::uint64_t>::max())
         return Result<SourceTicket>::failure(
@@ -1410,7 +1242,7 @@ Result<SourceTicket> Producer::begin_source(storage::ImmutableBuffer bytes,
     live_source_admission_ = state;
     return Result<SourceTicket>::success(SourceTicket(std::move(state), host_, coordinator_,
                                                       accounting_, ticket, permit_revision_, {},
-                                                      executor_));
+                                                      executor_, managed_cancel_unreaped_));
 }
 
 Result<SourceTicket> Producer::begin_source(SourceInput input,
@@ -1420,13 +1252,9 @@ Result<SourceTicket> Producer::begin_source(SourceInput input,
                                             std::optional<std::string> zip_entry) {
     if (stopped_)
         return Result<SourceTicket>::failure(Error{ErrorCode::closed, "producer is shut down"});
-    if (auto current = live_source_admission_.lock()) {
-        std::lock_guard lock(current->mutex);
-        if (current->state != "complete" && current->state != "failed" &&
-            current->state != "cancelled")
-            return Result<SourceTicket>::failure(
-                Error{ErrorCode::source_busy, "another source admission is still live"});
-    }
+    if (live_admission_is_busy())
+        return Result<SourceTicket>::failure(
+            Error{ErrorCode::source_busy, "another source admission is still live"});
     if (display_name.empty() || (format != "nds" && format != "zip") ||
         (format == "nds" && zip_entry))
         return Result<SourceTicket>::failure(
@@ -1458,7 +1286,29 @@ Result<SourceTicket> Producer::begin_source(SourceInput input,
     live_source_admission_ = state;
     return Result<SourceTicket>::success(SourceTicket(
         std::move(state), host_, coordinator_, accounting_, ticket, permit_revision_,
-        [reader] { reader->request_cancel(); }, executor_));
+        [reader] { reader->request_cancel(); }, executor_, managed_cancel_unreaped_));
+}
+
+bool Producer::live_admission_is_busy() const {
+    if (managed_cancel_unreaped_->load(std::memory_order_acquire)) {
+        if (live_source_admission_.lock() == nullptr) {
+            // The cancelled admission state is gone: nobody holds
+            // the ticket that could observe it, so the slot frees.
+            managed_cancel_unreaped_->store(false, std::memory_order_release);
+            return false;
+        }
+        // A managed-stage cancellation settled its physical cleanup
+        // on a worker thread, but the admission slot is released
+        // only once the cancelling ticket observes the cancelled
+        // state (status/take/cancel reaps the latch).
+        return true;
+    }
+    auto current = live_source_admission_.lock();
+    if (current == nullptr)
+        return false;
+    std::lock_guard lock(current->mutex);
+    return current->state != "complete" && current->state != "failed" &&
+           current->state != "cancelled";
 }
 
 Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const Barrier* barrier) {
@@ -1633,7 +1483,7 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
 }
 
 Result<std::monostate> Producer::retain_retired_session(std::shared_ptr<Session> session,
-                                                        Barrier barrier) {
+                                                        const Barrier& barrier) {
     if (session->barrier_status(barrier).state == "ready")
         return Result<std::monostate>::success();
     retired_sessions_.push_back(RetiredSession{std::move(session), barrier});

@@ -54,10 +54,4 @@ execute_raster_indexed_highlights(const RasterIndexedHighlightsOperation& highli
 [[nodiscard]] Result<PreparedArtifact> execute_raster_pack(const RasterPackOperation& raster_pack,
                                                            OperationExecutionContext context);
 
-[[nodiscard]] bool valid_raster_compose_configuration(const RasterComposeOperation& configuration);
-[[nodiscard]] bool valid_raster_metrics_configuration(const RasterMetricsOperation& configuration);
-[[nodiscard]] bool valid_raster_pack_configuration(const RasterPackOperation& configuration);
-[[nodiscard]] bool valid_raster_indexed_highlights_configuration(
-    const RasterIndexedHighlightsOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

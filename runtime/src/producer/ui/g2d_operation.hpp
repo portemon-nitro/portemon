@@ -153,24 +153,4 @@ execute_g2d_resdat_validate(const ResdatValidateOperation& resdat_operation,
 [[nodiscard]] Result<PreparedArtifact> execute_g2d_screen(const G2dScreen& screen,
                                                           OperationExecutionContext context);
 
-[[nodiscard]] bool valid_g2d_animation_configuration(const G2dAnimationOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_column_frames_configuration(const G2dColumnFramesOperation& configuration);
-[[nodiscard]] bool valid_g2d_palette_configuration(const G2dPaletteOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_animation_metadata_configuration(const G2dAnimationMetadataOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_resdat_frames_configuration(const G2dResdatFramesOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_picture_tracks_configuration(const PictureTracksOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_resdat_validate_configuration(const ResdatValidateOperation& configuration);
-[[nodiscard]] bool valid_g2d_screen_configuration(const G2dScreen& configuration);
-[[nodiscard]] bool valid_g2d_cell_configuration(const G2dCellOperation& configuration);
-[[nodiscard]] bool valid_g2d_cell_bank_configuration(const G2dCellBankOperation& configuration);
-[[nodiscard]] bool
-valid_g2d_archive_scan_configuration(const G2dArchiveScanOperation& configuration);
-[[nodiscard]] bool valid_g2d_tiles_configuration(const G2dTilesOperation& configuration);
-[[nodiscard]] bool valid_g2d_tile_grid_configuration(const G2dTileGrid& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

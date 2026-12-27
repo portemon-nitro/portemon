@@ -19,7 +19,4 @@ execute_field_camera(const FieldCameraOperation& camera_operation,
 execute_field_emotes(const FieldEmotesOperation& emotes_operation,
                      OperationExecutionContext context);
 
-[[nodiscard]] bool valid_field_camera_configuration(const FieldCameraOperation& configuration);
-[[nodiscard]] bool valid_field_emotes_configuration(const FieldEmotesOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

@@ -77,13 +77,4 @@ execute_mon_indexed_portrait(const MonIndexedPortraitOperation& indexed_operatio
 execute_mon_page_pack(const MonPagePackOperation& pack_operation,
                       OperationExecutionContext context);
 
-[[nodiscard]] bool valid_mon_catalog_configuration(const MonCatalogOperation& configuration);
-[[nodiscard]] bool valid_mon_layout_configuration(const MonLayoutOperation& configuration);
-[[nodiscard]] bool valid_mon_icon_visual_configuration(const MonIconVisualOperation& configuration);
-[[nodiscard]] bool
-valid_mon_portrait_visual_configuration(const MonPortraitVisualOperation& configuration);
-[[nodiscard]] bool
-valid_mon_indexed_portrait_configuration(const MonIndexedPortraitOperation& configuration);
-[[nodiscard]] bool valid_mon_page_pack_configuration(const MonPagePackOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

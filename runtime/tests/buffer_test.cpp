@@ -1,5 +1,6 @@
 // Buffer ownership, bounds and failure behavior.
 #include "runtime/src/storage/buffer.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>

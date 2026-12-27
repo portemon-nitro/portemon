@@ -2,6 +2,7 @@
 #include "runtime/src/producer/audio/sbnk.hpp"
 #include "runtime/src/producer/audio/sseq.hpp"
 #include "runtime/src/producer/audio/swar.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <array>

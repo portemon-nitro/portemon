@@ -118,7 +118,6 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
         }
         lua_setfield(state, result, name);
     }
-    return;
 }
 void push_script_summary_metadata(lua_State* state, const producer::ScriptSummaryResult& summary) {
     lua_createtable(state, 0, 3);
@@ -127,7 +126,6 @@ void push_script_summary_metadata(lua_State* state, const producer::ScriptSummar
     set_field(state, result, "marker", summary.marker);
     push_id_sequence(state, summary.member_ids);
     lua_setfield(state, result, "memberIds");
-    return;
 }
 void push_source_inventory_metadata(lua_State* state, const producer::SourceInventory& inventory) {
     lua_createtable(state, 0, 11);

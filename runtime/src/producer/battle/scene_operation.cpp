@@ -129,7 +129,8 @@ scene_member(const SceneArchive& archive, const rom::SourceOwner& source_owner,
             const std::uint32_t obj_y = bg_y - 20U;
             const std::size_t base = obj_x >= 8U ? 0x700U : 0U;
             for (std::uint32_t i = 0U; i < 64U; ++i) {
-                auto byte = cell_byte(base + obj_y * 0x100U + obj_x * 0x20U + i / 2U);
+                auto byte = cell_byte(base + static_cast<std::size_t>(obj_y) * 0x100U +
+                                      static_cast<std::size_t>(obj_x) * 0x20U + i / 2U);
                 if (!byte)
                     return Result<std::monostate>::failure(byte.error());
                 std::uint32_t nibble = i % 2U == 1U ? byte.value() / 16U : byte.value() % 16U;
@@ -163,7 +164,8 @@ scene_member(const SceneArchive& archive, const rom::SourceOwner& source_owner,
             const std::uint32_t obj_y = bg_y - 28U;
             const std::size_t base = 0x400U + (obj_x / 8U) * 0x400U;
             for (std::uint32_t i = 0U; i < 64U; ++i) {
-                auto byte = cell_byte(base + (obj_x % 8U) * 0x20U + obj_y * 0x100U + i / 2U);
+                auto byte = cell_byte(base + static_cast<std::size_t>(obj_x % 8U) * 0x20U +
+                                      static_cast<std::size_t>(obj_y) * 0x100U + i / 2U);
                 if (!byte)
                     return Result<std::monostate>::failure(byte.error());
                 const std::uint32_t nibble = i % 2U == 1U ? byte.value() / 16U : byte.value() % 16U;
@@ -427,16 +429,120 @@ Result<OperationSelector> validate_battle_scene_selector(const InputValue& selec
     return Result<OperationSelector>::success(OperationSelector{selected});
 }
 
-Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operation,
-                                              OperationExecutionContext context) {
-    const auto* selected = std::get_if<BattleSceneSelector>(&context.selector);
-    if (selected == nullptr)
-        return Result<PreparedArtifact>::failure(invalid("battle scene selector is required"));
+namespace {
+
+struct SceneSelection final {
     std::string background_key;
     std::string terrain_key;
     std::string time_key;
-    if (!scene_key_parts(selected->scene_key, background_key, terrain_key, time_key))
-        return Result<PreparedArtifact>::failure(invalid("battle scene selector is invalid"));
+    std::string scene_key;
+    const BattleSceneBackground* background = nullptr;
+    const BattleSceneTerrain* terrain = nullptr;
+    const BattleSceneEncounter* encounter = nullptr;
+    std::uint32_t time_index = 0;
+    bool outdoor = false;
+    std::uint32_t variant = 0;
+    std::uint32_t terrain_member = 0;
+    std::string palette_selection;
+    std::string stem;
+};
+
+struct SceneMembers final {
+    SceneMember base_characters;
+    SceneMember base_palette;
+    SceneMember sub_bg;
+    SceneMember sub_bg_base;
+    SceneMember screen;
+    SceneMember terrain_palette;
+    SceneMember lower_obj;
+    SceneMember cursor;
+    SceneMember hud;
+    SceneMember safari_hud;
+    SceneMember type0;
+    SceneMember type1;
+};
+
+struct SceneDecoded final {
+    nitro::g2d::NcgrCharacter base_characters;
+    nitro::g2d::NclrPalette base_palette;
+    nitro::g2d::NclrPalette sub_bg_palette;
+    nitro::g2d::NclrPalette sub_bg_base;
+    nitro::g2d::NclrPalette terrain_palette;
+    nitro::g2d::NclrPalette lower_obj_palette;
+    nitro::g2d::NclrPalette cursor_palette;
+    nitro::g2d::NclrPalette hud_palette;
+    nitro::g2d::NclrPalette safari_hud_palette;
+    nitro::g2d::NcgrCharacter type0;
+    nitro::g2d::NcgrCharacter type1;
+    nitro::g2d::NscrScreen screen;
+};
+
+struct SceneImages final {
+    storage::ImmutableBuffer intro_image;
+    storage::ImmutableBuffer scene_image;
+    std::vector<nitro::g2d::RgbColor> combined;
+};
+
+struct TerrainSprite final {
+    std::string side;
+    std::string image_path;
+    std::string index_path;
+    std::string safari_index_path;
+    Literal record;
+    storage::ImmutableBuffer image;
+    std::string pixels;
+    std::string index_pixels;
+    std::string safari_index_pixels;
+};
+
+struct EncounterStaging final {
+    std::vector<Literal> encounter_records;
+    std::vector<Literal> provenance_sets;
+    std::vector<std::pair<std::string, std::string>> particle_files;
+    Literal particle_hashes;
+};
+
+struct ScenePayloads final {
+    Literal map_payload;
+    Literal palette_payload;
+    Literal build_metadata;
+    Literal record;
+};
+
+[[nodiscard]] Error scene_shape_error(const char* label, std::uint32_t member_id,
+                                      std::size_t actual, std::size_t expected, const char* unit) {
+    return Error{ErrorCode::invalid_input, std::string(label) + " (member " +
+                                               std::to_string(member_id) + ") carries " +
+                                               std::to_string(actual) + " " + unit + ", expected " +
+                                               std::to_string(expected)};
+}
+
+[[nodiscard]] Result<SceneMember> scene_member_at(const OperationExecutionContext& context,
+                                                  const SceneArchive& archive,
+                                                  std::uint32_t member_id, const char* label) {
+    return scene_member(archive, context.source_owner, member_id, context.accounting, label);
+}
+
+[[nodiscard]] Result<nitro::g2d::NclrPalette> load_palette(const SceneMember& member,
+                                                           const char* label,
+                                                           std::uint32_t member_id,
+                                                           std::size_t expected_colors) {
+    auto decoded = nitro::g2d::decode_nclr(member.plain);
+    if (!decoded)
+        return Result<nitro::g2d::NclrPalette>::failure(decoded.error());
+    if (decoded.value().colors.size() != expected_colors)
+        return Result<nitro::g2d::NclrPalette>::failure(scene_shape_error(
+            label, member_id, decoded.value().colors.size(), expected_colors, "colors"));
+    return Result<nitro::g2d::NclrPalette>::success(std::move(decoded).value());
+}
+
+[[nodiscard]] Result<SceneSelection> resolve_scene_selection(const BattleSceneOperation& operation,
+                                                             const std::string& scene_key) {
+    std::string background_key;
+    std::string terrain_key;
+    std::string time_key;
+    if (!scene_key_parts(scene_key, background_key, terrain_key, time_key))
+        return Result<SceneSelection>::failure(invalid("battle scene selector is invalid"));
     const BattleSceneBackground* background = nullptr;
     for (const BattleSceneBackground& row : operation.backgrounds)
         if (row.key == background_key)
@@ -459,19 +565,25 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
             encounter = &row;
     if (background == nullptr || terrain == nullptr || !time_found || encounter == nullptr ||
         encounter->sets.size() != operation.encounter_start_ticks.size())
-        return Result<PreparedArtifact>::failure(invalid("battle scene key is unknown"));
+        return Result<SceneSelection>::failure(invalid("battle scene key is unknown"));
     const bool outdoor = background->id < operation.outdoor_backgrounds;
     const std::uint32_t variant = outdoor ? time_index : 0U;
     if (variant >= background->base_palette_members.size())
-        return Result<PreparedArtifact>::failure(
-            invalid("battle scene palette variant is invalid"));
+        return Result<SceneSelection>::failure(invalid("battle scene palette variant is invalid"));
     const std::uint32_t terrain_member = outdoor ? (time_index == 0U   ? terrain->day
                                                     : time_index == 1U ? terrain->evening
                                                                        : terrain->night)
                                                  : terrain->day;
     const std::string palette_selection = outdoor ? time_key : "fixed-day";
-    const std::string stem = scene_stem(selected->scene_key);
+    const std::string stem = scene_stem(scene_key);
+    return Result<SceneSelection>::success(SceneSelection{
+        background_key, terrain_key, time_key, scene_key, background, terrain, encounter,
+        time_index, outdoor, variant, terrain_member, palette_selection, stem});
+}
 
+[[nodiscard]] Result<std::array<SceneArchive, 3>>
+open_scene_archives(const BattleSceneOperation& operation,
+                    const OperationExecutionContext& context) {
     auto lower_archive =
         open_scene_archive(operation.lower, context.source_owner, context.accounting);
     auto scene_archive =
@@ -479,163 +591,186 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     auto particle_archive =
         open_scene_archive(operation.particles, context.source_owner, context.accounting);
     if (!lower_archive || !scene_archive || !particle_archive)
-        return Result<PreparedArtifact>::failure(!lower_archive   ? lower_archive.error()
-                                                 : !scene_archive ? scene_archive.error()
-                                                                  : particle_archive.error());
-    const auto member = [&context](const SceneArchive& archive, std::uint32_t member_id,
-                                   const char* label) -> Result<SceneMember> {
-        return scene_member(archive, context.source_owner, member_id, context.accounting, label);
-    };
-    auto base_characters_member = member(lower_archive.value(), background->base_char_member,
-                                         "battle scene base characters are missing");
-    auto base_palette_member =
-        member(lower_archive.value(), background->base_palette_members[variant],
-               "battle scene base palette is missing");
-    auto sub_bg_member = member(lower_archive.value(), operation.roles.lower_palette,
-                                "battle scene lower palette is missing");
-    auto sub_bg_base_member = member(lower_archive.value(), background->lower_base_palette_member,
-                                     "battle scene lower base bank is missing");
-    auto screen_member = member(lower_archive.value(), operation.roles.backdrop_screen,
-                                "battle scene backdrop screen is missing");
-    auto terrain_palette_member =
-        member(scene_archive.value(), terrain_member, "battle scene terrain palette is missing");
-    auto lower_obj_member = member(scene_archive.value(), operation.roles.lower_obj_palette,
-                                   "battle scene lower OBJ palette is missing");
-    auto cursor_member = member(scene_archive.value(), operation.roles.cursor_palette,
-                                "battle scene cursor palette is missing");
-    auto hud_member = member(scene_archive.value(), operation.roles.hud_palette,
-                             "battle scene HUD palette is missing");
-    auto safari_hud_member = member(scene_archive.value(), operation.roles.safari_hud_palette,
-                                    "battle scene safari HUD palette is missing");
-    auto type0_member =
-        member(scene_archive.value(), terrain->type0, "battle scene type-0 cells are missing");
-    auto type1_member =
-        member(scene_archive.value(), terrain->type1, "battle scene type-1 cells are missing");
-    if (!base_characters_member)
-        return Result<PreparedArtifact>::failure(base_characters_member.error());
-    if (!base_palette_member)
-        return Result<PreparedArtifact>::failure(base_palette_member.error());
-    if (!sub_bg_member)
-        return Result<PreparedArtifact>::failure(sub_bg_member.error());
-    if (!sub_bg_base_member)
-        return Result<PreparedArtifact>::failure(sub_bg_base_member.error());
-    if (!screen_member)
-        return Result<PreparedArtifact>::failure(screen_member.error());
-    if (!terrain_palette_member)
-        return Result<PreparedArtifact>::failure(terrain_palette_member.error());
-    if (!lower_obj_member)
-        return Result<PreparedArtifact>::failure(lower_obj_member.error());
-    if (!cursor_member)
-        return Result<PreparedArtifact>::failure(cursor_member.error());
-    if (!hud_member)
-        return Result<PreparedArtifact>::failure(hud_member.error());
-    if (!safari_hud_member)
-        return Result<PreparedArtifact>::failure(safari_hud_member.error());
-    if (!type0_member)
-        return Result<PreparedArtifact>::failure(type0_member.error());
-    if (!type1_member)
-        return Result<PreparedArtifact>::failure(type1_member.error());
+        return Result<std::array<SceneArchive, 3>>::failure(!lower_archive ? lower_archive.error()
+                                                            : !scene_archive
+                                                                ? scene_archive.error()
+                                                                : particle_archive.error());
+    return Result<std::array<SceneArchive, 3>>::success({std::move(lower_archive).value(),
+                                                         std::move(scene_archive).value(),
+                                                         std::move(particle_archive).value()});
+}
 
-    auto base_characters = nitro::g2d::decode_ncgr(base_characters_member.value().plain);
-    auto base_palette = nitro::g2d::decode_nclr(base_palette_member.value().plain);
-    auto sub_bg_palette = nitro::g2d::decode_nclr(sub_bg_member.value().plain);
-    auto sub_bg_base = nitro::g2d::decode_nclr(sub_bg_base_member.value().plain);
-    auto terrain_palette = nitro::g2d::decode_nclr(terrain_palette_member.value().plain);
-    auto lower_obj_palette = nitro::g2d::decode_nclr(lower_obj_member.value().plain);
-    auto cursor_palette = nitro::g2d::decode_nclr(cursor_member.value().plain);
-    auto hud_palette = nitro::g2d::decode_nclr(hud_member.value().plain);
-    auto safari_hud_palette = nitro::g2d::decode_nclr(safari_hud_member.value().plain);
-    auto type0 = nitro::g2d::decode_ncgr(type0_member.value().plain);
-    auto type1 = nitro::g2d::decode_ncgr(type1_member.value().plain);
-    auto screen = nitro::g2d::decode_nscr(screen_member.value().plain);
+[[nodiscard]] Result<SceneMembers> load_scene_members(const OperationExecutionContext& context,
+                                                      const BattleSceneOperation& operation,
+                                                      const SceneSelection& selection,
+                                                      const SceneArchive& lower_archive,
+                                                      const SceneArchive& scene_archive) {
+    auto base_characters_member =
+        scene_member_at(context, lower_archive, selection.background->base_char_member,
+                        "battle scene base characters are missing");
+    auto base_palette_member = scene_member_at(
+        context, lower_archive, selection.background->base_palette_members[selection.variant],
+        "battle scene base palette is missing");
+    auto sub_bg_member = scene_member_at(context, lower_archive, operation.roles.lower_palette,
+                                         "battle scene lower palette is missing");
+    auto sub_bg_base_member =
+        scene_member_at(context, lower_archive, selection.background->lower_base_palette_member,
+                        "battle scene lower base bank is missing");
+    auto screen_member = scene_member_at(context, lower_archive, operation.roles.backdrop_screen,
+                                         "battle scene backdrop screen is missing");
+    auto terrain_palette_member = scene_member_at(context, scene_archive, selection.terrain_member,
+                                                  "battle scene terrain palette is missing");
+    auto lower_obj_member =
+        scene_member_at(context, scene_archive, operation.roles.lower_obj_palette,
+                        "battle scene lower OBJ palette is missing");
+    auto cursor_member = scene_member_at(context, scene_archive, operation.roles.cursor_palette,
+                                         "battle scene cursor palette is missing");
+    auto hud_member = scene_member_at(context, scene_archive, operation.roles.hud_palette,
+                                      "battle scene HUD palette is missing");
+    auto safari_hud_member =
+        scene_member_at(context, scene_archive, operation.roles.safari_hud_palette,
+                        "battle scene safari HUD palette is missing");
+    auto type0_member = scene_member_at(context, scene_archive, selection.terrain->type0,
+                                        "battle scene type-0 cells are missing");
+    auto type1_member = scene_member_at(context, scene_archive, selection.terrain->type1,
+                                        "battle scene type-1 cells are missing");
+    if (!base_characters_member)
+        return Result<SceneMembers>::failure(base_characters_member.error());
+    if (!base_palette_member)
+        return Result<SceneMembers>::failure(base_palette_member.error());
+    if (!sub_bg_member)
+        return Result<SceneMembers>::failure(sub_bg_member.error());
+    if (!sub_bg_base_member)
+        return Result<SceneMembers>::failure(sub_bg_base_member.error());
+    if (!screen_member)
+        return Result<SceneMembers>::failure(screen_member.error());
+    if (!terrain_palette_member)
+        return Result<SceneMembers>::failure(terrain_palette_member.error());
+    if (!lower_obj_member)
+        return Result<SceneMembers>::failure(lower_obj_member.error());
+    if (!cursor_member)
+        return Result<SceneMembers>::failure(cursor_member.error());
+    if (!hud_member)
+        return Result<SceneMembers>::failure(hud_member.error());
+    if (!safari_hud_member)
+        return Result<SceneMembers>::failure(safari_hud_member.error());
+    if (!type0_member)
+        return Result<SceneMembers>::failure(type0_member.error());
+    if (!type1_member)
+        return Result<SceneMembers>::failure(type1_member.error());
+    return Result<SceneMembers>::success(SceneMembers{
+        std::move(base_characters_member).value(), std::move(base_palette_member).value(),
+        std::move(sub_bg_member).value(), std::move(sub_bg_base_member).value(),
+        std::move(screen_member).value(), std::move(terrain_palette_member).value(),
+        std::move(lower_obj_member).value(), std::move(cursor_member).value(),
+        std::move(hud_member).value(), std::move(safari_hud_member).value(),
+        std::move(type0_member).value(), std::move(type1_member).value()});
+}
+
+[[nodiscard]] Result<SceneDecoded> decode_scene_members(const BattleSceneOperation& operation,
+                                                        const SceneSelection& selection,
+                                                        const SceneMembers& members) {
+    auto base_characters = nitro::g2d::decode_ncgr(members.base_characters.plain);
     if (!base_characters)
-        return Result<PreparedArtifact>::failure(base_characters.error());
-    if (!base_palette)
-        return Result<PreparedArtifact>::failure(base_palette.error());
-    if (!sub_bg_palette)
-        return Result<PreparedArtifact>::failure(sub_bg_palette.error());
-    if (!sub_bg_base)
-        return Result<PreparedArtifact>::failure(sub_bg_base.error());
-    if (!terrain_palette)
-        return Result<PreparedArtifact>::failure(terrain_palette.error());
-    if (!lower_obj_palette)
-        return Result<PreparedArtifact>::failure(lower_obj_palette.error());
-    if (!cursor_palette)
-        return Result<PreparedArtifact>::failure(cursor_palette.error());
-    if (!hud_palette)
-        return Result<PreparedArtifact>::failure(hud_palette.error());
-    if (!safari_hud_palette)
-        return Result<PreparedArtifact>::failure(safari_hud_palette.error());
-    if (!type0)
-        return Result<PreparedArtifact>::failure(type0.error());
-    if (!type1)
-        return Result<PreparedArtifact>::failure(type1.error());
-    if (!screen)
-        return Result<PreparedArtifact>::failure(screen.error());
-    const auto shape_fail = [](const char* label, std::uint32_t member_id, std::size_t actual,
-                               std::size_t expected, const char* unit) {
-        return Result<PreparedArtifact>::failure(Error{
-            ErrorCode::invalid_input, std::string(label) + " (member " + std::to_string(member_id) +
-                                          ") carries " + std::to_string(actual) + " " + unit +
-                                          ", expected " + std::to_string(expected)});
-    };
+        return Result<SceneDecoded>::failure(base_characters.error());
     if (base_characters.value().depth != 4U || base_characters.value().tiles.size() != 65536U)
-        return shape_fail("battle scene base characters", background->base_char_member,
-                          base_characters.value().tiles.size(), 65536U, "tile bytes");
+        return Result<SceneDecoded>::failure(scene_shape_error(
+            "battle scene base characters", selection.background->base_char_member,
+            base_characters.value().tiles.size(), 65536U, "tile bytes"));
+    auto type0 = nitro::g2d::decode_ncgr(members.type0.plain);
+    if (!type0)
+        return Result<SceneDecoded>::failure(type0.error());
     if (type0.value().depth != 3U || type0.value().tiles.size() != 4096U)
-        return shape_fail("battle scene type-0 cells", terrain->type0, type0.value().tiles.size(),
-                          4096U, "tile bytes");
+        return Result<SceneDecoded>::failure(
+            scene_shape_error("battle scene type-0 cells", selection.terrain->type0,
+                              type0.value().tiles.size(), 4096U, "tile bytes"));
+    auto type1 = nitro::g2d::decode_ncgr(members.type1.plain);
+    if (!type1)
+        return Result<SceneDecoded>::failure(type1.error());
     if (type1.value().depth != 3U || type1.value().tiles.size() != 4096U)
-        return shape_fail("battle scene type-1 cells", terrain->type1, type1.value().tiles.size(),
-                          4096U, "tile bytes");
-    if (base_palette.value().colors.size() != 256U)
-        return shape_fail("battle scene base palette", background->base_palette_members[variant],
-                          base_palette.value().colors.size(), 256U, "colors");
-    if (sub_bg_palette.value().colors.size() != 256U)
-        return shape_fail("battle scene lower palette", operation.roles.lower_palette,
-                          sub_bg_palette.value().colors.size(), 256U, "colors");
+        return Result<SceneDecoded>::failure(
+            scene_shape_error("battle scene type-1 cells", selection.terrain->type1,
+                              type1.value().tiles.size(), 4096U, "tile bytes"));
+    auto base_palette =
+        load_palette(members.base_palette, "battle scene base palette",
+                     selection.background->base_palette_members[selection.variant], 256U);
+    if (!base_palette)
+        return Result<SceneDecoded>::failure(base_palette.error());
+    auto sub_bg_palette = load_palette(members.sub_bg, "battle scene lower palette",
+                                       operation.roles.lower_palette, 256U);
+    if (!sub_bg_palette)
+        return Result<SceneDecoded>::failure(sub_bg_palette.error());
+    auto sub_bg_base = nitro::g2d::decode_nclr(members.sub_bg_base.plain);
+    if (!sub_bg_base)
+        return Result<SceneDecoded>::failure(sub_bg_base.error());
     // A lower base bank carries 16 or 32 colours; only the first 16 load.
     if (sub_bg_base.value().colors.size() < 16U)
-        return shape_fail("battle scene lower base bank", background->lower_base_palette_member,
-                          sub_bg_base.value().colors.size(), 16U, "colors");
-    if (terrain_palette.value().colors.size() != 16U)
-        return shape_fail("battle scene terrain palette", terrain_member,
-                          terrain_palette.value().colors.size(), 16U, "colors");
-    if (lower_obj_palette.value().colors.size() != 112U)
-        return shape_fail("battle scene lower OBJ palette", operation.roles.lower_obj_palette,
-                          lower_obj_palette.value().colors.size(), 112U, "colors");
-    if (cursor_palette.value().colors.size() != 16U)
-        return shape_fail("battle scene cursor palette", operation.roles.cursor_palette,
-                          cursor_palette.value().colors.size(), 16U, "colors");
-    if (hud_palette.value().colors.size() != 16U)
-        return shape_fail("battle scene HUD palette", operation.roles.hud_palette,
-                          hud_palette.value().colors.size(), 16U, "colors");
-    if (safari_hud_palette.value().colors.size() != 16U)
-        return shape_fail("battle scene safari HUD palette", operation.roles.safari_hud_palette,
-                          safari_hud_palette.value().colors.size(), 16U, "colors");
+        return Result<SceneDecoded>::failure(scene_shape_error(
+            "battle scene lower base bank", selection.background->lower_base_palette_member,
+            sub_bg_base.value().colors.size(), 16U, "colors"));
+    auto terrain_palette = load_palette(members.terrain_palette, "battle scene terrain palette",
+                                        selection.terrain_member, 16U);
+    if (!terrain_palette)
+        return Result<SceneDecoded>::failure(terrain_palette.error());
+    auto lower_obj_palette = load_palette(members.lower_obj, "battle scene lower OBJ palette",
+                                          operation.roles.lower_obj_palette, 112U);
+    if (!lower_obj_palette)
+        return Result<SceneDecoded>::failure(lower_obj_palette.error());
+    auto cursor_palette = load_palette(members.cursor, "battle scene cursor palette",
+                                       operation.roles.cursor_palette, 16U);
+    if (!cursor_palette)
+        return Result<SceneDecoded>::failure(cursor_palette.error());
+    auto hud_palette =
+        load_palette(members.hud, "battle scene HUD palette", operation.roles.hud_palette, 16U);
+    if (!hud_palette)
+        return Result<SceneDecoded>::failure(hud_palette.error());
+    auto safari_hud_palette = load_palette(members.safari_hud, "battle scene safari HUD palette",
+                                           operation.roles.safari_hud_palette, 16U);
+    if (!safari_hud_palette)
+        return Result<SceneDecoded>::failure(safari_hud_palette.error());
+    auto screen = nitro::g2d::decode_nscr(members.screen.plain);
+    if (!screen)
+        return Result<SceneDecoded>::failure(screen.error());
     if (screen.value().width != 512U || screen.value().height != 256U)
-        return shape_fail("battle scene backdrop screen", operation.roles.backdrop_screen,
-                          screen.value().width * screen.value().height, 512U * 256U, "pixels");
+        return Result<SceneDecoded>::failure(scene_shape_error(
+            "battle scene backdrop screen", operation.roles.backdrop_screen,
+            static_cast<std::size_t>(screen.value().width) * screen.value().height,
+            static_cast<std::size_t>(512U) * 256U, "pixels"));
+    return Result<SceneDecoded>::success(
+        SceneDecoded{std::move(base_characters).value(), std::move(base_palette).value(),
+                     std::move(sub_bg_palette).value(), std::move(sub_bg_base).value(),
+                     std::move(terrain_palette).value(), std::move(lower_obj_palette).value(),
+                     std::move(cursor_palette).value(), std::move(hud_palette).value(),
+                     std::move(safari_hud_palette).value(), std::move(type0).value(),
+                     std::move(type1).value(), std::move(screen).value()});
+}
 
-    std::vector<std::uint8_t> dest(base_characters.value().tiles.size());
+[[nodiscard]] Result<std::vector<std::uint8_t>> bake_scene_tiles(const SceneDecoded& decoded) {
+    std::vector<std::uint8_t> dest(decoded.base_characters.tiles.size());
     for (std::size_t index = 0; index < dest.size(); ++index)
-        dest[index] = std::to_integer<std::uint8_t>(base_characters.value().tiles[index]);
-    const std::vector<std::byte> type0_tiles(type0.value().tiles.begin(),
-                                             type0.value().tiles.end());
-    const std::vector<std::byte> type1_tiles(type1.value().tiles.begin(),
-                                             type1.value().tiles.end());
+        dest[index] = std::to_integer<std::uint8_t>(decoded.base_characters.tiles[index]);
+    const std::vector<std::byte> type0_tiles(decoded.type0.tiles.begin(),
+                                             decoded.type0.tiles.end());
+    const std::vector<std::byte> type1_tiles(decoded.type1.tiles.begin(),
+                                             decoded.type1.tiles.end());
     auto baked1 = bake_type1(dest, type1_tiles);
     auto baked0 =
         baked1 ? bake_type0(dest, type0_tiles) : Result<std::monostate>::failure(baked1.error());
     if (!baked0)
-        return Result<PreparedArtifact>::failure(baked0.error());
+        return Result<std::vector<std::uint8_t>>::failure(baked0.error());
+    return Result<std::vector<std::uint8_t>>::success(std::move(dest));
+}
 
-    std::vector<nitro::g2d::RgbColor> combined = base_palette.value().colors;
-    for (std::size_t index = 0; index < terrain_palette.value().colors.size(); ++index)
-        combined[0x70U + index] = terrain_palette.value().colors[index];
+[[nodiscard]] Result<SceneImages> render_scene_images(const OperationExecutionContext& context,
+                                                      const SceneMembers& members,
+                                                      const SceneDecoded& decoded,
+                                                      const std::vector<std::uint8_t>& dest) {
+    std::vector<nitro::g2d::RgbColor> combined = decoded.base_palette.colors;
+    for (std::size_t index = 0; index < decoded.terrain_palette.colors.size(); ++index)
+        combined[0x70U + index] = decoded.terrain_palette.colors[index];
     std::vector<g2d::PaletteEntryOverride> splice;
-    for (std::size_t index = 0; index < terrain_palette.value().colors.size(); ++index) {
-        const nitro::g2d::RgbColor& color = terrain_palette.value().colors[index];
+    for (std::size_t index = 0; index < decoded.terrain_palette.colors.size(); ++index) {
+        const nitro::g2d::RgbColor& color = decoded.terrain_palette.colors[index];
         splice.push_back(
             g2d::PaletteEntryOverride{static_cast<std::uint32_t>(0x70U + index),
                                       g2d::PaletteColor{static_cast<std::uint8_t>(color.r),
@@ -643,173 +778,170 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                                         static_cast<std::uint8_t>(color.b), 255U}});
     }
     const g2d::PaletteRemap combined_remap{{}, {}, splice, {}, 0U, 0U, {}};
-    auto intro_image =
-        g2d::render_screen(base_characters_member.value().plain, base_palette_member.value().plain,
-                           screen_member.value().plain, false, false, context.accounting, false,
-                           std::nullopt, combined_remap);
+    auto intro_image = g2d::render_screen(members.base_characters.plain, members.base_palette.plain,
+                                          members.screen.plain, false, false, context.accounting,
+                                          false, std::nullopt, combined_remap);
     const std::vector<std::byte> baked_ncgr = synthesized_ncgr(dest);
-    auto scene_image = g2d::render_screen(baked_ncgr, base_palette_member.value().plain,
-                                          screen_member.value().plain, false, false,
-                                          context.accounting, false, std::nullopt, combined_remap);
+    auto scene_image =
+        g2d::render_screen(baked_ncgr, members.base_palette.plain, members.screen.plain, false,
+                           false, context.accounting, false, std::nullopt, combined_remap);
     if (!intro_image)
-        return Result<PreparedArtifact>::failure(intro_image.error());
+        return Result<SceneImages>::failure(intro_image.error());
     if (!scene_image)
-        return Result<PreparedArtifact>::failure(scene_image.error());
+        return Result<SceneImages>::failure(scene_image.error());
+    return Result<SceneImages>::success(SceneImages{
+        std::move(intro_image).value(), std::move(scene_image).value(), std::move(combined)});
+}
 
-    struct TerrainSprite final {
-        std::string side;
-        std::string image_path;
-        std::string index_path;
-        std::string safari_index_path;
-        Literal record;
-        storage::ImmutableBuffer image;
-        std::string pixels;
-        std::string index_pixels;
-        std::string safari_index_pixels;
-    };
-    std::vector<TerrainSprite> sprites;
-    for (const bool player_side : {true, false}) {
-        auto char_member =
-            member(scene_archive.value(), player_side ? terrain->player_char : terrain->foe_char,
-                   "battle scene terrain sprite characters are missing");
-        auto cell_member =
-            member(scene_archive.value(),
-                   player_side ? operation.roles.terrain_cells0 : operation.roles.terrain_cells1,
-                   "battle scene terrain cells are missing");
-        auto anim_member =
-            member(scene_archive.value(),
-                   player_side ? operation.roles.terrain_anim0 : operation.roles.terrain_anim1,
-                   "battle scene terrain animation is missing");
-        if (!char_member || !cell_member || !anim_member)
-            return Result<PreparedArtifact>::failure(
-                invalid("battle scene terrain sprite source is missing"));
-        auto cell_bank = g2d::decode_cell_bank(cell_member.value().plain);
-        auto anim_bank = g2d::decode_animation_bank(anim_member.value().plain);
-        if (!cell_bank || !anim_bank || anim_bank.value().empty())
-            return Result<PreparedArtifact>::failure(
-                invalid("battle scene terrain sprite bank is malformed"));
-        auto color_frame = g2d::render_animation_frame(
-            char_member.value().plain, terrain_palette_member.value().plain, cell_bank.value(),
-            anim_bank.value().front(), 0U, context.accounting);
-        if (!color_frame)
-            return Result<PreparedArtifact>::failure(color_frame.error());
-        std::vector<g2d::PaletteEntryOverride> identity;
-        identity.reserve(terrain_palette.value().colors.size());
-        for (std::size_t index = 0; index < terrain_palette.value().colors.size(); ++index)
-            identity.push_back(g2d::PaletteEntryOverride{
-                static_cast<std::uint32_t>(index),
-                g2d::PaletteColor{static_cast<std::uint8_t>(operation.terrain_palette_base + index),
-                                  0U, 0U, 255U}});
-        const g2d::PaletteRemap identity_remap{{}, {}, identity, {}, 0U, 0U, {}};
-        auto identity_frame = g2d::render_animation_frame(
-            char_member.value().plain, terrain_palette_member.value().plain, cell_bank.value(),
-            anim_bank.value().front(), 0U, context.accounting, std::nullopt, std::nullopt,
-            identity_remap);
-        if (!identity_frame)
-            return Result<PreparedArtifact>::failure(identity_frame.error());
-        auto color_decoded = raster::decode_g4im(color_frame.value().sprite.image->bytes());
-        auto identity_decoded = raster::decode_g4im(identity_frame.value().sprite.image->bytes());
-        if (!color_decoded || !identity_decoded ||
-            identity_decoded.value().width != color_decoded.value().width ||
-            identity_decoded.value().height != color_decoded.value().height)
-            return Result<PreparedArtifact>::failure(
-                invalid("battle scene terrain sprite shape is invalid"));
-        std::string index_pixels;
-        index_pixels.resize(identity_decoded.value().pixels.size());
-        for (std::size_t offset = 0; offset < identity_decoded.value().pixels.size();
-             offset += 4U) {
-            const std::uint8_t red = identity_decoded.value().pixels[offset];
-            const std::uint8_t green = identity_decoded.value().pixels[offset + 1U];
-            const std::uint8_t blue = identity_decoded.value().pixels[offset + 2U];
-            const std::uint8_t alpha = identity_decoded.value().pixels[offset + 3U];
-            if (green != 0U || blue != 0U)
-                return Result<PreparedArtifact>::failure(
-                    invalid("battle scene identity raster is invalid"));
-            const std::uint8_t source_index = alpha == 0U ? 0U : red;
-            index_pixels[offset] = static_cast<char>(source_index);
-            index_pixels[offset + 1U] = 0;
-            index_pixels[offset + 2U] = 0;
-            index_pixels[offset + 3U] = static_cast<char>(alpha);
-        }
-        const std::string side = player_side ? "player" : "foe";
-        TerrainSprite sprite;
-        sprite.side = side;
-        sprite.image_path = operation.images.directory;
-        sprite.image_path += stem;
-        sprite.image_path += "-terrain-";
-        sprite.image_path += side;
-        sprite.image_path += operation.images.suffix;
-        sprite.index_path = operation.source_indices.directory;
-        sprite.index_path += stem;
-        sprite.index_path += "-terrain-";
-        sprite.index_path += side;
-        sprite.index_path += operation.source_indices.suffix;
-        sprite.image = color_frame.value().sprite.image;
-        sprite.index_pixels = std::move(index_pixels);
-        {
-            // A safari launch loads the member81 bank before the
-            // terrain palette, so the terrain indices start one bank
-            // later there; stage that physical variant beside the
-            // ordinary map (oracle sourceIndexPixelsAtBase).
-            const std::uint32_t safari_slot = operation.safari_hud_palette_base + 16U;
-            const std::int64_t delta = static_cast<std::int64_t>(safari_slot) -
-                                       static_cast<std::int64_t>(operation.terrain_palette_base);
-            std::string safari_pixels = sprite.index_pixels;
-            for (std::size_t offset = 0; offset + 3U < safari_pixels.size(); offset += 4U) {
-                if (static_cast<std::uint8_t>(safari_pixels[offset + 3U]) == 255U) {
-                    const std::int64_t shifted =
-                        static_cast<std::uint8_t>(safari_pixels[offset]) + delta;
-                    if (shifted < 0 || shifted > 223)
-                        return Result<PreparedArtifact>::failure(
-                            invalid("battle scene safari source-index variant does not fit"));
-                    safari_pixels[offset] = static_cast<char>(shifted);
-                }
-            }
-            sprite.safari_index_pixels = std::move(safari_pixels);
-            sprite.safari_index_path = sprite.index_path;
-            constexpr std::string_view suffix = ".rgba8";
-            if (!sprite.safari_index_path.ends_with(suffix))
-                return Result<PreparedArtifact>::failure(
-                    invalid("battle scene terrain source-index path is invalid"));
-            sprite.safari_index_path.resize(sprite.safari_index_path.size() - suffix.size());
-            sprite.safari_index_path += "-slot-" + std::to_string(safari_slot) + ".rgba8";
-        }
-        sprite.record = literal_record(
-            {{"image", literal_string(sprite.image_path)},
-             {"width", literal_number(color_decoded.value().width)},
-             {"height", literal_number(color_decoded.value().height)},
-             {"origin", literal_record({{"x", literal_number(static_cast<std::int64_t>(
-                                                  color_frame.value().sprite.offset_x))},
-                                        {"y", literal_number(static_cast<std::int64_t>(
-                                                  color_frame.value().sprite.offset_y))}})},
-             {"sourceIndices",
-              literal_record(
-                  {{"path", literal_string(sprite.index_path)},
-                   {"format", literal_string("source-index-rgba8")},
-                   {"plane", literal_string("mainObj")},
-                   {"width", literal_number(color_decoded.value().width)},
-                   {"height", literal_number(color_decoded.value().height)},
-                   {"variants",
-                    literal_record(
-                        {{"slot:" + std::to_string(operation.safari_hud_palette_base + 16U),
-                          literal_record(
-                              {{"path", literal_string(sprite.safari_index_path)},
-                               {"firstSlot",
-                                literal_number(operation.safari_hud_palette_base + 16U)}})}})}})}});
-        sprites.push_back(std::move(sprite));
+[[nodiscard]] Result<TerrainSprite>
+build_terrain_sprite(const OperationExecutionContext& context,
+                     const BattleSceneOperation& operation, const SceneSelection& selection,
+                     const SceneArchive& scene_archive, const SceneMembers& members,
+                     const SceneDecoded& decoded, const std::string& stem, bool player_side) {
+    auto char_member =
+        scene_member_at(context, scene_archive,
+                        player_side ? selection.terrain->player_char : selection.terrain->foe_char,
+                        "battle scene terrain sprite characters are missing");
+    auto cell_member = scene_member_at(context, scene_archive,
+                                       player_side ? operation.roles.terrain_cells0
+                                                   : operation.roles.terrain_cells1,
+                                       "battle scene terrain cells are missing");
+    auto anim_member =
+        scene_member_at(context, scene_archive,
+                        player_side ? operation.roles.terrain_anim0 : operation.roles.terrain_anim1,
+                        "battle scene terrain animation is missing");
+    if (!char_member || !cell_member || !anim_member)
+        return Result<TerrainSprite>::failure(
+            invalid("battle scene terrain sprite source is missing"));
+    auto cell_bank = g2d::decode_cell_bank(cell_member.value().plain);
+    auto anim_bank = g2d::decode_animation_bank(anim_member.value().plain);
+    if (!cell_bank || !anim_bank || anim_bank.value().empty())
+        return Result<TerrainSprite>::failure(
+            invalid("battle scene terrain sprite bank is malformed"));
+    auto color_frame = g2d::render_animation_frame(
+        char_member.value().plain, members.terrain_palette.plain, cell_bank.value(),
+        anim_bank.value().front(), 0U, context.accounting);
+    if (!color_frame)
+        return Result<TerrainSprite>::failure(color_frame.error());
+    std::vector<g2d::PaletteEntryOverride> identity;
+    identity.reserve(decoded.terrain_palette.colors.size());
+    for (std::size_t index = 0; index < decoded.terrain_palette.colors.size(); ++index)
+        identity.push_back(g2d::PaletteEntryOverride{
+            static_cast<std::uint32_t>(index),
+            g2d::PaletteColor{static_cast<std::uint8_t>(operation.terrain_palette_base + index), 0U,
+                              0U, 255U}});
+    const g2d::PaletteRemap identity_remap{{}, {}, identity, {}, 0U, 0U, {}};
+    auto identity_frame =
+        g2d::render_animation_frame(char_member.value().plain, members.terrain_palette.plain,
+                                    cell_bank.value(), anim_bank.value().front(), 0U,
+                                    context.accounting, std::nullopt, std::nullopt, identity_remap);
+    if (!identity_frame)
+        return Result<TerrainSprite>::failure(identity_frame.error());
+    auto color_decoded = raster::decode_g4im(color_frame.value().sprite.image->bytes());
+    auto identity_decoded = raster::decode_g4im(identity_frame.value().sprite.image->bytes());
+    if (!color_decoded || !identity_decoded ||
+        identity_decoded.value().width != color_decoded.value().width ||
+        identity_decoded.value().height != color_decoded.value().height)
+        return Result<TerrainSprite>::failure(
+            invalid("battle scene terrain sprite shape is invalid"));
+    std::string index_pixels;
+    index_pixels.resize(identity_decoded.value().pixels.size());
+    for (std::size_t offset = 0; offset < identity_decoded.value().pixels.size(); offset += 4U) {
+        const std::uint8_t red = identity_decoded.value().pixels[offset];
+        const std::uint8_t green = identity_decoded.value().pixels[offset + 1U];
+        const std::uint8_t blue = identity_decoded.value().pixels[offset + 2U];
+        const std::uint8_t alpha = identity_decoded.value().pixels[offset + 3U];
+        if (green != 0U || blue != 0U)
+            return Result<TerrainSprite>::failure(
+                invalid("battle scene identity raster is invalid"));
+        const std::uint8_t source_index = alpha == 0U ? 0U : red;
+        index_pixels[offset] = static_cast<char>(source_index);
+        index_pixels[offset + 1U] = 0;
+        index_pixels[offset + 2U] = 0;
+        index_pixels[offset + 3U] = static_cast<char>(alpha);
     }
+    const std::string side = player_side ? "player" : "foe";
+    TerrainSprite sprite;
+    sprite.side = side;
+    sprite.image_path = operation.images.directory;
+    sprite.image_path += stem;
+    sprite.image_path += "-terrain-";
+    sprite.image_path += side;
+    sprite.image_path += operation.images.suffix;
+    sprite.index_path = operation.source_indices.directory;
+    sprite.index_path += stem;
+    sprite.index_path += "-terrain-";
+    sprite.index_path += side;
+    sprite.index_path += operation.source_indices.suffix;
+    sprite.image = color_frame.value().sprite.image;
+    sprite.index_pixels = std::move(index_pixels);
+    {
+        // A safari launch loads the member81 bank before the
+        // terrain palette, so the terrain indices start one bank
+        // later there; stage that physical variant beside the
+        // ordinary map (oracle sourceIndexPixelsAtBase).
+        const std::uint32_t safari_slot = operation.safari_hud_palette_base + 16U;
+        const std::int64_t delta = static_cast<std::int64_t>(safari_slot) -
+                                   static_cast<std::int64_t>(operation.terrain_palette_base);
+        std::string safari_pixels = sprite.index_pixels;
+        for (std::size_t offset = 0; offset + 3U < safari_pixels.size(); offset += 4U) {
+            if (static_cast<std::uint8_t>(safari_pixels[offset + 3U]) == 255U) {
+                const std::int64_t shifted =
+                    static_cast<std::uint8_t>(safari_pixels[offset]) + delta;
+                if (shifted < 0 || shifted > 223)
+                    return Result<TerrainSprite>::failure(
+                        invalid("battle scene safari source-index variant does not fit"));
+                safari_pixels[offset] = static_cast<char>(shifted);
+            }
+        }
+        sprite.safari_index_pixels = std::move(safari_pixels);
+        sprite.safari_index_path = sprite.index_path;
+        constexpr std::string_view suffix = ".rgba8";
+        if (!sprite.safari_index_path.ends_with(suffix))
+            return Result<TerrainSprite>::failure(
+                invalid("battle scene terrain source-index path is invalid"));
+        sprite.safari_index_path.resize(sprite.safari_index_path.size() - suffix.size());
+        sprite.safari_index_path += "-slot-" + std::to_string(safari_slot) + ".rgba8";
+    }
+    sprite.record = literal_record(
+        {{"image", literal_string(sprite.image_path)},
+         {"width", literal_number(color_decoded.value().width)},
+         {"height", literal_number(color_decoded.value().height)},
+         {"origin", literal_record({{"x", literal_number(static_cast<std::int64_t>(
+                                              color_frame.value().sprite.offset_x))},
+                                    {"y", literal_number(static_cast<std::int64_t>(
+                                              color_frame.value().sprite.offset_y))}})},
+         {"sourceIndices",
+          literal_record(
+              {{"path", literal_string(sprite.index_path)},
+               {"format", literal_string("source-index-rgba8")},
+               {"plane", literal_string("mainObj")},
+               {"width", literal_number(color_decoded.value().width)},
+               {"height", literal_number(color_decoded.value().height)},
+               {"variants",
+                literal_record({{"slot:" + std::to_string(operation.safari_hud_palette_base + 16U),
+                                 literal_record({{"path", literal_string(sprite.safari_index_path)},
+                                                 {"firstSlot",
+                                                  literal_number(operation.safari_hud_palette_base +
+                                                                 16U)}})}})}})}});
+    return Result<TerrainSprite>::success(std::move(sprite));
+}
 
+[[nodiscard]] Result<EncounterStaging>
+stage_encounter_particles(const OperationExecutionContext& context,
+                          const BattleSceneOperation& operation, const SceneSelection& selection,
+                          const SceneArchive& particle_archive, const std::string& stem) {
     std::vector<Literal> encounter_records;
     std::vector<Literal> provenance_sets;
     std::vector<std::pair<std::string, std::string>> particle_files;
     Literal particle_hashes = literal_record({});
     std::vector<std::pair<std::string, std::string>> particle_hash_rows;
-    for (std::size_t set_index = 0; set_index < encounter->sets.size(); ++set_index) {
-        const BattleSceneEncounterSet& set = encounter->sets[set_index];
-        auto particle_member = member(particle_archive.value(), set.member,
-                                      "battle scene encounter particle member is missing");
+    for (std::size_t set_index = 0; set_index < selection.encounter->sets.size(); ++set_index) {
+        const BattleSceneEncounterSet& set = selection.encounter->sets[set_index];
+        auto particle_member = scene_member_at(context, particle_archive, set.member,
+                                               "battle scene encounter particle member is missing");
         if (!particle_member)
-            return Result<PreparedArtifact>::failure(particle_member.error());
+            return Result<EncounterStaging>::failure(particle_member.error());
         auto compiled =
             particle::compile(particle_member.value().plain, set.emitter_count,
                               [&operation, &stem, set_index](std::uint32_t texture_id) {
@@ -818,7 +950,7 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                          std::to_string(texture_id) + operation.images.suffix;
                               });
         if (!compiled)
-            return Result<PreparedArtifact>::failure(compiled.error());
+            return Result<EncounterStaging>::failure(compiled.error());
         encounter_records.push_back(literal_record(
             {{"startTick", literal_number(operation.encounter_start_ticks[set_index])},
              {"emitters", compiled.value().emitters},
@@ -840,12 +972,19 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
             rows.emplace_back(path, literal_string(hash));
         particle_hashes = literal_record(std::move(rows));
     }
+    return Result<EncounterStaging>::success(
+        EncounterStaging{std::move(encounter_records), std::move(provenance_sets),
+                         std::move(particle_files), std::move(particle_hashes)});
+}
 
-    std::vector<nitro::g2d::RgbColor> sub_bg_colors = sub_bg_palette.value().colors;
-    std::vector<std::uint16_t> sub_bg_words = sub_bg_palette.value().color_words;
+[[nodiscard]] Literal
+build_palette_source_payload(const BattleSceneOperation& operation, const SceneDecoded& decoded,
+                             const std::vector<nitro::g2d::RgbColor>& combined) {
+    std::vector<nitro::g2d::RgbColor> sub_bg_colors = decoded.sub_bg_palette.colors;
+    std::vector<std::uint16_t> sub_bg_words = decoded.sub_bg_palette.color_words;
     for (std::size_t index = 0; index < 16U; ++index) {
-        sub_bg_colors[index] = sub_bg_base.value().colors[index];
-        sub_bg_words[index] = sub_bg_base.value().color_words[index];
+        sub_bg_colors[index] = decoded.sub_bg_base.colors[index];
+        sub_bg_words[index] = decoded.sub_bg_base.color_words[index];
     }
     const auto words_literal = [](const std::vector<std::uint16_t>& words) {
         std::vector<Literal> values;
@@ -857,86 +996,99 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     const std::uint32_t lower_obj_base = 3U * 16U;
     const std::uint32_t cursor_base = lower_obj_base + 112U;
     std::vector<std::pair<std::uint32_t, Literal>> sub_obj_rows;
-    sub_obj_rows.reserve(lower_obj_palette.value().color_words.size());
-    for (std::size_t index = 0; index < lower_obj_palette.value().color_words.size(); ++index)
+    sub_obj_rows.reserve(decoded.lower_obj_palette.color_words.size());
+    for (std::size_t index = 0; index < decoded.lower_obj_palette.color_words.size(); ++index)
         sub_obj_rows.emplace_back(lower_obj_base + static_cast<std::uint32_t>(index) + 1U,
                                   literal_number(static_cast<std::uint32_t>(
-                                      lower_obj_palette.value().color_words[index])));
-    for (std::size_t index = 0; index < cursor_palette.value().color_words.size(); ++index)
+                                      decoded.lower_obj_palette.color_words[index])));
+    for (std::size_t index = 0; index < decoded.cursor_palette.color_words.size(); ++index)
         sub_obj_rows.emplace_back(
             cursor_base + static_cast<std::uint32_t>(index) + 1U,
-            literal_number(static_cast<std::uint32_t>(cursor_palette.value().color_words[index])));
+            literal_number(static_cast<std::uint32_t>(decoded.cursor_palette.color_words[index])));
     const Literal sub_obj_opaque = literal_numeric_map(std::move(sub_obj_rows));
     std::vector<Literal> combined_records;
     combined_records.reserve(combined.size());
     for (const nitro::g2d::RgbColor& color : combined)
         combined_records.push_back(scene_color_literal(color));
     std::vector<Literal> combined_words;
-    combined_words.reserve(base_palette.value().color_words.size());
-    for (const std::uint16_t word : base_palette.value().color_words)
+    combined_words.reserve(decoded.base_palette.color_words.size());
+    for (const std::uint16_t word : decoded.base_palette.color_words)
         combined_words.push_back(literal_number(static_cast<std::uint32_t>(word)));
-    for (std::size_t index = 0; index < terrain_palette.value().color_words.size(); ++index)
+    for (std::size_t index = 0; index < decoded.terrain_palette.color_words.size(); ++index)
         combined_words[0x70U + index] =
-            literal_number(static_cast<std::uint32_t>(terrain_palette.value().color_words[index]));
-    const Literal palette_source_payload = literal_record({
+            literal_number(static_cast<std::uint32_t>(decoded.terrain_palette.color_words[index]));
+    return literal_record({
         {"mainBg", literal_array(std::move(combined_words))},
         {"mainObjSources",
          literal_record({
              {"hud", literal_record({{"firstSlot", literal_number(operation.hud_palette_base)},
-                                     {"words", words_literal(hud_palette.value().color_words)}})},
+                                     {"words", words_literal(decoded.hud_palette.color_words)}})},
              {"hudAuxiliary",
               literal_record({{"firstSlot", literal_number(operation.hud_auxiliary_palette_base)},
-                              {"words", words_literal(hud_palette.value().color_words)}})},
+                              {"words", words_literal(decoded.hud_palette.color_words)}})},
              {"safariHud",
               literal_record(
                   {{"firstSlot", literal_number(operation.safari_hud_palette_base)},
                    {"words", words_literal(std::vector<std::uint16_t>(
-                                 safari_hud_palette.value().color_words.begin(),
-                                 safari_hud_palette.value().color_words.begin() + 16U))}})},
+                                 decoded.safari_hud_palette.color_words.begin(),
+                                 decoded.safari_hud_palette.color_words.begin() + 16U))}})},
              {"terrain",
               literal_record({{"firstSlot", literal_number(operation.terrain_palette_base)},
-                              {"words", words_literal(terrain_palette.value().color_words)}})},
+                              {"words", words_literal(decoded.terrain_palette.color_words)}})},
          })},
         {"subBgOpaque", words_literal(sub_bg_words)},
         {"subObjOpaque", sub_obj_opaque},
         {"initialDisplayed",
          literal_record({{"subBg", words_literal(sub_bg_words)}, {"subObj", sub_obj_opaque}})},
-        {"terrainObj", scene_palette_records(terrain_palette.value())},
+        {"terrainObj", scene_palette_records(decoded.terrain_palette)},
     });
+}
+
+[[nodiscard]] ScenePayloads
+build_scene_payloads(const BattleSceneOperation& operation, const SceneSelection& selection,
+                     const SceneDecoded& decoded, const std::vector<nitro::g2d::RgbColor>& combined,
+                     const std::vector<TerrainSprite>& sprites,
+                     std::vector<Literal> encounter_records, std::vector<Literal> provenance_sets) {
     std::vector<Literal> screen_entries;
-    screen_entries.reserve(screen.value().entries.size());
-    for (const nitro::g2d::NscrEntry& entry : screen.value().entries)
+    screen_entries.reserve(decoded.screen.entries.size());
+    for (const nitro::g2d::NscrEntry& entry : decoded.screen.entries)
         screen_entries.push_back(literal_record({{"tile", literal_number(entry.tile)},
                                                  {"flipH", literal_boolean(entry.flip_h)},
                                                  {"flipV", literal_boolean(entry.flip_v)},
                                                  {"palette", literal_number(entry.palette)}}));
     const Literal map_payload =
-        literal_record({{"width", literal_number(screen.value().width)},
-                        {"height", literal_number(screen.value().height)},
+        literal_record({{"width", literal_number(decoded.screen.width)},
+                        {"height", literal_number(decoded.screen.height)},
                         {"entries", literal_array(std::move(screen_entries))}});
+    std::vector<Literal> combined_records;
+    combined_records.reserve(combined.size());
+    for (const nitro::g2d::RgbColor& color : combined)
+        combined_records.push_back(scene_color_literal(color));
     const Literal palette_payload =
         literal_record({{"colors", literal_array(std::move(combined_records))}});
     const Literal build_metadata = literal_record({
-        {"background",
-         literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
-                         {"id", literal_number(background->id)},
-                         {"charactersMember", literal_number(background->base_char_member)}})},
+        {"background", literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
+                                       {"id", literal_number(selection.background->id)},
+                                       {"charactersMember",
+                                        literal_number(selection.background->base_char_member)}})},
         {"terrain",
          literal_record({{"archiveSymbol", literal_string(operation.scene_archive)},
-                         {"paletteMember", literal_number(terrain_member)},
-                         {"type0Member", literal_number(terrain->type0)},
-                         {"type1Member", literal_number(terrain->type1)},
-                         {"playerCharacterMember", literal_number(terrain->player_char)},
-                         {"foeCharacterMember", literal_number(terrain->foe_char)},
+                         {"paletteMember", literal_number(selection.terrain_member)},
+                         {"type0Member", literal_number(selection.terrain->type0)},
+                         {"type1Member", literal_number(selection.terrain->type1)},
+                         {"playerCharacterMember", literal_number(selection.terrain->player_char)},
+                         {"foeCharacterMember", literal_number(selection.terrain->foe_char)},
                          {"playerCellMember", literal_number(operation.roles.terrain_cells0)},
                          {"playerAnimationMember", literal_number(operation.roles.terrain_anim0)},
                          {"foeCellMember", literal_number(operation.roles.terrain_cells1)},
                          {"foeAnimationMember", literal_number(operation.roles.terrain_anim1)}})},
         {"palette",
-         literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
-                         {"member", literal_number(background->base_palette_members[variant])},
-                         {"variant", literal_number(variant)},
-                         {"selection", literal_string(palette_selection)}})},
+         literal_record(
+             {{"archiveSymbol", literal_string(operation.lower_archive)},
+              {"member",
+               literal_number(selection.background->base_palette_members[selection.variant])},
+              {"variant", literal_number(selection.variant)},
+              {"selection", literal_string(selection.palette_selection)}})},
         {"screen", literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
                                    {"member", literal_number(operation.roles.backdrop_screen)}})},
         {"encounterParticles",
@@ -955,24 +1107,28 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                      {"height", literal_number(192U)}})},
         {"scroll", literal_record({{"x", literal_number(0U)}, {"y", literal_number(0U)}})},
         {"characters",
-         literal_record({{"key", literal_string("battle-scene/" + stem + "/background/characters")},
-                         {"path", literal_string(operation.characters.directory + stem +
-                                                 operation.characters.suffix)},
-                         {"format", literal_string("indexed8")}})},
+         literal_record(
+             {{"key", literal_string("battle-scene/" + selection.stem + "/background/characters")},
+              {"path", literal_string(operation.characters.directory + selection.stem +
+                                      operation.characters.suffix)},
+              {"format", literal_string("indexed8")}})},
         {"baseCharacters",
-         literal_record({{"key", literal_string("battle-scene/" + stem + "/intro/characters")},
-                         {"path", literal_string(operation.characters.directory + stem + "-intro" +
-                                                 operation.characters.suffix)},
-                         {"format", literal_string("indexed8")}})},
-        {"map", literal_record({{"key", literal_string("battle-scene/" + stem + "/background/map")},
-                                {"path", literal_string(operation.maps.directory + stem +
-                                                        operation.maps.suffix)},
-                                {"format", literal_string("tilemap")}})},
+         literal_record(
+             {{"key", literal_string("battle-scene/" + selection.stem + "/intro/characters")},
+              {"path", literal_string(operation.characters.directory + selection.stem + "-intro" +
+                                      operation.characters.suffix)},
+              {"format", literal_string("indexed8")}})},
+        {"map", literal_record(
+                    {{"key", literal_string("battle-scene/" + selection.stem + "/background/map")},
+                     {"path", literal_string(operation.maps.directory + selection.stem +
+                                             operation.maps.suffix)},
+                     {"format", literal_string("tilemap")}})},
         {"palette",
-         literal_record({{"key", literal_string("battle-scene/" + stem + "/background/palette")},
-                         {"path", literal_string(operation.palettes.directory + stem +
-                                                 operation.palettes.suffix)},
-                         {"format", literal_string("rgb888")}})},
+         literal_record(
+             {{"key", literal_string("battle-scene/" + selection.stem + "/background/palette")},
+              {"path", literal_string(operation.palettes.directory + selection.stem +
+                                      operation.palettes.suffix)},
+              {"format", literal_string("rgb888")}})},
     });
     const auto sprite_record = [&sprites](const std::string& side) -> Literal {
         for (const TerrainSprite& sprite : sprites)
@@ -981,15 +1137,15 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         return literal_record({});
     };
     const std::string scene_image_path =
-        operation.images.directory + stem + operation.images.suffix;
+        operation.images.directory + selection.stem + operation.images.suffix;
     const std::string intro_image_path =
-        operation.images.directory + stem + "-intro" + operation.images.suffix;
+        operation.images.directory + selection.stem + "-intro" + operation.images.suffix;
     const Literal record = literal_record({
         {"schema", literal_string(operation.scene_schema)},
-        {"key", literal_string(selected->scene_key)},
-        {"background", literal_string(background_key)},
-        {"terrain", literal_string(terrain_key)},
-        {"time", literal_string(time_key)},
+        {"key", literal_string(selection.scene_key)},
+        {"background", literal_string(selection.background_key)},
+        {"terrain", literal_string(selection.terrain_key)},
+        {"time", literal_string(selection.time_key)},
         {"canvasWidth", literal_number(512U)},
         {"canvasHeight", literal_number(256U)},
         {"viewport", literal_record({{"x", literal_number(0U)},
@@ -1004,12 +1160,27 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         {"terrainSprites",
          literal_record({{"player", sprite_record("player")}, {"foe", sprite_record("foe")}})},
         {"paletteSource",
-         literal_record({{"key", literal_string("battle-scene/" + stem + "/native-palettes")},
-                         {"path", literal_string(operation.native_palettes.directory + stem +
-                                                 operation.native_palettes.suffix)},
-                         {"format", literal_string("native-encounter-palettes-v1")}})},
-        {"encounterParticles", literal_array(encounter_records)},
+         literal_record(
+             {{"key", literal_string("battle-scene/" + selection.stem + "/native-palettes")},
+              {"path", literal_string(operation.native_palettes.directory + selection.stem +
+                                      operation.native_palettes.suffix)},
+              {"format", literal_string("native-encounter-palettes-v1")}})},
+        {"encounterParticles", literal_array(std::move(encounter_records))},
     });
+    return ScenePayloads{map_payload, palette_payload, build_metadata, record};
+}
+
+[[nodiscard]] Result<PreparedArtifact>
+assemble_scene_artifact(OperationExecutionContext context, const BattleSceneOperation& operation,
+                        const SceneSelection& selection, const SceneImages& images,
+                        const std::vector<TerrainSprite>& sprites, const EncounterStaging& staging,
+                        const ScenePayloads& payloads, const Literal& palette_source_payload,
+                        const std::vector<std::uint8_t>& dest,
+                        const nitro::g2d::NcgrCharacter& base_characters) {
+    const std::string scene_image_path =
+        operation.images.directory + selection.stem + operation.images.suffix;
+    const std::string intro_image_path =
+        operation.images.directory + selection.stem + "-intro" + operation.images.suffix;
     const auto buffer_from_span =
         [&context](std::span<const std::byte> bytes) -> Result<storage::ImmutableBuffer> {
         return make_buffer(
@@ -1034,29 +1205,31 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     auto characters_buffer = buffer_from_span(std::span<const std::byte>(
         static_cast<const std::byte*>(static_cast<const void*>(dest.data())), dest.size()));
     auto base_characters_buffer = [&]() -> Result<storage::ImmutableBuffer> {
-        const std::span<const std::byte> tiles = base_characters.value().tiles;
+        const std::span<const std::byte> tiles = base_characters.tiles;
         return buffer_from_span(tiles);
     }();
-    auto map_buffer = lua_buffer(map_payload);
-    auto palette_buffer = lua_buffer(palette_payload);
+    auto map_buffer = lua_buffer(payloads.map_payload);
+    auto palette_buffer = lua_buffer(payloads.palette_payload);
     auto native_palettes_buffer = lua_buffer(palette_source_payload);
-    auto provenance_buffer = lua_buffer(build_metadata);
+    auto provenance_buffer = lua_buffer(payloads.build_metadata);
     if (!characters_buffer || !base_characters_buffer || !map_buffer || !palette_buffer ||
         !native_palettes_buffer || !provenance_buffer)
         return Result<PreparedArtifact>::failure(invalid("battle scene payload buffer failed"));
-    add_file(scene_image_path, scene_image.value());
-    add_file(intro_image_path, intro_image.value());
-    add_file(operation.characters.directory + stem + operation.characters.suffix,
+    add_file(scene_image_path, images.scene_image);
+    add_file(intro_image_path, images.intro_image);
+    add_file(operation.characters.directory + selection.stem + operation.characters.suffix,
              std::move(characters_buffer).value());
-    add_file(operation.characters.directory + stem + "-intro" + operation.characters.suffix,
+    add_file(operation.characters.directory + selection.stem + "-intro" +
+                 operation.characters.suffix,
              std::move(base_characters_buffer).value());
-    add_file(operation.maps.directory + stem + operation.maps.suffix,
+    add_file(operation.maps.directory + selection.stem + operation.maps.suffix,
              std::move(map_buffer).value());
-    add_file(operation.palettes.directory + stem + operation.palettes.suffix,
+    add_file(operation.palettes.directory + selection.stem + operation.palettes.suffix,
              std::move(palette_buffer).value());
-    add_file(operation.native_palettes.directory + stem + operation.native_palettes.suffix,
+    add_file(operation.native_palettes.directory + selection.stem +
+                 operation.native_palettes.suffix,
              std::move(native_palettes_buffer).value());
-    add_file(operation.provenance.directory + stem + operation.provenance.suffix,
+    add_file(operation.provenance.directory + selection.stem + operation.provenance.suffix,
              std::move(provenance_buffer).value());
     for (const TerrainSprite& sprite : sprites) {
         add_file(sprite.image_path, sprite.image);
@@ -1069,7 +1242,7 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
             return Result<PreparedArtifact>::failure(safari_index_buffer.error());
         add_file(sprite.safari_index_path, std::move(safari_index_buffer).value());
     }
-    for (const auto& [path, bytes] : particle_files) {
+    for (const auto& [path, bytes] : staging.particle_files) {
         auto file_buffer = buffer_from_string(bytes);
         if (!file_buffer)
             return Result<PreparedArtifact>::failure(file_buffer.error());
@@ -1094,18 +1267,18 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         return Result<std::string>::success(
             codec::sha1_hex(std::as_bytes(std::span(decoded.value().pixels))));
     };
-    auto image_sha1 = pixels_sha1_of(scene_image.value());
-    auto intro_sha1 = pixels_sha1_of(intro_image.value());
+    auto image_sha1 = pixels_sha1_of(images.scene_image);
+    auto intro_sha1 = pixels_sha1_of(images.intro_image);
     auto player_sha1 = pixels_sha1_of(sprites[0].image);
     auto foe_sha1 = pixels_sha1_of(sprites[1].image);
     if (!image_sha1 || !intro_sha1 || !player_sha1 || !foe_sha1)
         return Result<PreparedArtifact>::failure(
             invalid("battle scene marker image decode failed"));
     const Literal marker = literal_record({
-        {"buildMetadata", build_metadata},
+        {"buildMetadata", payloads.build_metadata},
         {"paletteSourcePayload", palette_source_payload},
-        {"map", map_payload},
-        {"palette", palette_payload},
+        {"map", payloads.map_payload},
+        {"palette", payloads.palette_payload},
         {"imageSha1", literal_string(image_sha1.value())},
         {"introImageSha1", literal_string(intro_sha1.value())},
         {"terrainSpritePixels", literal_record({{"player", literal_string(player_sha1.value())},
@@ -1123,12 +1296,12 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         {"charactersSha1",
          literal_string(codec::sha1_hex(std::span<const std::byte>(
              static_cast<const std::byte*>(static_cast<const void*>(dest.data())), dest.size())))},
-        {"baseCharactersSha1", literal_string(codec::sha1_hex(base_characters.value().tiles))},
-        {"particleImageHashes", particle_hashes},
+        {"baseCharactersSha1", literal_string(codec::sha1_hex(base_characters.tiles))},
+        {"particleImageHashes", staging.particle_hashes},
     });
     BattleSceneResult result;
-    result.scene_key = selected->scene_key;
-    result.record = record;
+    result.scene_key = selection.scene_key;
+    result.record = payloads.record;
     result.marker = marker;
     result.paths = paths;
     OperationResult operation_result{result};
@@ -1140,6 +1313,61 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(operation_result)});
+}
+
+} // namespace
+
+Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operation,
+                                              OperationExecutionContext context) {
+    const auto* selected = std::get_if<BattleSceneSelector>(&context.selector);
+    if (selected == nullptr)
+        return Result<PreparedArtifact>::failure(invalid("battle scene selector is required"));
+    auto selection_result = resolve_scene_selection(operation, selected->scene_key);
+    if (!selection_result)
+        return Result<PreparedArtifact>::failure(selection_result.error());
+    SceneSelection selection = std::move(selection_result).value();
+    auto archives_result = open_scene_archives(operation, context);
+    if (!archives_result)
+        return Result<PreparedArtifact>::failure(archives_result.error());
+    std::array<SceneArchive, 3> archives = std::move(archives_result).value();
+    auto members_result =
+        load_scene_members(context, operation, selection, archives[0], archives[1]);
+    if (!members_result)
+        return Result<PreparedArtifact>::failure(members_result.error());
+    SceneMembers members = std::move(members_result).value();
+    auto decoded_result = decode_scene_members(operation, selection, members);
+    if (!decoded_result)
+        return Result<PreparedArtifact>::failure(decoded_result.error());
+    SceneDecoded decoded = std::move(decoded_result).value();
+    auto dest_result = bake_scene_tiles(decoded);
+    if (!dest_result)
+        return Result<PreparedArtifact>::failure(dest_result.error());
+    std::vector<std::uint8_t> dest = std::move(dest_result).value();
+    auto images_result = render_scene_images(context, members, decoded, dest);
+    if (!images_result)
+        return Result<PreparedArtifact>::failure(images_result.error());
+    SceneImages images = std::move(images_result).value();
+    std::vector<TerrainSprite> sprites;
+    for (const bool player_side : {true, false}) {
+        auto sprite_result = build_terrain_sprite(context, operation, selection, archives[1],
+                                                  members, decoded, selection.stem, player_side);
+        if (!sprite_result)
+            return Result<PreparedArtifact>::failure(sprite_result.error());
+        sprites.push_back(std::move(sprite_result).value());
+    }
+    auto staging_result =
+        stage_encounter_particles(context, operation, selection, archives[2], selection.stem);
+    if (!staging_result)
+        return Result<PreparedArtifact>::failure(staging_result.error());
+    EncounterStaging staging = std::move(staging_result).value();
+    Literal palette_source_payload =
+        build_palette_source_payload(operation, decoded, images.combined);
+    ScenePayloads payloads =
+        build_scene_payloads(operation, selection, decoded, images.combined, sprites,
+                             staging.encounter_records, staging.provenance_sets);
+    return assemble_scene_artifact(std::move(context), operation, selection, images, sprites,
+                                   staging, payloads, palette_source_payload, dest,
+                                   decoded.base_characters);
 }
 
 } // namespace portemon::runtime::producer::operation_detail

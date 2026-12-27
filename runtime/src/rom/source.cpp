@@ -50,7 +50,14 @@ Result<std::array<std::byte, 4096>> decode_static_banner(std::span<const std::by
     if (banner_offset == 0)
         return Result<std::array<std::byte, 4096>>::failure(
             Error{ErrorCode::codec, "NDS_BANNER_MISSING"});
-    if (!fits(source, banner_offset, banner_size))
+    // The banner must lie within the used cartridge size (header
+    // 0x80), not merely within the padded file image: trailing
+    // padding past the used size is not cartridge content, so a
+    // banner truncated at the used-size boundary is out of range.
+    const std::uint32_t used_size = source.size() >= 0x84 ? read_u32(source, 0x80) : 0;
+    const std::size_t cartridge_size =
+        used_size != 0 && used_size <= source.size() ? used_size : source.size();
+    if (banner_offset > cartridge_size || banner_size > cartridge_size - banner_offset)
         return Result<std::array<std::byte, 4096>>::failure(
             Error{ErrorCode::codec, "NDS_BANNER_OUT_OF_RANGE"});
     const std::span<const std::byte> banner = source.subspan(banner_offset, banner_size);
@@ -87,22 +94,19 @@ Result<VerifiedCartridge> malformed_cartridge(const char* context) {
     return Result<VerifiedCartridge>::failure(Error{ErrorCode::codec, context});
 }
 
-Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const std::byte> fnt,
-                                                              std::size_t fat_count) {
-    if (fnt.size() < 8)
-        return Result<std::map<std::string, std::uint32_t>>::failure(
-            Error{ErrorCode::codec, "NDS FNT directory table is malformed"});
-    const std::uint16_t directory_count = static_cast<std::uint16_t>(
-        std::to_integer<unsigned>(fnt[6]) | (std::to_integer<unsigned>(fnt[7]) << 8U));
-    if (directory_count == 0 || static_cast<std::size_t>(directory_count) * 8 > fnt.size())
-        return Result<std::map<std::string, std::uint32_t>>::failure(
-            Error{ErrorCode::codec, "NDS FNT directory count is out of bounds"});
-    struct Directory final {
-        std::uint32_t offset;
-        std::uint16_t first_file;
-        std::uint16_t parent;
+struct FntDirectory final {
+    std::uint32_t offset;
+    std::uint16_t first_file;
+    std::uint16_t parent;
+};
+
+Result<std::vector<FntDirectory>> parse_fnt_directories(std::span<const std::byte> fnt,
+                                                        std::size_t fat_count,
+                                                        std::uint16_t directory_count) {
+    const auto fail = [](const char* context) {
+        return Result<std::vector<FntDirectory>>::failure(Error{ErrorCode::codec, context});
     };
-    std::vector<Directory> directories;
+    std::vector<FntDirectory> directories;
     directories.reserve(std::min<std::size_t>(directory_count, 1024));
     const std::size_t table_size = static_cast<std::size_t>(directory_count) * 8;
     for (std::size_t index = 0; index < directory_count; ++index) {
@@ -117,23 +121,23 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
         if (offset < table_size || offset >= fnt.size() || first_file > fat_count ||
             (index == 0 ? parent != directory_count
                         : parent < 0xf000U || parent >= 0xf000U + directory_count))
-            return Result<std::map<std::string, std::uint32_t>>::failure(
-                Error{ErrorCode::codec, "NDS FNT directory record is invalid"});
-        directories.push_back(Directory{offset, first_file, parent});
+            return fail("NDS FNT directory record is invalid");
+        directories.push_back(FntDirectory{offset, first_file, parent});
     }
+    return Result<std::vector<FntDirectory>>::success(std::move(directories));
+}
 
+struct FntWalker final {
+    std::span<const std::byte> fnt;
+    const std::vector<FntDirectory>& directories;
+    std::size_t fat_count;
     std::map<std::string, std::uint32_t> files;
-    std::vector<bool> visited(directory_count, false);
-    std::function<bool(std::size_t, std::string, std::uint16_t)> visit;
-    visit = [&](std::size_t index, const std::string& prefix, std::uint16_t parent_id) {
-        if (index >= directories.size() || visited[index] ||
-            (index != 0 && directories[index].parent != parent_id))
-            return false;
-        visited[index] = true;
-        const Directory& directory = directories[index];
+    std::vector<bool> visited;
+
+    bool scan_directory(const FntDirectory& directory, const std::string& prefix,
+                        std::vector<std::pair<std::size_t, std::string>>& children) {
         std::size_t cursor = directory.offset;
         std::uint64_t file_id = directory.first_file;
-        std::vector<std::pair<std::size_t, std::string>> children;
         while (cursor < fnt.size()) {
             const unsigned encoded_length = std::to_integer<unsigned>(fnt[cursor++]);
             if (encoded_length == 0)
@@ -154,7 +158,7 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
                     static_cast<std::uint16_t>(std::to_integer<unsigned>(fnt[cursor]) |
                                                (std::to_integer<unsigned>(fnt[cursor + 1]) << 8U));
                 cursor += 2;
-                if (child_id < 0xf000U || child_id >= 0xf000U + directory_count)
+                if (child_id < 0xf000U || child_id >= 0xf000U + directories.size())
                     return false;
                 children.emplace_back(child_id - 0xf000U, name);
             } else {
@@ -164,7 +168,17 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
                 ++file_id;
             }
         }
-        if (cursor > fnt.size() || cursor == 0 || std::to_integer<unsigned>(fnt[cursor - 1]) != 0)
+        return cursor <= fnt.size() && cursor != 0 &&
+               std::to_integer<unsigned>(fnt[cursor - 1]) == 0;
+    }
+
+    bool visit(std::size_t index, const std::string& prefix, std::uint16_t parent_id) {
+        if (index >= directories.size() || visited[index] ||
+            (index != 0 && directories[index].parent != parent_id))
+            return false;
+        visited[index] = true;
+        std::vector<std::pair<std::size_t, std::string>> children;
+        if (!scan_directory(directories[index], prefix, children))
             return false;
         for (const auto& [child_index, name] : children) {
             const std::uint16_t current_id = static_cast<std::uint16_t>(0xf000U + index);
@@ -174,11 +188,29 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
                 return false;
         }
         return true;
-    };
-    if (!visit(0, "", 0xf000U) || std::find(visited.begin(), visited.end(), false) != visited.end())
+    }
+};
+
+Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const std::byte> fnt,
+                                                              std::size_t fat_count) {
+    if (fnt.size() < 8)
+        return Result<std::map<std::string, std::uint32_t>>::failure(
+            Error{ErrorCode::codec, "NDS FNT directory table is malformed"});
+    const std::uint16_t directory_count = static_cast<std::uint16_t>(
+        std::to_integer<unsigned>(fnt[6]) | (std::to_integer<unsigned>(fnt[7]) << 8U));
+    if (directory_count == 0 || static_cast<std::size_t>(directory_count) * 8 > fnt.size())
+        return Result<std::map<std::string, std::uint32_t>>::failure(
+            Error{ErrorCode::codec, "NDS FNT directory count is out of bounds"});
+    auto directories = parse_fnt_directories(fnt, fat_count, directory_count);
+    if (!directories)
+        return Result<std::map<std::string, std::uint32_t>>::failure(directories.error());
+    FntWalker walker{
+        fnt, directories.value(), fat_count, {}, std::vector<bool>(directory_count, false)};
+    if (!walker.visit(0, "", 0xf000U) ||
+        std::find(walker.visited.begin(), walker.visited.end(), false) != walker.visited.end())
         return Result<std::map<std::string, std::uint32_t>>::failure(
             Error{ErrorCode::codec, "NDS FNT hierarchy is malformed"});
-    return Result<std::map<std::string, std::uint32_t>>::success(std::move(files));
+    return Result<std::map<std::string, std::uint32_t>>::success(std::move(walker.files));
 }
 
 bool safe_zip_member(std::string_view name) { return codec::is_confined_relative_path(name); }
@@ -228,7 +260,7 @@ extract_zip_member(std::span<const std::byte> bytes, const codec::ZipDirectoryEn
         return ResultType::failure(builder.error());
     if (entry.method == 0) {
         if (entry.packed_size != entry.logical_size || codec::crc32(packed) != entry.crc32)
-            return invalid("source ZIP member CRC-32 does not match");
+            return invalid("source ZIP member CRC-32 checksum does not match");
         if (auto appended = builder.value().append(packed); !appended)
             return ResultType::failure(appended.error());
         return std::move(builder).value().seal();
@@ -244,7 +276,7 @@ extract_zip_member(std::span<const std::byte> bytes, const codec::ZipDirectoryEn
     if (auto inflated = codec::inflate_into(packed, range.value()); !inflated)
         return ResultType::failure(inflated.error());
     if (codec::crc32(range.value()) != entry.crc32)
-        return invalid("source ZIP member CRC-32 does not match");
+        return invalid("source ZIP member CRC-32 checksum does not match");
     return std::move(builder_ref).seal();
 }
 
@@ -439,6 +471,61 @@ Result<VerifiedCartridge> verify_cartridge(const storage::ImmutableBuffer& bytes
                                         std::move(display_name), codec::sha1_hex(bytes->bytes()));
 }
 
+namespace {
+
+Result<std::monostate>
+validate_cartridge_catalog(const std::vector<CartridgeVersion>& catalog,
+                           const std::optional<std::string>& expected_version_id) {
+    const auto fail = [](const char* context) {
+        return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    std::set<std::string> seen_ids;
+    std::set<std::string> seen_hashes;
+    for (const CartridgeVersion& version : catalog) {
+        if (version.id.empty() || version.sha1.size() != 40 || version.game_code.size() != 4 ||
+            version.expected_size == 0 ||
+            !std::all_of(version.sha1.begin(), version.sha1.end(),
+                         [](unsigned char value) {
+                             return (value >= '0' && value <= '9') ||
+                                    (value >= 'a' && value <= 'f');
+                         }) ||
+            !seen_ids.insert(version.id).second || !seen_hashes.insert(version.sha1).second)
+            return fail("source catalog contains invalid or duplicate records");
+    }
+    if (expected_version_id &&
+        std::none_of(catalog.begin(), catalog.end(), [&](const CartridgeVersion& version) {
+            return version.id == *expected_version_id;
+        }))
+        return fail("expected source edition is absent from the catalog");
+    return Result<std::monostate>::success();
+}
+
+Result<std::vector<std::string>>
+zip_nds_candidates(const std::vector<codec::ZipDirectoryEntry>& entries,
+                   const std::optional<std::string>& zip_entry) {
+    if (zip_entry)
+        return Result<std::vector<std::string>>::success(std::vector<std::string>{*zip_entry});
+    std::vector<std::string> candidates;
+    for (const codec::ZipDirectoryEntry& entry : entries) {
+        const std::string& name = entry.name;
+        if (safe_zip_member(name) && name.size() >= 4) {
+            const std::size_t suffix = name.size() - 4;
+            if (std::tolower(static_cast<unsigned char>(name[suffix])) == '.' &&
+                std::tolower(static_cast<unsigned char>(name[suffix + 1])) == 'n' &&
+                std::tolower(static_cast<unsigned char>(name[suffix + 2])) == 'd' &&
+                std::tolower(static_cast<unsigned char>(name[suffix + 3])) == 's')
+                candidates.push_back(name);
+        }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    if (candidates.empty())
+        return Result<std::vector<std::string>>::failure(
+            Error{ErrorCode::codec, "source ZIP contains no safe NDS member"});
+    return Result<std::vector<std::string>>::success(std::move(candidates));
+}
+
+} // namespace
+
 Result<VerifiedCartridge>
 verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
                            const std::vector<CartridgeVersion>& catalog,
@@ -456,26 +543,8 @@ verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
             Error{ErrorCode::invalid_input, "ZIP member path is not safe"});
     if (bytes == nullptr || catalog.empty())
         return malformed_cartridge("source selection is incomplete");
-    std::set<std::string> seen_ids;
-    std::set<std::string> seen_hashes;
-    for (const CartridgeVersion& version : catalog) {
-        if (version.id.empty() || version.sha1.size() != 40 || version.game_code.size() != 4 ||
-            version.expected_size == 0 ||
-            !std::all_of(version.sha1.begin(), version.sha1.end(),
-                         [](unsigned char value) {
-                             return (value >= '0' && value <= '9') ||
-                                    (value >= 'a' && value <= 'f');
-                         }) ||
-            !seen_ids.insert(version.id).second || !seen_hashes.insert(version.sha1).second)
-            return Result<VerifiedCartridge>::failure(Error{
-                ErrorCode::invalid_input, "source catalog contains invalid or duplicate records"});
-    }
-    if (expected_version_id &&
-        std::none_of(catalog.begin(), catalog.end(), [&](const CartridgeVersion& version) {
-            return version.id == *expected_version_id;
-        }))
-        return Result<VerifiedCartridge>::failure(
-            Error{ErrorCode::invalid_input, "expected source edition is absent from the catalog"});
+    if (auto validated = validate_cartridge_catalog(catalog, expected_version_id); !validated)
+        return Result<VerifiedCartridge>::failure(validated.error());
 
     if (format == "nds") {
         const std::string digest = codec::sha1_hex(bytes->bytes());
@@ -494,36 +563,28 @@ verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
     auto entries = codec::read_zip_directory(bytes->bytes(), "source");
     if (!entries)
         return Result<VerifiedCartridge>::failure(entries.error());
-    std::vector<std::string> zip_candidates;
-    if (zip_entry) {
-        zip_candidates.push_back(*zip_entry);
-    } else {
-        for (const codec::ZipDirectoryEntry& entry : entries.value().entries) {
-            const std::string& name = entry.name;
-            if (safe_zip_member(name) && name.size() >= 4) {
-                const std::size_t suffix = name.size() - 4;
-                if (std::tolower(static_cast<unsigned char>(name[suffix])) == '.' &&
-                    std::tolower(static_cast<unsigned char>(name[suffix + 1])) == 'n' &&
-                    std::tolower(static_cast<unsigned char>(name[suffix + 2])) == 'd' &&
-                    std::tolower(static_cast<unsigned char>(name[suffix + 3])) == 's')
-                    zip_candidates.push_back(name);
-            }
-        }
-        std::sort(zip_candidates.begin(), zip_candidates.end());
-        if (zip_candidates.empty())
-            return Result<VerifiedCartridge>::failure(
-                Error{ErrorCode::codec, "source ZIP contains no safe NDS member"});
-    }
-    for (const std::string& candidate : zip_candidates) {
+    auto zip_candidates = zip_nds_candidates(entries.value().entries, zip_entry);
+    if (!zip_candidates)
+        return Result<VerifiedCartridge>::failure(zip_candidates.error());
+    for (const std::string& candidate : zip_candidates.value()) {
         const codec::ZipDirectoryEntry* entry = nullptr;
+        std::size_t selected_count = 0;
         for (const codec::ZipDirectoryEntry& listed_entry : entries.value().entries) {
             if (listed_entry.name == candidate) {
-                entry = &listed_entry;
-                break;
+                if (entry == nullptr)
+                    entry = &listed_entry;
+                ++selected_count;
             }
         }
-        if (entry == nullptr)
+        if (selected_count > 1)
+            return Result<VerifiedCartridge>::failure(
+                Error{ErrorCode::codec, "source ZIP contains duplicate selected member names"});
+        if (entry == nullptr) {
+            if (zip_entry && candidate == *zip_entry)
+                return Result<VerifiedCartridge>::failure(
+                    Error{ErrorCode::codec, "source ZIP member is missing"});
             continue;
+        }
         // Skip members whose declared size matches no catalog
         // edition before paying for one inflation.
         const bool size_matches =

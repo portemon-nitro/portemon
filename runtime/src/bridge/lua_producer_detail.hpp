@@ -35,6 +35,9 @@ void push_raster_indexed_highlights_metadata(lua_State* state,
                                              const producer::RasterIndexedHighlightsResult& result);
 
 void push_id_sequence(lua_State* state, const std::vector<std::uint32_t>& ids);
+// Emits one SourceInspectionResult (lua_inspection.cpp); signature
+// matches the protected-emit function pointer used for tickets.
+int inspection_take_emit(lua_State* state, void* data);
 void push_g2d_cell_metadata(lua_State* state, const producer::G2dCellResult& cell);
 void push_g2d_cell_bank_metadata(lua_State* state, const producer::G2dCellBankResult& bank);
 void push_g2d_archive_scan_metadata(lua_State* state, const producer::G2dArchiveScanResult& scan);

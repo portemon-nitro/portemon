@@ -1,4 +1,4 @@
-// Audio producer metadata Lua projections.
+// Audio producer metadata Lua projection.
 #include "runtime/src/bridge/lua_producer_detail.hpp"
 
 extern "C" {
@@ -6,20 +6,16 @@ extern "C" {
 #include "lua.h"
 }
 
+#include "runtime/src/bridge/lua_result_push.hpp"
+
 namespace portemon::runtime::bridge::lua_producer_detail {
 
 void push_audio_catalog_metadata(lua_State* state, const producer::AudioCatalogResult& catalog) {
-    lua_createtable(state, 0, 1);
-    set_field(state, -1, "marker", catalog.marker);
-    return;
+    push_fields_table(state, catalog);
 }
 
 void push_audio_summary_metadata(lua_State* state, const producer::AudioSummaryResult& summary) {
-    lua_createtable(state, 0, 2);
-    const int result = lua_gettop(state);
-    set_field(state, result, "marker", summary.marker);
-    set_field(state, result, "coveredBankIds", summary.covered_bank_ids);
-    return;
+    push_fields_table(state, summary);
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

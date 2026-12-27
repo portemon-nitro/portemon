@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -12,6 +13,10 @@ namespace {
 Result<std::vector<SbnkInstrument>> invalid(std::string message) {
     return Result<std::vector<SbnkInstrument>>::failure(
         Error{ErrorCode::invalid_input, std::move(message)});
+}
+
+template <typename T> Result<T> invalid_value(std::string message) {
+    return Result<T>::failure(Error{ErrorCode::invalid_input, std::move(message)});
 }
 
 bool read_u8(std::span<const std::byte> bytes, std::size_t offset, std::uint8_t& value) {
@@ -65,6 +70,73 @@ bool read_leaf(std::span<const std::byte> bytes, std::size_t offset, SbnkLeaf& l
     return read_parameters(bytes, offset + 2U, leaf.parameters);
 }
 
+Result<std::optional<SbnkInstrument>> decode_sbnk_instrument(std::span<const std::byte> bytes,
+                                                             std::uint32_t program) {
+    std::uint32_t packed = 0;
+    if (!read_u32(bytes, 0x3cU + static_cast<std::size_t>(program) * 4U, packed))
+        return invalid_value<std::optional<SbnkInstrument>>("SBNK instrument table is truncated");
+    const auto type = static_cast<std::uint8_t>(packed & 0xffU);
+    const std::size_t offset = static_cast<std::size_t>(packed >> 8U);
+    if (type == 0U)
+        return Result<std::optional<SbnkInstrument>>::success(std::nullopt);
+    SbnkInstrument instrument;
+    instrument.program = program;
+    instrument.type = type;
+    if (type >= 1U && type <= 5U) {
+        if (!read_parameters(bytes, offset, instrument.parameters))
+            return invalid_value<std::optional<SbnkInstrument>>(
+                "SBNK direct instrument parameters are truncated at program " +
+                std::to_string(program) + " offset " + std::to_string(offset));
+    } else if (type == 0x10U) {
+        if (offset > bytes.size() || bytes.size() - offset < 2U ||
+            !read_u8(bytes, offset, instrument.min_key) ||
+            !read_u8(bytes, offset + 1U, instrument.max_key) ||
+            instrument.max_key < instrument.min_key)
+            return invalid_value<std::optional<SbnkInstrument>>(
+                "SBNK drum-set key range is malformed");
+        const std::size_t leaf_count =
+            static_cast<std::size_t>(instrument.max_key - instrument.min_key) + 1U;
+        if (leaf_count > (bytes.size() - offset - 2U) / 12U)
+            return invalid_value<std::optional<SbnkInstrument>>(
+                "SBNK drum-set leaves are truncated");
+        instrument.leaves.resize(leaf_count);
+        for (std::size_t index = 0; index < leaf_count; ++index) {
+            if (!read_leaf(bytes, offset + 2U + index * 12U, instrument.leaves[index]))
+                return invalid_value<std::optional<SbnkInstrument>>(
+                    "SBNK drum-set leaf is malformed");
+        }
+    } else if (type == 0x11U) {
+        if (offset > bytes.size() || bytes.size() - offset < 8U)
+            return invalid_value<std::optional<SbnkInstrument>>(
+                "SBNK key-split header is truncated");
+        for (std::size_t index = 0; index < 8U; ++index) {
+            std::uint8_t key = 0;
+            if (!read_u8(bytes, offset + index, key))
+                return invalid_value<std::optional<SbnkInstrument>>(
+                    "SBNK key-split boundary table is truncated");
+            if (key == 0U)
+                break;
+            instrument.keys.push_back(key);
+        }
+        if (instrument.keys.size() > (bytes.size() - offset - 8U) / 12U)
+            return invalid_value<std::optional<SbnkInstrument>>(
+                "SBNK key-split leaves are truncated");
+        instrument.leaves.resize(instrument.keys.size());
+        for (std::size_t index = 0; index < instrument.leaves.size(); ++index) {
+            if (!read_leaf(bytes, offset + 8U + index * 12U, instrument.leaves[index]))
+                return invalid_value<std::optional<SbnkInstrument>>(
+                    "SBNK key-split leaf is malformed");
+        }
+        if (instrument.leaves.empty())
+            return Result<std::optional<SbnkInstrument>>::success(std::nullopt);
+    } else {
+        return invalid_value<std::optional<SbnkInstrument>>(
+            "SBNK instrument type " + std::to_string(type) + " is unsupported at program " +
+            std::to_string(program));
+    }
+    return Result<std::optional<SbnkInstrument>>::success(std::move(instrument));
+}
+
 } // namespace
 
 Result<std::vector<SbnkInstrument>> decode_sbnk(std::span<const std::byte> bytes) {
@@ -87,60 +159,12 @@ Result<std::vector<SbnkInstrument>> decode_sbnk(std::span<const std::byte> bytes
     std::vector<SbnkInstrument> instruments;
     instruments.reserve(instrument_count);
     for (std::uint32_t program = 0; program < instrument_count; ++program) {
-        std::uint32_t packed = 0;
-        if (!read_u32(bytes, 0x3cU + static_cast<std::size_t>(program) * 4U, packed))
-            return invalid("SBNK instrument table is truncated");
-        const auto type = static_cast<std::uint8_t>(packed & 0xffU);
-        const auto offset = static_cast<std::size_t>(packed >> 8U);
-        if (type == 0U)
-            continue;
-        SbnkInstrument instrument;
-        instrument.program = program;
-        instrument.type = type;
-        if (type >= 1U && type <= 5U) {
-            if (!read_parameters(bytes, offset, instrument.parameters))
-                return invalid("SBNK direct instrument parameters are truncated at program " +
-                               std::to_string(program) + " offset " + std::to_string(offset));
-        } else if (type == 0x10U) {
-            if (offset > bytes.size() || bytes.size() - offset < 2U ||
-                !read_u8(bytes, offset, instrument.min_key) ||
-                !read_u8(bytes, offset + 1U, instrument.max_key) ||
-                instrument.max_key < instrument.min_key)
-                return invalid("SBNK drum-set key range is malformed");
-            const std::size_t leaf_count =
-                static_cast<std::size_t>(instrument.max_key - instrument.min_key) + 1U;
-            if (leaf_count > (bytes.size() - offset - 2U) / 12U)
-                return invalid("SBNK drum-set leaves are truncated");
-            instrument.leaves.resize(leaf_count);
-            for (std::size_t index = 0; index < leaf_count; ++index) {
-                if (!read_leaf(bytes, offset + 2U + index * 12U, instrument.leaves[index]))
-                    return invalid("SBNK drum-set leaf is malformed");
-            }
-        } else if (type == 0x11U) {
-            if (offset > bytes.size() || bytes.size() - offset < 8U)
-                return invalid("SBNK key-split header is truncated");
-            for (std::size_t index = 0; index < 8U; ++index) {
-                std::uint8_t key = 0;
-                if (!read_u8(bytes, offset + index, key))
-                    return invalid("SBNK key-split boundary table is truncated");
-                if (key == 0U)
-                    break;
-                instrument.keys.push_back(key);
-            }
-            if (instrument.keys.size() > (bytes.size() - offset - 8U) / 12U)
-                return invalid("SBNK key-split leaves are truncated");
-            instrument.leaves.resize(instrument.keys.size());
-            for (std::size_t index = 0; index < instrument.leaves.size(); ++index) {
-                if (!read_leaf(bytes, offset + 8U + index * 12U, instrument.leaves[index]))
-                    return invalid("SBNK key-split leaf is malformed");
-            }
-            if (instrument.leaves.empty())
-                continue;
-        } else {
-            return invalid("SBNK instrument type " + std::to_string(type) +
-                           " is unsupported at program " + std::to_string(program));
-        }
-        instruments.push_back(std::move(instrument));
+        auto instrument = decode_sbnk_instrument(bytes, program);
+        if (!instrument)
+            return invalid(instrument.error().context);
+        auto decoded = std::move(instrument).value();
+        if (decoded)
+            instruments.push_back(std::move(*decoded));
     }
     return Result<std::vector<SbnkInstrument>>::success(std::move(instruments));
 }

@@ -39,7 +39,7 @@ class SnapshotCursor final : public producer::ByteStream {
     // Builds a cursor without throwing: preparation failures
     // (accounting overflow, inconsistent cut) return as Errors.
     [[nodiscard]] static Result<std::shared_ptr<SnapshotCursor>>
-    create(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting = {});
+    create(SnapshotCut cut, const std::shared_ptr<ByteAccounting>& accounting = {});
     explicit SnapshotCursor(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting = {});
     SnapshotCursor(const SnapshotCursor&) = delete;
     SnapshotCursor& operator=(const SnapshotCursor&) = delete;
@@ -62,6 +62,20 @@ class SnapshotCursor final : public producer::ByteStream {
     };
     [[nodiscard]] Result<producer::StreamChunk> owned_chunk(std::vector<std::byte> bytes,
                                                             std::size_t maximum_bytes);
+    // One streaming stage: a nullopt chunk means the stage produced no
+    // bytes and `next` should advance to the following stage.
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    header_stage(std::size_t maximum_bytes);
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    index_body_stage(std::size_t maximum_bytes);
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    results_body_stage(std::size_t maximum_bytes);
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    entry_body_stage(std::size_t maximum_bytes);
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    central_directory_stage(std::size_t maximum_bytes);
+    [[nodiscard]] Result<std::optional<producer::StreamChunk>>
+    end_record_stage(std::size_t maximum_bytes, std::size_t members);
 
     SnapshotCut cut_;
     std::vector<StoreEntry> sorted_entries_;

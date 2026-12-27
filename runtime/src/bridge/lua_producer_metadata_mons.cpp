@@ -34,7 +34,6 @@ void push_mon_indexed_portrait_metadata(lua_State* state,
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "palette");
-    return;
 }
 
 void push_mon_layout_metadata(lua_State* state, const producer::MonLayoutResult& layout) {
@@ -94,7 +93,6 @@ void push_mon_layout_metadata(lua_State* state, const producer::MonLayoutResult&
     };
     push_combos("iconPageCombos", false, layout);
     push_combos("portraitPageCombos", true, layout);
-    return;
 }
 
 void push_mon_page_pack_metadata(lua_State* state, const producer::MonPagePackResult& pack) {
@@ -105,7 +103,6 @@ void push_mon_page_pack_metadata(lua_State* state, const producer::MonPagePackRe
     set_field(state, result, "height", static_cast<std::int64_t>(pack.height));
     set_field(state, result, "portraits", static_cast<bool>(pack.portraits));
     set_field(state, result, "paletteCount", static_cast<std::int64_t>(pack.palette_count));
-    return;
 }
 
 void push_mon_icon_visual_metadata(lua_State* state, const producer::MonIconVisualResult& visual) {
@@ -138,7 +135,6 @@ void push_mon_catalog_metadata(lua_State* state, const producer::MonCatalogResul
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "species");
-    return;
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

@@ -201,10 +201,4 @@ validate_field_actor_loader_visuals_result_paths(const OperationResult& result,
 execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& operation,
                                    OperationExecutionContext context);
 
-[[nodiscard]] bool valid_field_actor_loader_visuals_configuration(
-    const FieldActorLoaderVisualsOperation& configuration);
-
-[[nodiscard]] bool
-valid_field_actor_visuals_configuration(const FieldActorVisualsOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

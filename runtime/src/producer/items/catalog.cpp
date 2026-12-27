@@ -428,12 +428,33 @@ Result<PartyUse> normalize_party_use(const std::string& key, const std::string& 
     return Result<PartyUse>::success(std::move(result));
 }
 
-} // namespace
+Result<std::string> item_require_text(const std::array<std::vector<std::string>, 6>& banks,
+                                      std::size_t bank, std::uint32_t id, const char* what,
+                                      std::uint32_t native_id) {
+    if (id >= banks[bank].size() || banks[bank][id].empty())
+        return Result<std::string>::failure(
+            Error{ErrorCode::invalid_input,
+                  std::string("item ") + std::to_string(native_id) + " has no " + what + " text"});
+    return Result<std::string>::success(banks[bank][id]);
+}
 
-Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
-                                      const ItemMemberLists& members) {
-    // The decoder owns config shape and coverage; assembly keeps only the
-    // checks that depend on the ROM member lists themselves.
+struct ItemCatalogLookups final {
+    std::map<std::uint32_t, std::string> pocket_by_id;
+    std::map<std::uint32_t, std::string> item_key_by_id;
+    std::map<std::uint32_t, std::string> type_by_id;
+    std::map<std::uint32_t, std::uint32_t> member_by_identity;
+    std::map<std::uint32_t, std::uint32_t> machine_by_index;
+    std::map<std::string, ItemsHeldBinding> bindings;
+    std::map<std::string, std::int32_t> moods;
+    std::set<std::string> direct_use_repel_keys;
+    std::set<std::string> direct_use_honey_keys;
+    std::map<std::string, std::string> direct_use_flutes;
+    std::set<std::string> form_change_keys;
+    std::set<std::uint32_t> ball_ids;
+    std::set<std::uint32_t> johto_ball_ids;
+};
+Result<ItemCatalogLookups> build_item_lookups(const ItemsOperation& operation,
+                                              const ItemMemberLists& members) {
     std::map<std::uint32_t, std::string> pocket_by_id;
     for (const ItemsPocketKey& row : operation.pocket_keys)
         pocket_by_id[row.id] = row.key;
@@ -449,7 +470,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     std::map<std::uint32_t, std::uint32_t> member_by_identity;
     for (const ItemsDataMember& row : operation.data_members) {
         if (row.member >= members.item_data.size())
-            return Result<LiteralValue>::failure(invalid("item data member is absent"));
+            return Result<ItemCatalogLookups>::failure(invalid("item data member is absent"));
         member_by_identity[row.native_id] = row.member;
     }
 
@@ -475,7 +496,15 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     const std::set<std::uint32_t> ball_ids(operation.ball_ids.begin(), operation.ball_ids.end());
     const std::set<std::uint32_t> johto_ball_ids(operation.johto_ball_ids.begin(),
                                                  operation.johto_ball_ids.end());
+    return Result<ItemCatalogLookups>::success(ItemCatalogLookups{
+        std::move(pocket_by_id), std::move(item_key_by_id), std::move(type_by_id),
+        std::move(member_by_identity), std::move(machine_by_index), std::move(bindings),
+        std::move(moods), direct_use_repel_keys, direct_use_honey_keys,
+        std::move(direct_use_flutes), form_change_keys, ball_ids, johto_ball_ids});
+}
 
+Result<std::array<std::vector<std::string>, 6>>
+decode_item_text_banks(const ItemsOperation& operation, const ItemMemberLists& members) {
     std::vector<messages::Glyph> glyphs;
     glyphs.reserve(operation.glyphs.size());
     for (const ItemsGlyph& glyph : operation.glyphs)
@@ -489,23 +518,227 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     for (std::size_t role = 0; role < banks.size(); ++role) {
         const std::uint32_t member_id = operation.message_bank_ids[role];
         if (member_id >= members.messages.size())
-            return Result<LiteralValue>::failure(invalid("item message bank is missing"));
+            return Result<std::array<std::vector<std::string>, 6>>::failure(
+                invalid("item message bank is missing"));
         auto decoded = messages::decode_text_bank(members.messages[member_id], glyphs, controls);
         if (!decoded)
-            return Result<LiteralValue>::failure(decoded.error());
+            return Result<std::array<std::vector<std::string>, 6>>::failure(decoded.error());
         if (decoded.value().size() != operation.message_counts[role])
-            return Result<LiteralValue>::failure(
+            return Result<std::array<std::vector<std::string>, 6>>::failure(
                 invalid("item message bank count disagrees with config"));
         banks[role] = std::move(decoded).value();
     }
-    const auto require_text = [&](std::size_t bank, std::uint32_t id, const char* what,
-                                  std::uint32_t native_id) -> Result<std::string> {
-        if (id >= banks[bank].size() || banks[bank][id].empty())
-            return Result<std::string>::failure(
-                Error{ErrorCode::invalid_input, std::string("item ") + std::to_string(native_id) +
-                                                    " has no " + what + " text"});
-        return Result<std::string>::success(banks[bank][id]);
+    return Result<std::array<std::vector<std::string>, 6>>::success(std::move(banks));
+}
+
+Result<LiteralValue>
+assemble_held_behavior(std::uint32_t native_id, const ItemsOperation& operation,
+                       const DecodedRow& decoded, const std::string& pocket_key, bool is_hm,
+                       const ItemCatalogLookups& lookups, const std::string& key) {
+    const auto binding = lookups.bindings.find(key);
+    if (binding == lookups.bindings.end())
+        return Result<LiteralValue>::failure(invalid("item has no held behavior binding"));
+    if (binding->second.native_id != native_id)
+        return Result<LiteralValue>::failure(invalid("item held binding identity disagrees"));
+    if (binding->second.behavior != "held") {
+        return Result<LiteralValue>::success(literal_record(
+            {{"key", literal_string(binding->second.behavior)},
+             {"params", literal_record({{"nativeId", literal_number(native_id)},
+                                        {"holdEffect", literal_number(decoded.hold_effect)},
+                                        {"modifier", literal_number(decoded.hold_param)}})}}));
+    }
+    if (pocket_key == "key_items" || is_hm) {
+        return Result<LiteralValue>::success(literal_record(
+            {{"key", literal_string("no_hold")},
+             {"params", literal_record({{"nativeId", literal_number(native_id)}})}}));
+    }
+    std::string effect_key = "unmapped_hold_effect";
+    if (decoded.hold_effect == 0U) {
+        effect_key = "no_hold_effect";
+    } else if (decoded.hold_effect == operation.hold_friendship_up) {
+        effect_key = "friendship_up";
+    } else if (decoded.hold_effect == operation.hold_money_up) {
+        effect_key = "money_up";
+    } else if (decoded.hold_effect == operation.hold_no_evolve) {
+        effect_key = "prevents_evolution";
+    }
+    return Result<LiteralValue>::success(literal_record(
+        {{"key", literal_string(effect_key)},
+         {"params", literal_record({{"nativeId", literal_number(native_id)},
+                                    {"holdEffect", literal_number(decoded.hold_effect)},
+                                    {"modifier", literal_number(decoded.hold_param)}})}}));
+}
+
+Result<std::optional<LiteralValue>> assemble_direct_use(const std::string& key,
+                                                        const DecodedRow& decoded,
+                                                        const ItemCatalogLookups& lookups) {
+    if (lookups.direct_use_repel_keys.contains(key)) {
+        if (decoded.field_use_func != 19U)
+            return Result<std::optional<LiteralValue>>::failure(
+                Error{ErrorCode::invalid_input,
+                      "item " + key + " carries an unexpected field use function"});
+        if (decoded.hold_param == 0U)
+            return Result<std::optional<LiteralValue>>::failure(
+                Error{ErrorCode::invalid_input, "item " + key + " carries no repel step count"});
+        return Result<std::optional<LiteralValue>>::success(literal_record(
+            {{"kind", literal_string("repel")}, {"steps", literal_number(decoded.hold_param)}}));
+    }
+    if (const auto flute = lookups.direct_use_flutes.find(key);
+        flute != lookups.direct_use_flutes.end()) {
+        return Result<std::optional<LiteralValue>>::success(literal_record(
+            {{"kind", literal_string("flute")}, {"flute", literal_string(flute->second)}}));
+    }
+    if (lookups.direct_use_honey_keys.contains(key))
+        return Result<std::optional<LiteralValue>>::success(
+            literal_record({{"kind", literal_string("honey")}}));
+    return Result<std::optional<LiteralValue>>::success(std::nullopt);
+}
+
+Result<std::monostate> append_item_tail_fields(std::uint32_t native_id,
+                                               const ItemsOperation& operation,
+                                               const DecodedRow& decoded,
+                                               const ItemCatalogLookups& lookups,
+                                               const std::array<std::vector<std::string>, 6>& banks,
+                                               bool is_machine, bool is_berry, bool battle_only,
+                                               LiteralValue held_behavior, FieldList& fields) {
+    if (native_id == operation.full_restore_id)
+        fields.emplace_back("lowHpOnly", literal_boolean(true));
+    if (is_machine) {
+        const std::uint32_t index = native_id - operation.first_tm;
+        const auto found = lookups.machine_by_index.find(index);
+        if (found == lookups.machine_by_index.end())
+            return Result<std::monostate>::failure(invalid("item machine move is missing"));
+        fields.emplace_back("tmhmMoveNativeId", literal_number(found->second));
+    }
+    if (is_berry) {
+        auto berry_name = item_require_text(banks, 5U, native_id - operation.first_berry,
+                                            "berry name", native_id);
+        if (!berry_name)
+            return Result<std::monostate>::failure(berry_name.error());
+        fields.emplace_back("berryNameSingular", literal_string(std::string(berry_name.value())));
+        fields.emplace_back("berryNamePlural", literal_string(std::move(berry_name).value()));
+    }
+    fields.emplace_back("heldBehavior", std::move(held_behavior));
+    if (battle_only)
+        fields.emplace_back("battleUse", battle_use_record(decoded.party));
+    FieldList natural_gift{{"power", literal_number(decoded.natural_gift_power)},
+                           {"typeId", literal_number(decoded.natural_gift_type)}};
+    if (lookups.type_by_id.contains(decoded.natural_gift_type))
+        natural_gift.emplace_back("type",
+                                  literal_string(lookups.type_by_id.at(decoded.natural_gift_type)));
+    fields.emplace_back("fling", literal_record({{"effect", literal_number(decoded.fling_effect)},
+                                                 {"power", literal_number(decoded.fling_power)}}));
+    fields.emplace_back("naturalGift", literal_record(std::move(natural_gift)));
+    return Result<std::monostate>::success();
+}
+
+Result<std::pair<std::string, LiteralValue>>
+assemble_item_record(std::uint32_t native_id, const ItemsOperation& operation,
+                     const ItemMemberLists& members, ItemCatalogLookups& lookups,
+                     const std::array<std::vector<std::string>, 6>& banks) {
+    const std::string& key = lookups.item_key_by_id[native_id];
+    const std::uint32_t member_id = lookups.member_by_identity[native_id];
+    auto decoded_row = decode_row(members.item_data[member_id], operation);
+    if (!decoded_row)
+        return Result<std::pair<std::string, LiteralValue>>::failure(decoded_row.error());
+    const DecodedRow& decoded = decoded_row.value();
+    const std::string& pocket_key = lookups.pocket_by_id[decoded.field_pocket];
+    if (pocket_key.empty())
+        return Result<std::pair<std::string, LiteralValue>>::failure(
+            invalid("source item identity selects an unknown pocket"));
+    const bool is_machine = native_id >= operation.first_tm && native_id <= operation.last_hm;
+    const bool is_berry = native_id >= operation.first_berry && native_id <= operation.last_berry;
+    const bool is_mail = native_id >= operation.first_mail && native_id <= operation.last_mail;
+    if ((pocket_key == "tmhm") != is_machine || (pocket_key == "berries") != is_berry ||
+        (pocket_key == "mail") != is_mail)
+        return Result<std::pair<std::string, LiteralValue>>::failure(
+            invalid("source item identity disagrees on pocket membership"));
+    const bool is_hm = native_id >= operation.first_hm && native_id <= operation.last_hm;
+    std::string held_form_effect = "none";
+    if (native_id == operation.griseous_orb_id) {
+        held_form_effect = "griseous_orb";
+    } else if (native_id >= operation.first_plate && native_id <= operation.last_plate) {
+        held_form_effect = "arceus_plate";
+    }
+    auto name = item_require_text(banks, 1U, native_id, "item name", native_id);
+    auto indefinite = item_require_text(banks, 2U, native_id, "item indefinite name", native_id);
+    auto plural = item_require_text(banks, 3U, native_id, "item plural name", native_id);
+    if (!name || !indefinite || !plural)
+        return Result<std::pair<std::string, LiteralValue>>::failure(!name ? name.error()
+                                                                     : !indefinite
+                                                                         ? indefinite.error()
+                                                                         : plural.error());
+    if (native_id >= banks[0].size())
+        return Result<std::pair<std::string, LiteralValue>>::failure(
+            invalid("source item identity has no description"));
+    const std::optional<std::int32_t> mood = lookups.moods.contains(key)
+                                                 ? std::optional<std::int32_t>(lookups.moods[key])
+                                                 : std::nullopt;
+    auto party_use = normalize_party_use(key, pocket_key, is_machine, decoded, mood,
+                                         lookups.form_change_keys, operation);
+    if (!party_use)
+        return Result<std::pair<std::string, LiteralValue>>::failure(party_use.error());
+    const bool battle_only = party_use.value().battle_only;
+
+    auto held_behavior =
+        assemble_held_behavior(native_id, operation, decoded, pocket_key, is_hm, lookups, key);
+    if (!held_behavior)
+        return Result<std::pair<std::string, LiteralValue>>::failure(held_behavior.error());
+    auto direct_use = assemble_direct_use(key, decoded, lookups);
+    if (!direct_use)
+        return Result<std::pair<std::string, LiteralValue>>::failure(direct_use.error());
+    FieldList fields{
+        {"nativeId", literal_number(native_id)},
+        {"price", literal_number(decoded.price)},
+        {"name", literal_string(std::move(name).value())},
+        {"nameIndefinite", literal_string(std::move(indefinite).value())},
+        {"namePlural", literal_string(std::move(plural).value())},
+        {"description", literal_string(banks[0][native_id])},
+        {"pocket", literal_string(pocket_key)},
+        {"battlePocket", literal_number(decoded.battle_pocket)},
+        {"battleUseFunc", literal_number(decoded.battle_use_func)},
+        {"fieldUseFunc", literal_number(decoded.field_use_func)},
+        {"preventToss", literal_boolean(decoded.prevent_toss)},
+        {"selectable", literal_boolean(decoded.selectable)},
+        {"isBall", literal_boolean(lookups.ball_ids.contains(native_id))},
+        {"isJohtoBall", literal_boolean(lookups.johto_ball_ids.contains(native_id))},
+        {"friendshipBoost", literal_boolean(decoded.hold_effect == operation.hold_friendship_up)},
+        {"icon", literal_string(key)},
+        {"isHm", literal_boolean(is_hm)},
+        {"canHold", literal_boolean(pocket_key != "key_items" && pocket_key != "mail" && !is_hm)},
+        {"heldFormEffect", literal_string(held_form_effect)},
+        {"partyUse", std::move(party_use).value().record},
     };
+    auto direct = std::move(direct_use).value();
+    if (direct.has_value()) {
+        const auto field_use_it = std::find_if(fields.begin(), fields.end(), [](const auto& entry) {
+            return entry.first == "fieldUseFunc";
+        });
+        fields.insert(field_use_it + 1, {"directUse", std::move(*direct)});
+    }
+    if (auto step = append_item_tail_fields(native_id, operation, decoded, lookups, banks,
+                                            is_machine, is_berry, battle_only,
+                                            std::move(held_behavior).value(), fields);
+        !step)
+        return Result<std::pair<std::string, LiteralValue>>::failure(step.error());
+    return Result<std::pair<std::string, LiteralValue>>::success(
+        std::pair{key, literal_record(std::move(fields))});
+}
+
+} // namespace
+
+Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
+                                      const ItemMemberLists& members) {
+    // The decoder owns config shape and coverage; assembly keeps only the
+    // checks that depend on the ROM member lists themselves.
+    auto lookups = build_item_lookups(operation, members);
+    if (!lookups)
+        return Result<LiteralValue>::failure(lookups.error());
+
+    auto banks_result = decode_item_text_banks(operation, members);
+    if (!banks_result)
+        return Result<LiteralValue>::failure(banks_result.error());
+    auto banks = std::move(banks_result).value();
 
     FieldList item_entries;
     item_entries.reserve(537U);
@@ -519,170 +752,18 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     }
     FieldList pocket_name_entries;
     for (std::uint32_t pocket_id = 0; pocket_id <= 7U; ++pocket_id) {
-        auto text = require_text(4U, pocket_id, "pocket name", pocket_id);
+        auto text = item_require_text(banks, 4U, pocket_id, "pocket name", pocket_id);
         if (!text)
             return Result<LiteralValue>::failure(text.error());
-        pocket_name_entries.emplace_back(pocket_by_id[pocket_id],
+        pocket_name_entries.emplace_back(lookups.value().pocket_by_id[pocket_id],
                                          literal_string(std::move(text).value()));
     }
 
     for (std::uint32_t native_id = 0; native_id <= 536U; ++native_id) {
-        const std::string& key = item_key_by_id[native_id];
-        const std::uint32_t member_id = member_by_identity[native_id];
-        auto decoded_row = decode_row(members.item_data[member_id], operation);
-        if (!decoded_row)
-            return Result<LiteralValue>::failure(decoded_row.error());
-        const DecodedRow& decoded = decoded_row.value();
-        const std::string& pocket_key = pocket_by_id[decoded.field_pocket];
-        if (pocket_key.empty())
-            return Result<LiteralValue>::failure(
-                invalid("source item identity selects an unknown pocket"));
-        const bool is_machine = native_id >= operation.first_tm && native_id <= operation.last_hm;
-        const bool is_berry =
-            native_id >= operation.first_berry && native_id <= operation.last_berry;
-        const bool is_mail = native_id >= operation.first_mail && native_id <= operation.last_mail;
-        if ((pocket_key == "tmhm") != is_machine || (pocket_key == "berries") != is_berry ||
-            (pocket_key == "mail") != is_mail)
-            return Result<LiteralValue>::failure(
-                invalid("source item identity disagrees on pocket membership"));
-        const bool is_hm = native_id >= operation.first_hm && native_id <= operation.last_hm;
-        std::string held_form_effect = "none";
-        if (native_id == operation.griseous_orb_id) {
-            held_form_effect = "griseous_orb";
-        } else if (native_id >= operation.first_plate && native_id <= operation.last_plate) {
-            held_form_effect = "arceus_plate";
-        }
-        auto name = require_text(1U, native_id, "item name", native_id);
-        auto indefinite = require_text(2U, native_id, "item indefinite name", native_id);
-        auto plural = require_text(3U, native_id, "item plural name", native_id);
-        if (!name || !indefinite || !plural)
-            return Result<LiteralValue>::failure(!name         ? name.error()
-                                                 : !indefinite ? indefinite.error()
-                                                               : plural.error());
-        if (native_id >= banks[0].size())
-            return Result<LiteralValue>::failure(
-                invalid("source item identity has no description"));
-        const std::optional<std::int32_t> mood =
-            moods.contains(key) ? std::optional<std::int32_t>(moods[key]) : std::nullopt;
-        auto party_use = normalize_party_use(key, pocket_key, is_machine, decoded, mood,
-                                             form_change_keys, operation);
-        if (!party_use)
-            return Result<LiteralValue>::failure(party_use.error());
-        const bool battle_only = party_use.value().battle_only;
-
-        const auto binding = bindings.find(key);
-        if (binding == bindings.end())
-            return Result<LiteralValue>::failure(invalid("item has no held behavior binding"));
-        if (binding->second.native_id != native_id)
-            return Result<LiteralValue>::failure(invalid("item held binding identity disagrees"));
-        LiteralValue held_behavior = LiteralValue{false};
-        if (binding->second.behavior != "held") {
-            held_behavior = literal_record(
-                {{"key", literal_string(binding->second.behavior)},
-                 {"params", literal_record({{"nativeId", literal_number(native_id)},
-                                            {"holdEffect", literal_number(decoded.hold_effect)},
-                                            {"modifier", literal_number(decoded.hold_param)}})}});
-        } else if (pocket_key == "key_items" || is_hm) {
-            held_behavior = literal_record(
-                {{"key", literal_string("no_hold")},
-                 {"params", literal_record({{"nativeId", literal_number(native_id)}})}});
-        } else {
-            std::string effect_key = "unmapped_hold_effect";
-            if (decoded.hold_effect == 0U) {
-                effect_key = "no_hold_effect";
-            } else if (decoded.hold_effect == operation.hold_friendship_up) {
-                effect_key = "friendship_up";
-            } else if (decoded.hold_effect == operation.hold_money_up) {
-                effect_key = "money_up";
-            } else if (decoded.hold_effect == operation.hold_no_evolve) {
-                effect_key = "prevents_evolution";
-            }
-            held_behavior = literal_record(
-                {{"key", literal_string(effect_key)},
-                 {"params", literal_record({{"nativeId", literal_number(native_id)},
-                                            {"holdEffect", literal_number(decoded.hold_effect)},
-                                            {"modifier", literal_number(decoded.hold_param)}})}});
-        }
-
-        std::optional<LiteralValue> direct_use;
-        if (direct_use_repel_keys.contains(key)) {
-            if (decoded.field_use_func != 19U)
-                return Result<LiteralValue>::failure(
-                    Error{ErrorCode::invalid_input,
-                          "item " + key + " carries an unexpected field use function"});
-            if (decoded.hold_param == 0U)
-                return Result<LiteralValue>::failure(Error{
-                    ErrorCode::invalid_input, "item " + key + " carries no repel step count"});
-            direct_use = literal_record(
-                {{"kind", literal_string("repel")}, {"steps", literal_number(decoded.hold_param)}});
-        } else if (const auto flute = direct_use_flutes.find(key);
-                   flute != direct_use_flutes.end()) {
-            direct_use = literal_record(
-                {{"kind", literal_string("flute")}, {"flute", literal_string(flute->second)}});
-        } else if (direct_use_honey_keys.contains(key)) {
-            direct_use = literal_record({{"kind", literal_string("honey")}});
-        }
-        FieldList fields{
-            {"nativeId", literal_number(native_id)},
-            {"price", literal_number(decoded.price)},
-            {"name", literal_string(std::move(name).value())},
-            {"nameIndefinite", literal_string(std::move(indefinite).value())},
-            {"namePlural", literal_string(std::move(plural).value())},
-            {"description", literal_string(banks[0][native_id])},
-            {"pocket", literal_string(pocket_key)},
-            {"battlePocket", literal_number(decoded.battle_pocket)},
-            {"battleUseFunc", literal_number(decoded.battle_use_func)},
-            {"fieldUseFunc", literal_number(decoded.field_use_func)},
-            {"preventToss", literal_boolean(decoded.prevent_toss)},
-            {"selectable", literal_boolean(decoded.selectable)},
-            {"isBall", literal_boolean(ball_ids.contains(native_id))},
-            {"isJohtoBall", literal_boolean(johto_ball_ids.contains(native_id))},
-            {"friendshipBoost",
-             literal_boolean(decoded.hold_effect == operation.hold_friendship_up)},
-            {"icon", literal_string(key)},
-            {"isHm", literal_boolean(is_hm)},
-            {"canHold",
-             literal_boolean(pocket_key != "key_items" && pocket_key != "mail" && !is_hm)},
-            {"heldFormEffect", literal_string(held_form_effect)},
-            {"partyUse", std::move(party_use).value().record},
-        };
-        if (direct_use.has_value()) {
-            const auto field_use_it =
-                std::find_if(fields.begin(), fields.end(),
-                             [](const auto& entry) { return entry.first == "fieldUseFunc"; });
-            fields.insert(field_use_it + 1, {"directUse", std::move(*direct_use)});
-        }
-        if (native_id == operation.full_restore_id)
-            fields.emplace_back("lowHpOnly", literal_boolean(true));
-        if (is_machine) {
-            const std::uint32_t index = native_id - operation.first_tm;
-            const auto found = machine_by_index.find(index);
-            if (found == machine_by_index.end())
-                return Result<LiteralValue>::failure(invalid("item machine move is missing"));
-            fields.emplace_back("tmhmMoveNativeId", literal_number(found->second));
-        }
-        if (is_berry) {
-            auto berry_name =
-                require_text(5U, native_id - operation.first_berry, "berry name", native_id);
-            if (!berry_name)
-                return Result<LiteralValue>::failure(berry_name.error());
-            fields.emplace_back("berryNameSingular",
-                                literal_string(std::string(berry_name.value())));
-            fields.emplace_back("berryNamePlural", literal_string(std::move(berry_name).value()));
-        }
-        fields.emplace_back("heldBehavior", std::move(held_behavior));
-        if (battle_only)
-            fields.emplace_back("battleUse", battle_use_record(decoded.party));
-        FieldList natural_gift{{"power", literal_number(decoded.natural_gift_power)},
-                               {"typeId", literal_number(decoded.natural_gift_type)}};
-        if (type_by_id.contains(decoded.natural_gift_type))
-            natural_gift.emplace_back("type",
-                                      literal_string(type_by_id[decoded.natural_gift_type]));
-        fields.emplace_back("fling",
-                            literal_record({{"effect", literal_number(decoded.fling_effect)},
-                                            {"power", literal_number(decoded.fling_power)}}));
-        fields.emplace_back("naturalGift", literal_record(std::move(natural_gift)));
-        item_entries.emplace_back(key, literal_record(std::move(fields)));
+        auto record = assemble_item_record(native_id, operation, members, lookups.value(), banks);
+        if (!record)
+            return Result<LiteralValue>::failure(record.error());
+        item_entries.push_back(std::move(record).value());
     }
 
     return Result<LiteralValue>::success(literal_record(
@@ -731,42 +812,53 @@ std::size_t opaque_count(const std::vector<std::uint8_t>& pixels) {
 
 } // namespace
 
-Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
-                                       std::span<const std::span<const std::byte>> icon_members) {
+struct ItemIconSelection final {
+    std::string key;
+    std::uint32_t ncgr = 0;
+    std::uint32_t nclr = 0;
+    std::size_t combo = 0;
+    std::size_t cell = 0;
+};
+
+Result<std::monostate> static decode_item_icon_cell(
+    std::span<const std::span<const std::byte>> icon_members) {
     constexpr std::uint32_t cell_size = 32U;
-    if (icon_members.size() <= 1U || operation.icon_graphics.size() != 537U)
-        return Result<ItemIconsResult>::failure(invalid("item icon inputs are invalid"));
     auto cell_bytes = unwrap_icon_member(icon_members[1]);
     if (!cell_bytes)
-        return Result<ItemIconsResult>::failure(cell_bytes.error());
+        return Result<std::monostate>::failure(cell_bytes.error());
     auto cells_decoded = nitro::g2d::decode_ncer(cell_bytes.value());
     if (!cells_decoded || cells_decoded.value().cells.size() != 1U ||
         cells_decoded.value().cells.front().objects.size() != 1U ||
         cells_decoded.value().cells.front().objects.front().width != cell_size ||
         cells_decoded.value().cells.front().objects.front().height != cell_size ||
         cells_decoded.value().cells.front().objects.front().palette != 0U)
-        return Result<ItemIconsResult>::failure(
+        return Result<std::monostate>::failure(
             invalid("item icon shared cell is not the 32x32 palette-0 OBJ"));
+    return Result<std::monostate>::success();
+}
+static Result<std::vector<ItemIconSelection>>
+build_item_icon_selections(const ItemsOperation& operation) {
     std::map<std::uint32_t, std::string> key_by_native;
     for (const auto& row : operation.item_keys)
         key_by_native[row.native_id] = row.key;
-    struct Selection final {
-        std::string key;
-        std::uint32_t ncgr = 0;
-        std::uint32_t nclr = 0;
-        std::size_t combo = 0;
-        std::size_t cell = 0;
-    };
-    std::vector<Selection> selections;
+    std::vector<ItemIconSelection> selections;
     selections.reserve(operation.icon_graphics.size());
     for (const auto& graphic : operation.icon_graphics) {
         const auto key = key_by_native.find(graphic.native_id);
         if (key == key_by_native.end())
-            return Result<ItemIconsResult>::failure(invalid("item icon key is missing"));
-        selections.push_back(Selection{key->second, graphic.ncgr, graphic.nclr, 0U, 0U});
+            return Result<std::vector<ItemIconSelection>>::failure(
+                invalid("item icon key is missing"));
+        selections.push_back(ItemIconSelection{key->second, graphic.ncgr, graphic.nclr, 0U, 0U});
     }
     std::sort(selections.begin(), selections.end(),
-              [](const Selection& left, const Selection& right) { return left.key < right.key; });
+              [](const ItemIconSelection& left, const ItemIconSelection& right) {
+                  return left.key < right.key;
+              });
+    return Result<std::vector<ItemIconSelection>>::success(std::move(selections));
+}
+
+std::vector<std::pair<std::uint32_t, std::uint32_t>> static assign_item_icon_combos(
+    std::vector<ItemIconSelection>& selections) {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> combos;
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> combo_index;
     for (auto& selection : selections) {
@@ -780,26 +872,35 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
             selection.combo = found->second;
         }
     }
+    return combos;
+}
+
+Result<std::vector<std::vector<std::uint8_t>>> static decode_item_icon_pixels(
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& combos,
+    std::span<const std::span<const std::byte>> icon_members) {
+    constexpr std::uint32_t cell_size = 32U;
     std::vector<std::vector<std::uint8_t>> pixels_by_combo;
     pixels_by_combo.reserve(combos.size());
     for (const auto& [ncgr_id, nclr_id] : combos) {
         if (ncgr_id >= icon_members.size() || nclr_id >= icon_members.size())
-            return Result<ItemIconsResult>::failure(invalid("item icon member is absent"));
+            return Result<std::vector<std::vector<std::uint8_t>>>::failure(
+                invalid("item icon member is absent"));
         auto char_bytes = unwrap_icon_member(icon_members[ncgr_id]);
         if (!char_bytes)
-            return Result<ItemIconsResult>::failure(char_bytes.error());
+            return Result<std::vector<std::vector<std::uint8_t>>>::failure(char_bytes.error());
         auto character = nitro::g2d::decode_ncgr(char_bytes.value());
         if (!character || character.value().depth != 3U ||
-            character.value().tiles.size() != cell_size * cell_size / 2U)
-            return Result<ItemIconsResult>::failure(
+            character.value().tiles.size() != static_cast<std::size_t>(cell_size) * cell_size / 2U)
+            return Result<std::vector<std::vector<std::uint8_t>>>::failure(
                 invalid("item icon is not a complete 4bpp frame"));
         auto palette_bytes = unwrap_icon_member(icon_members[nclr_id]);
         if (!palette_bytes)
-            return Result<ItemIconsResult>::failure(palette_bytes.error());
+            return Result<std::vector<std::vector<std::uint8_t>>>::failure(palette_bytes.error());
         auto palette = nitro::g2d::decode_nclr(palette_bytes.value());
         if (!palette || palette.value().colors.size() < 16U)
-            return Result<ItemIconsResult>::failure(invalid("item icon palette is incomplete"));
-        std::vector<std::uint8_t> pixels(cell_size * cell_size * 4U, 0U);
+            return Result<std::vector<std::vector<std::uint8_t>>>::failure(
+                invalid("item icon palette is incomplete"));
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(cell_size) * cell_size * 4U, 0U);
         const std::span<const std::byte> tiles = character.value().tiles;
         for (std::uint32_t y = 0; y < cell_size; ++y) {
             const std::size_t tile_row = y / 8U;
@@ -814,7 +915,9 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
                             continue;
                         const auto& color = palette.value().colors[nibble];
                         const std::size_t destination =
-                            (static_cast<std::size_t>(y) * cell_size + tx * 8U + col * 2U + half) *
+                            (static_cast<std::size_t>(y) * cell_size +
+                             static_cast<std::size_t>(tx) * 8U +
+                             static_cast<std::size_t>(col) * 2U + half) *
                             4U;
                         pixels[destination] = static_cast<std::uint8_t>(color.r);
                         pixels[destination + 1U] = static_cast<std::uint8_t>(color.g);
@@ -826,9 +929,14 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
         }
         pixels_by_combo.push_back(std::move(pixels));
     }
-    std::vector<std::vector<std::uint8_t>> cells;
+    return Result<std::vector<std::vector<std::uint8_t>>>::success(std::move(pixels_by_combo));
+}
+
+static void assign_item_icon_cells(std::vector<ItemIconSelection>& selections,
+                                   const std::vector<std::vector<std::uint8_t>>& pixels_by_combo,
+                                   std::vector<std::vector<std::uint8_t>>& cells,
+                                   std::map<std::string, std::size_t>& cell_of_selector) {
     std::map<std::vector<std::uint8_t>, std::size_t> cell_of_pixels;
-    std::map<std::string, std::size_t> cell_of_selector;
     for (auto& selection : selections) {
         const auto& pixels = pixels_by_combo[selection.combo];
         const auto found = cell_of_pixels.find(pixels);
@@ -841,6 +949,16 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
         }
         cell_of_selector[selection.key] = selection.cell;
     }
+}
+
+struct ItemIconAtlas final {
+    raster::Image image;
+    std::uint32_t cols = 0;
+};
+
+static Result<ItemIconAtlas>
+compose_item_icon_atlas(const std::vector<std::vector<std::uint8_t>>& cells) {
+    constexpr std::uint32_t cell_size = 32U;
     const std::uint32_t cols = std::max(
         1U, static_cast<std::uint32_t>(std::ceil(std::sqrt(static_cast<double>(cells.size())))));
     const std::uint32_t rows =
@@ -858,14 +976,47 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
             std::uint8_t* destination_row =
                 image.pixels.data() +
                 (static_cast<std::size_t>(base_y + y) * image.width + base_x) * 4U;
-            std::copy(source_row, source_row + cell_size * 4U, destination_row);
+            std::copy(source_row, source_row + static_cast<std::size_t>(cell_size) * 4U,
+                      destination_row);
         }
     }
     std::size_t visible = 0;
     for (const auto& cell : cells)
         visible += opaque_count(cell);
     if (visible == 0U)
-        return Result<ItemIconsResult>::failure(invalid("item icon atlas is blank"));
+        return Result<ItemIconAtlas>::failure(invalid("item icon atlas is blank"));
+    return Result<ItemIconAtlas>::success(ItemIconAtlas{std::move(image), cols});
+}
+Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
+                                       std::span<const std::span<const std::byte>> icon_members) {
+    constexpr std::uint32_t cell_size = 32U;
+    if (icon_members.size() <= 1U || operation.icon_graphics.size() != 537U)
+        return Result<ItemIconsResult>::failure(invalid("item icon inputs are invalid"));
+    if (auto step = decode_item_icon_cell(icon_members); !step)
+        return Result<ItemIconsResult>::failure(step.error());
+
+    auto selections_result = build_item_icon_selections(operation);
+    if (!selections_result)
+        return Result<ItemIconsResult>::failure(selections_result.error());
+    auto selections = std::move(selections_result).value();
+
+    auto combos = assign_item_icon_combos(selections);
+
+    auto pixels_result = decode_item_icon_pixels(combos, icon_members);
+    if (!pixels_result)
+        return Result<ItemIconsResult>::failure(pixels_result.error());
+    auto pixels_by_combo = std::move(pixels_result).value();
+
+    std::vector<std::vector<std::uint8_t>> cells;
+    std::map<std::string, std::size_t> cell_of_selector;
+    assign_item_icon_cells(selections, pixels_by_combo, cells, cell_of_selector);
+    auto atlas_result = compose_item_icon_atlas(cells);
+    if (!atlas_result)
+        return Result<ItemIconsResult>::failure(atlas_result.error());
+    auto atlas = std::move(atlas_result).value();
+    raster::Image image = std::move(atlas.image);
+    const std::uint32_t cols = atlas.cols;
+
     for (const std::string& selector : operation.icon_representatives) {
         const auto found = cell_of_selector.find(selector);
         if (found == cell_of_selector.end() || opaque_count(cells[found->second]) == 0U)

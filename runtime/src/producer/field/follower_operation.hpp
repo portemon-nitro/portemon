@@ -106,7 +106,4 @@ validate_follower_interactions_result(const FollowerInteractionsOperation&,
 execute_follower_interactions(const FollowerInteractionsOperation& operation,
                               OperationExecutionContext context);
 
-[[nodiscard]] bool
-valid_follower_interactions_configuration(const FollowerInteractionsOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

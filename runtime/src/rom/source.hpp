@@ -85,7 +85,7 @@ class VerifiedSource final {
     read_narc_member(const std::shared_ptr<const VerifiedSource>&, const std::string&,
                      std::uint32_t, std::shared_ptr<storage::ByteAccounting>);
     friend Result<SourceInspectionResult>
-    inspect_source(const std::shared_ptr<const VerifiedSource>&, SourceInspectionQuery,
+    inspect_source(const std::shared_ptr<const VerifiedSource>&, const SourceInspectionQuery&,
                    std::shared_ptr<storage::ByteAccounting>);
     struct NarcEntry;
     VerifiedSource(storage::ImmutableBuffer bytes, std::string sha1,
@@ -542,7 +542,7 @@ read_overlay(const SourceOwner& source, std::string_view cpu, std::uint32_t over
 [[nodiscard]] Result<std::shared_ptr<const NarcDirectory>> inspect_narc(const SourceOwner& source,
                                                                         const std::string& path);
 [[nodiscard]] Result<SourceInspectionResult>
-inspect_source(const SourceOwner& source, SourceInspectionQuery query,
+inspect_source(const SourceOwner& source, const SourceInspectionQuery& query,
                std::shared_ptr<storage::ByteAccounting> accounting = nullptr);
 [[nodiscard]] Result<storage::ImmutableBuffer>
 read_narc_member(const SourceOwner& source, std::uint32_t file_id, std::uint32_t member_id,

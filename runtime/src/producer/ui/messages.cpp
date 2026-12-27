@@ -66,6 +66,109 @@ bool read_packed_name_character(const std::vector<std::uint16_t>& units, std::si
     return true;
 }
 
+struct MessageEntry final {
+    std::uint32_t offset;
+    std::uint32_t length;
+};
+
+Result<std::vector<MessageEntry>> decode_message_entries(std::span<const std::byte> member,
+                                                         std::uint32_t count, std::uint32_t key,
+                                                         std::size_t table_end) {
+    std::vector<MessageEntry> entries;
+    entries.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const std::size_t base = 4U + static_cast<std::size_t>(index) * 8U;
+        const std::uint32_t seed16 = static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(key) * k_decrypt1_seed * (index + 1U)) & 0xffffU);
+        const std::uint32_t seed32 = seed16 | (seed16 << 16U);
+        const std::uint32_t offset = read_u32(member, base) ^ seed32;
+        const std::uint32_t length = read_u32(member, base + 4U) ^ seed32;
+        const std::uint64_t end =
+            static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) * 2ULL;
+        if (offset % 2U != 0U || length == 0U || offset < table_end || end > member.size())
+            return Result<std::vector<MessageEntry>>::failure(
+                invalid("MAT message entry is outside its member"));
+        for (const MessageEntry& previous : entries) {
+            const std::uint64_t previous_end = static_cast<std::uint64_t>(previous.offset) +
+                                               static_cast<std::uint64_t>(previous.length) * 2ULL;
+            if (!(end <= previous.offset || previous_end <= offset))
+                return Result<std::vector<MessageEntry>>::failure(
+                    invalid("MAT message entries overlap"));
+        }
+        entries.push_back(MessageEntry{offset, length});
+    }
+    return Result<std::vector<MessageEntry>>::success(std::move(entries));
+}
+
+Result<Message> tokenize_message_units(const std::vector<std::uint16_t>& units,
+                                       const std::map<std::uint16_t, std::string>& glyphs) {
+    Message message;
+    message.units = units;
+    for (std::size_t cursor = 0; cursor < units.size();) {
+        const std::uint16_t code = units[cursor];
+        if (code == k_escape) {
+            message.words.push_back(k_escape);
+            message.words.push_back(1U);
+            ++cursor;
+        } else if (code == 0xe000U || code == 0x25bcU || code == 0x25bdU) {
+            message.words.push_back(k_escape);
+            message.words.push_back(code == 0xe000U ? 2U : code == 0x25bcU ? 3U : 4U);
+            ++cursor;
+        } else if (code == 0xfffeU) {
+            if (units.size() - cursor < 3U)
+                return Result<Message>::failure(invalid("extended message control is truncated"));
+            const std::uint16_t control = units[cursor + 1U];
+            const std::uint16_t argument_count = units[cursor + 2U];
+            if (units.size() - cursor < 3U + argument_count)
+                return Result<Message>::failure(
+                    invalid("extended message arguments are truncated"));
+            message.words.insert(message.words.end(), {k_escape, 5U, control, argument_count});
+            message.words.insert(
+                message.words.end(), units.begin() + static_cast<std::ptrdiff_t>(cursor + 3U),
+                units.begin() + static_cast<std::ptrdiff_t>(cursor + 3U + argument_count));
+            cursor += 3U + argument_count;
+            if ((control == 0x0207U || control == 0x0208U) && cursor < units.size() &&
+                units[cursor] == 0xe000U)
+                ++cursor;
+        } else if (code == 0xf100U) {
+            const std::size_t packed_start = cursor + 1U;
+            std::size_t bit_position = 0;
+            std::size_t packed_end = packed_start;
+            bool terminated = false;
+            while (!terminated) {
+                std::uint16_t character = 0;
+                if (!read_packed_name_character(units, packed_start, bit_position, character))
+                    return Result<Message>::failure(invalid("packed trainer name is truncated"));
+                packed_end = packed_start + bit_position / 15U;
+                bit_position += 9U;
+                terminated = character == 0x01ffU;
+            }
+            std::size_t raw_end = packed_end;
+            if (raw_end < units.size() && units[raw_end] == k_escape)
+                --raw_end;
+            if (raw_end < cursor)
+                return Result<Message>::failure(invalid("packed trainer name has no data"));
+            message.words.insert(message.words.end(),
+                                 {k_escape, 6U, static_cast<std::uint16_t>(raw_end - cursor + 1U)});
+            message.words.insert(message.words.end(),
+                                 units.begin() + static_cast<std::ptrdiff_t>(cursor),
+                                 units.begin() + static_cast<std::ptrdiff_t>(raw_end + 1U));
+            cursor = raw_end + 1U;
+        } else if (code < 0xe000U) {
+            if (!glyphs.contains(code))
+                return Result<Message>::failure(
+                    invalid("message glyph is absent from the supplied charmap"));
+            message.words.push_back(code);
+            message.glyph_codes.push_back(code);
+            ++cursor;
+        } else {
+            message.words.insert(message.words.end(), {k_escape, 7U, code});
+            ++cursor;
+        }
+    }
+    return Result<Message>::success(std::move(message));
+}
+
 Result<std::vector<Message>>
 decode_and_tokenize(std::span<const std::byte> member,
                     const std::map<std::uint16_t, std::string>& glyphs) {
@@ -83,38 +186,14 @@ decode_and_tokenize(std::span<const std::byte> member,
             invalid("MAT message table exceeds its member"));
     const std::size_t table_end = static_cast<std::size_t>(table_end64);
 
-    struct Entry final {
-        std::uint32_t offset;
-        std::uint32_t length;
-    };
-    std::vector<Entry> entries;
-    entries.reserve(count);
-    for (std::uint32_t index = 0; index < count; ++index) {
-        const std::size_t base = 4U + static_cast<std::size_t>(index) * 8U;
-        const std::uint32_t seed16 = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(key) * k_decrypt1_seed * (index + 1U)) & 0xffffU);
-        const std::uint32_t seed32 = seed16 | (seed16 << 16U);
-        const std::uint32_t offset = read_u32(member, base) ^ seed32;
-        const std::uint32_t length = read_u32(member, base + 4U) ^ seed32;
-        const std::uint64_t end =
-            static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) * 2ULL;
-        if (offset % 2U != 0U || length == 0U || offset < table_end || end > member.size())
-            return Result<std::vector<Message>>::failure(
-                invalid("MAT message entry is outside its member"));
-        for (const Entry& previous : entries) {
-            const std::uint64_t previous_end = static_cast<std::uint64_t>(previous.offset) +
-                                               static_cast<std::uint64_t>(previous.length) * 2ULL;
-            if (!(end <= previous.offset || previous_end <= offset))
-                return Result<std::vector<Message>>::failure(
-                    invalid("MAT message entries overlap"));
-        }
-        entries.push_back(Entry{offset, length});
-    }
-
+    auto entries_result = decode_message_entries(member, count, key, table_end);
+    if (!entries_result)
+        return Result<std::vector<Message>>::failure(entries_result.error());
+    const std::vector<MessageEntry>& entries = entries_result.value();
     std::vector<Message> messages;
     messages.reserve(count);
     for (std::uint32_t index = 0; index < count; ++index) {
-        const Entry& entry = entries[index];
+        const MessageEntry& entry = entries[index];
         std::vector<std::uint16_t> units;
         units.reserve(entry.length);
         std::uint32_t seed = static_cast<std::uint32_t>(
@@ -128,74 +207,10 @@ decode_and_tokenize(std::span<const std::byte> member,
             return Result<std::vector<Message>>::failure(
                 invalid("MAT message has no EOS terminator"));
 
-        Message message;
-        message.units = units;
-        for (std::size_t cursor = 0; cursor < units.size();) {
-            const std::uint16_t code = units[cursor];
-            if (code == k_escape) {
-                message.words.push_back(k_escape);
-                message.words.push_back(1U);
-                ++cursor;
-            } else if (code == 0xe000U || code == 0x25bcU || code == 0x25bdU) {
-                message.words.push_back(k_escape);
-                message.words.push_back(code == 0xe000U ? 2U : code == 0x25bcU ? 3U : 4U);
-                ++cursor;
-            } else if (code == 0xfffeU) {
-                if (units.size() - cursor < 3U)
-                    return Result<std::vector<Message>>::failure(
-                        invalid("extended message control is truncated"));
-                const std::uint16_t control = units[cursor + 1U];
-                const std::uint16_t argument_count = units[cursor + 2U];
-                if (units.size() - cursor < 3U + argument_count)
-                    return Result<std::vector<Message>>::failure(
-                        invalid("extended message arguments are truncated"));
-                message.words.insert(message.words.end(), {k_escape, 5U, control, argument_count});
-                message.words.insert(
-                    message.words.end(), units.begin() + static_cast<std::ptrdiff_t>(cursor + 3U),
-                    units.begin() + static_cast<std::ptrdiff_t>(cursor + 3U + argument_count));
-                cursor += 3U + argument_count;
-                if ((control == 0x0207U || control == 0x0208U) && cursor < units.size() &&
-                    units[cursor] == 0xe000U)
-                    ++cursor;
-            } else if (code == 0xf100U) {
-                const std::size_t packed_start = cursor + 1U;
-                std::size_t bit_position = 0;
-                std::size_t packed_end = packed_start;
-                bool terminated = false;
-                while (!terminated) {
-                    std::uint16_t character = 0;
-                    if (!read_packed_name_character(units, packed_start, bit_position, character))
-                        return Result<std::vector<Message>>::failure(
-                            invalid("packed trainer name is truncated"));
-                    packed_end = packed_start + bit_position / 15U;
-                    bit_position += 9U;
-                    terminated = character == 0x01ffU;
-                }
-                std::size_t raw_end = packed_end;
-                if (raw_end < units.size() && units[raw_end] == k_escape)
-                    --raw_end;
-                if (raw_end < cursor)
-                    return Result<std::vector<Message>>::failure(
-                        invalid("packed trainer name has no data"));
-                message.words.insert(
-                    message.words.end(),
-                    {k_escape, 6U, static_cast<std::uint16_t>(raw_end - cursor + 1U)});
-                message.words.insert(message.words.end(),
-                                     units.begin() + static_cast<std::ptrdiff_t>(cursor),
-                                     units.begin() + static_cast<std::ptrdiff_t>(raw_end + 1U));
-                cursor = raw_end + 1U;
-            } else if (code < 0xe000U) {
-                if (!glyphs.contains(code))
-                    return Result<std::vector<Message>>::failure(
-                        invalid("message glyph is absent from the supplied charmap"));
-                message.words.push_back(code);
-                message.glyph_codes.push_back(code);
-                ++cursor;
-            } else {
-                message.words.insert(message.words.end(), {k_escape, 7U, code});
-                ++cursor;
-            }
-        }
+        auto tokenized = tokenize_message_units(units, glyphs);
+        if (!tokenized)
+            return Result<std::vector<Message>>::failure(tokenized.error());
+        Message message = std::move(tokenized).value();
         messages.push_back(std::move(message));
     }
     return Result<std::vector<Message>>::success(std::move(messages));
@@ -383,6 +398,40 @@ Result<std::string> render_text(const Message& message,
     }
 }
 
+Result<std::size_t> packed_name_token_end(const std::vector<std::uint16_t>& units,
+                                          std::size_t index) {
+    std::size_t packed_start = index + 1U;
+    std::size_t bit_position = 0;
+    std::size_t packed_end = packed_start;
+    bool terminated = false;
+    while (!terminated) {
+        const std::size_t unit_offset = bit_position / 15U;
+        const std::size_t bit_offset = bit_position % 15U;
+        if (packed_start + unit_offset >= units.size())
+            return Result<std::size_t>::failure(
+                invalid("battle presentation trainer name is truncated"));
+        const std::uint16_t unit = units[packed_start + unit_offset];
+        const std::size_t first_bits = std::min<std::size_t>(9U, 15U - bit_offset);
+        std::uint16_t value =
+            static_cast<std::uint16_t>((unit >> bit_offset) & ((1U << first_bits) - 1U));
+        if (first_bits < 9U) {
+            if (packed_start + unit_offset + 1U >= units.size())
+                return Result<std::size_t>::failure(
+                    invalid("battle presentation trainer name is truncated"));
+            const std::uint16_t next_unit = units[packed_start + unit_offset + 1U];
+            value = static_cast<std::uint16_t>(
+                value | ((next_unit & ((1U << (9U - first_bits)) - 1U)) << first_bits));
+        }
+        packed_end = packed_start + unit_offset;
+        bit_position += 9U;
+        terminated = (value == 0x01ffU);
+    }
+    std::size_t token_end = packed_end + 1U;
+    if (units[packed_end] == 0xffffU && token_end > 0U)
+        --token_end;
+    return Result<std::size_t>::success(token_end);
+}
+
 // Lossless message tokenizer. Mirrors FieldMessageTokenizer.tokenize over
 // decrypted code units with the frozen charmap.
 [[nodiscard]] Result<LiteralValue>
@@ -445,33 +494,10 @@ tokenize_words_internal(const std::vector<std::uint16_t>& units,
                 token_record({{"kind", token_text("page_break")}, {"raw", raw_of({code})}}));
             ++index;
         } else if (code == 0xf100U) {
-            std::size_t packed_start = index + 1U;
-            std::size_t bit_position = 0;
-            std::size_t packed_end = packed_start;
-            bool terminated = false;
-            while (!terminated) {
-                const std::size_t unit_offset = bit_position / 15U;
-                const std::size_t bit_offset = bit_position % 15U;
-                if (packed_start + unit_offset >= units.size())
-                    return fail("battle presentation trainer name is truncated");
-                const std::uint16_t unit = units[packed_start + unit_offset];
-                const std::size_t first_bits = std::min<std::size_t>(9U, 15U - bit_offset);
-                std::uint16_t value =
-                    static_cast<std::uint16_t>((unit >> bit_offset) & ((1U << first_bits) - 1U));
-                if (first_bits < 9U) {
-                    if (packed_start + unit_offset + 1U >= units.size())
-                        return fail("battle presentation trainer name is truncated");
-                    const std::uint16_t next_unit = units[packed_start + unit_offset + 1U];
-                    value = static_cast<std::uint16_t>(
-                        value | ((next_unit & ((1U << (9U - first_bits)) - 1U)) << first_bits));
-                }
-                packed_end = packed_start + unit_offset;
-                bit_position += 9U;
-                terminated = (value == 0x01ffU);
-            }
-            std::size_t token_end = packed_end + 1U;
-            if (units[packed_end] == 0xffffU && token_end > 0U)
-                --token_end;
+            auto token_end_result = packed_name_token_end(units, index);
+            if (!token_end_result)
+                return fail(token_end_result.error().context);
+            const std::size_t token_end = token_end_result.value();
             tokens.push_back(token_record(
                 {{"kind", token_text("substitution")},
                  {"control", token_number(0xf100U)},

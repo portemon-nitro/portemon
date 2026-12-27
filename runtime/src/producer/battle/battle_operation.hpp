@@ -22,8 +22,4 @@ execute_battle_data(const BattleDataOperation& battle_operation, OperationExecut
 [[nodiscard]] Result<PreparedArtifact> execute_trainers(const TrainersOperation& trainers_operation,
                                                         OperationExecutionContext context);
 
-[[nodiscard]] bool valid_encounters_configuration(const EncountersOperation& configuration);
-[[nodiscard]] bool valid_battle_data_configuration(const BattleDataOperation& configuration);
-[[nodiscard]] bool valid_trainers_configuration(const TrainersOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

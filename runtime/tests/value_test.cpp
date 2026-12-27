@@ -1,6 +1,7 @@
 // Owned admission values preserve shape and reject malformed numeric data.
 #include "runtime/src/codec/value.hpp"
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cmath>

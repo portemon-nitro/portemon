@@ -1,6 +1,7 @@
 // The closed host port retains cancellation state across copies.
 #include "runtime/src/error.hpp"
 #include "runtime/src/producer/host.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <new>

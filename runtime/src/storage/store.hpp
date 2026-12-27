@@ -46,7 +46,7 @@ struct ArtifactFact final {
     // Throws std::runtime_error when the result cannot be encoded;
     // the store commit path encodes through a Result instead.
     ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
-                 std::vector<std::string> output_paths, producer::OperationResult result);
+                 std::vector<std::string> output_paths, const producer::OperationResult& result);
     [[nodiscard]] static ArtifactFact restored(producer::JobRef job_ref,
                                                std::vector<producer::JobRef> dependencies,
                                                std::vector<std::string> output_paths,

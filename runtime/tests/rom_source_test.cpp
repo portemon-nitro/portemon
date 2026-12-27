@@ -7,6 +7,7 @@
 #include "runtime/src/rom/overlay.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/buffer.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -31,9 +32,12 @@ std::vector<std::byte> archive_for(std::string_view payload, std::string_view na
     if (method == 8) {
         auto compressed = codec::try_deflate_smaller(logical, logical.size());
         PORTEMON_CHECK(compressed && compressed.value().has_value());
-        if (!compressed || !compressed.value())
+        if (!compressed)
             return {};
-        packed = std::move(*compressed.value());
+        auto& compressed_value = compressed.value();
+        if (!compressed_value)
+            return {};
+        packed = std::move(*compressed_value);
     }
     const codec::ZipMember member{std::string(name), static_cast<std::uint32_t>(payload.size()),
                                   static_cast<std::uint32_t>(packed.size()), method,

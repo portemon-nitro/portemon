@@ -42,8 +42,4 @@ execute_pattern_model(const PatternModelOperation& pattern_operation,
 execute_building_model(const BuildingModelOperation& building_operation,
                        OperationExecutionContext context);
 
-[[nodiscard]] bool valid_g3d_model_configuration(const G3dModelOperation& configuration);
-[[nodiscard]] bool valid_pattern_model_configuration(const PatternModelOperation& configuration);
-[[nodiscard]] bool valid_building_model_configuration(const BuildingModelOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

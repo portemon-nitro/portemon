@@ -47,7 +47,6 @@ void push_g3d_model_metadata(lua_State* state, const producer::G3dModelResult& m
         }
         lua_setfield(state, result, "droppedClips");
     }
-    return;
 }
 
 void push_pattern_model_metadata(lua_State* state, const producer::PatternModelResult& pattern) {
@@ -72,7 +71,6 @@ void push_pattern_model_metadata(lua_State* state, const producer::PatternModelR
     if (!pattern.selector_pack_sha1.empty())
         set_field(state, result, "selectorPackSha1", pattern.selector_pack_sha1);
     set_field(state, result, "clipFrameCount", static_cast<std::int64_t>(pattern.clip_frame_count));
-    return;
 }
 
 void push_building_model_metadata(lua_State* state, const producer::BuildingModelResult& building) {
@@ -133,7 +131,6 @@ void push_building_model_metadata(lua_State* state, const producer::BuildingMode
     };
     push_paths("geometryPaths", building.geometry_paths);
     push_paths("texturePaths", building.texture_paths);
-    return;
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

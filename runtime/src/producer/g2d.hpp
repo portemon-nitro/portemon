@@ -140,19 +140,69 @@ struct PaletteRemap final {
 };
 
 [[nodiscard]] Result<CellBank> decode_cell_bank(std::span<const std::byte> cell);
+
+// Decoded NCGR tiles owned by the caller: `tiles` holds every tile at
+// `depth` bytes-per-pixel packing (3 = 4bpp, 4 = 8bpp).
+struct DecodedTiles final {
+    std::uint32_t depth = 0;
+    std::vector<std::byte> tiles;
+};
+
+[[nodiscard]] Result<DecodedTiles> decode_tiles(std::span<const std::byte> character);
+
+// Blits one tile into an image at a pixel origin, clipped to the
+// canvas. Pixel value zero stays transparent when `transparent_zero`;
+// a palette index past `colors` fails.
+[[nodiscard]] Result<std::monostate> blit_tile(raster::Image& image, std::int32_t dest_x,
+                                               std::int32_t dest_y, const DecodedTiles& tiles,
+                                               std::uint32_t tile, std::uint32_t bank, bool flip_h,
+                                               bool flip_v, std::span<const PaletteColor> colors,
+                                               bool transparent_zero = true);
+
+// Image-returning cell render (G2D-2): tiles and palette decode once
+// and blit directly; render_cell is the encoded wrapper for callers
+// that publish a file.
+struct SpriteImageData final {
+    raster::Image image;
+    std::int32_t offset_x = 0;
+    std::int32_t offset_y = 0;
+};
+
+[[nodiscard]] Result<SpriteImageData>
+render_cell_image(std::span<const std::byte> character, std::span<const std::byte> palette,
+                  const Cell& cell, std::uint32_t mapping,
+                  std::optional<std::uint8_t> palette_override = std::nullopt,
+                  const std::optional<PaletteRemap>& remap = std::nullopt);
+
 [[nodiscard]] Result<SpriteImage>
 render_cell(std::span<const std::byte> character, std::span<const std::byte> palette,
             const Cell& cell, std::uint32_t mapping,
             std::shared_ptr<storage::ByteAccounting> accounting,
             std::optional<std::uint8_t> palette_override = std::nullopt,
-            std::optional<PaletteRemap> remap = std::nullopt);
+            const std::optional<PaletteRemap>& remap = std::nullopt);
+
+struct RenderedAnimationFrameData final {
+    SpriteImageData sprite;
+    std::uint16_t duration = 0;
+    std::string play_mode;
+    std::uint16_t loop_start_frame_idx = 0;
+};
+
+[[nodiscard]] Result<RenderedAnimationFrameData>
+render_animation_frame_image(std::span<const std::byte> character,
+                             std::span<const std::byte> palette, const CellBank& cells,
+                             const AnimationSequence& sequence, std::size_t frame_index,
+                             std::optional<std::uint8_t> palette_override = std::nullopt,
+                             std::optional<std::uint32_t> mapping_override = std::nullopt,
+                             const std::optional<PaletteRemap>& remap = std::nullopt);
+
 [[nodiscard]] Result<RenderedAnimationFrame>
 render_animation_frame(std::span<const std::byte> character, std::span<const std::byte> palette,
                        const CellBank& cells, const AnimationSequence& sequence,
                        std::size_t frame_index, std::shared_ptr<storage::ByteAccounting> accounting,
                        std::optional<std::uint8_t> palette_override = std::nullopt,
                        std::optional<std::uint32_t> mapping_override = std::nullopt,
-                       std::optional<PaletteRemap> remap = std::nullopt);
+                       const std::optional<PaletteRemap>& remap = std::nullopt);
 
 // One frame of a union-canvas sequence render: every frame shares the
 // same canvas size and origin (the union of all frames' transformed
@@ -162,6 +212,19 @@ struct UnionRenderedFrame final {
     std::int32_t origin_x = 0;
     std::int32_t origin_y = 0;
 };
+
+struct UnionRenderedFrameImage final {
+    raster::Image image;
+    std::int32_t origin_x = 0;
+    std::int32_t origin_y = 0;
+};
+
+[[nodiscard]] Result<std::vector<UnionRenderedFrameImage>> render_animation_sequence_union_image(
+    std::span<const std::byte> character, std::span<const std::byte> palette, const CellBank& cells,
+    const AnimationSequence& sequence, std::span<const std::size_t> frame_ids,
+    std::optional<std::uint8_t> palette_override = std::nullopt,
+    std::optional<std::uint32_t> mapping_override = std::nullopt,
+    const std::optional<PaletteRemap>& remap = std::nullopt);
 
 // Union-canvas sequence render (the intro/nojumpoak oracle semantics):
 // cell objects composite in source order onto each frame's cell canvas,
@@ -174,7 +237,7 @@ struct UnionRenderedFrame final {
     const std::shared_ptr<storage::ByteAccounting>& accounting,
     std::optional<std::uint8_t> palette_override = std::nullopt,
     std::optional<std::uint32_t> mapping_override = std::nullopt,
-    std::optional<PaletteRemap> remap = std::nullopt);
+    const std::optional<PaletteRemap>& remap = std::nullopt);
 
 [[nodiscard]] Result<std::vector<AnimationSequence>>
 decode_animation_bank(std::span<const std::byte> animation);
@@ -185,10 +248,10 @@ decode_animation_bank(std::span<const std::byte> animation);
 [[nodiscard]] Result<raster::Image>
 render_screen_image(std::span<const std::byte> character, std::span<const std::byte> palette,
                     std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
-                    std::shared_ptr<storage::ByteAccounting> accounting,
+                    const std::shared_ptr<storage::ByteAccounting>& accounting,
                     bool force_palette_zero = false,
                     std::optional<std::uint8_t> palette_bank = std::nullopt,
-                    std::optional<PaletteRemap> remap = std::nullopt,
+                    const std::optional<PaletteRemap>& remap = std::nullopt,
                     std::uint32_t entry_bytes = 2U, bool hardware_blocks = false);
 
 [[nodiscard]] Result<storage::ImmutableBuffer>
@@ -196,8 +259,8 @@ render_screen(std::span<const std::byte> character, std::span<const std::byte> p
               std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
               std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero = false,
               std::optional<std::uint8_t> palette_bank = std::nullopt,
-              std::optional<PaletteRemap> remap = std::nullopt, std::uint32_t entry_bytes = 2U,
-              bool hardware_blocks = false);
+              const std::optional<PaletteRemap>& remap = std::nullopt,
+              std::uint32_t entry_bytes = 2U, bool hardware_blocks = false);
 
 // One screen's per-pixel palette-index plane: one raw tile pixel value per
 // output pixel (zero wherever no tile pixel is drawn), mirroring the
@@ -253,6 +316,11 @@ struct TilePlacement final {
 // Ordered explicit tile arrangement on a transparent canvas (the
 // renderTiles/renderTileStrip predecessor semantics): each entry blits
 // its source tile in order, pixel value zero stays transparent.
+[[nodiscard]] Result<raster::Image>
+render_tiles_image(std::span<const std::byte> character, std::span<const std::byte> palette,
+                   std::uint32_t width_tiles, std::uint32_t height_tiles,
+                   std::span<const TilePlacement> entries, bool backdrop = false);
+
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_tiles(std::span<const std::byte> character, std::span<const std::byte> palette,
              std::uint32_t width_tiles, std::uint32_t height_tiles,
@@ -262,17 +330,29 @@ render_tiles(std::span<const std::byte> character, std::span<const std::byte> pa
 // Tile arrangement over already-decoded tile bytes and palette colors:
 // the shared placement loop behind render_tiles, for callers that
 // extend the tile set or remap the palette before rendering.
+[[nodiscard]] Result<raster::Image>
+render_tile_arrangement_image(std::span<const std::byte> tiles, std::uint32_t depth,
+                              std::span<const PaletteColor> colors, std::uint32_t width_tiles,
+                              std::uint32_t height_tiles, std::span<const TilePlacement> entries,
+                              bool backdrop = false);
+
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
                         std::span<const PaletteColor> colors, std::uint32_t width_tiles,
                         std::uint32_t height_tiles, std::span<const TilePlacement> entries,
                         std::shared_ptr<storage::ByteAccounting> accounting, bool backdrop = false);
 
+[[nodiscard]] Result<raster::Image>
+render_tile_grid_image(std::span<const std::byte> character, std::span<const std::byte> palette,
+                       std::uint32_t first_tile, std::uint32_t columns, std::uint32_t rows,
+                       std::uint32_t palette_bank,
+                       const std::optional<PaletteRemap>& remap = std::nullopt);
+
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_tile_grid(std::span<const std::byte> character, std::span<const std::byte> palette,
                  std::uint32_t first_tile, std::uint32_t columns, std::uint32_t rows,
                  std::uint32_t palette_bank, std::shared_ptr<storage::ByteAccounting> accounting,
-                 std::optional<PaletteRemap> remap = std::nullopt);
+                 const std::optional<PaletteRemap>& remap = std::nullopt);
 
 struct ScreenEdit final {
     std::uint32_t index = 0;

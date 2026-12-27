@@ -81,6 +81,92 @@ Result<std::vector<const InputValue*>> request_sequence(const InputValue& value,
 
 } // namespace
 
+namespace {
+
+// emit.bytes accepts its payload as text at the request boundary;
+// rebuild it as an owned byte value so decode_operation sees the one
+// canonical shape. Every other operation decodes its tree as given.
+Result<DecodedOperation>
+decode_family_operation(const std::string& operation_name, const InputValue& sources,
+                        const InputValue& parameters, const InputValue& outputs,
+                        const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    if (operation_name == "emit.bytes" && sources.is_table()) {
+        const auto* source_bytes = request_field(sources, "bytes");
+        if (source_bytes != nullptr && source_bytes->is_string()) {
+            if (!request_exact_fields(sources, {"bytes"}))
+                return Result<DecodedOperation>::failure(
+                    Error{ErrorCode::invalid_input, "emit.bytes sources have extra fields"});
+            const std::string& text = source_bytes->as_string();
+            auto builder = storage::BufferBuilder::create(text.size(), accounting,
+                                                          storage::ByteCategory::prepared);
+            if (!builder)
+                return Result<DecodedOperation>::failure(builder.error());
+            auto appended = builder.value().append(std::as_bytes(std::span(text)));
+            if (!appended)
+                return Result<DecodedOperation>::failure(appended.error());
+            auto sealed = std::move(builder).value().seal();
+            if (!sealed)
+                return Result<DecodedOperation>::failure(sealed.error());
+            auto bytes = InputValue::bytes(std::move(sealed).value());
+            if (!bytes)
+                return Result<DecodedOperation>::failure(bytes.error());
+            std::vector<InputKey> keys;
+            keys.emplace_back(std::string("bytes"));
+            std::vector<InputValue> values;
+            values.push_back(std::move(bytes).value());
+            auto rebuilt = InputValue::table(std::move(keys), std::move(values));
+            if (!rebuilt)
+                return Result<DecodedOperation>::failure(rebuilt.error());
+            return decode_operation_with_digest(operation_name, rebuilt.value(), parameters,
+                                                outputs);
+        }
+        if (source_bytes != nullptr && source_bytes->is_bytes() &&
+            !source_bytes->as_bytes()->ensure_charge(accounting, storage::ByteCategory::prepared)) {
+            return Result<DecodedOperation>::failure(
+                Error{ErrorCode::overflow, "input byte accounting overflow"});
+        }
+    }
+    return decode_operation_with_digest(operation_name, sources, parameters, outputs);
+}
+
+Result<Family> decode_family(const InputValue* family,
+                             const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    if (!request_exact_fields(*family,
+                              {"name", "operation", "sources", "parameters", "outputs", "size"}))
+        return Result<Family>::failure(
+            Error{ErrorCode::invalid_input, "profile family has unknown or missing fields"});
+    auto name = request_string_field(*family, "name");
+    auto operation_name = request_string_field(*family, "operation");
+    auto size_name = request_string_field(*family, "size");
+    const auto* sources = request_field(*family, "sources");
+    const auto* parameters = request_field(*family, "parameters");
+    const auto* outputs = request_field(*family, "outputs");
+    if (!name || !operation_name || !size_name || sources == nullptr || parameters == nullptr ||
+        outputs == nullptr) {
+        return Result<Family>::failure(
+            Error{ErrorCode::invalid_input, "profile family fields are incomplete"});
+    }
+    auto decoded = decode_family_operation(operation_name.value(), *sources, *parameters, *outputs,
+                                           accounting);
+    if (!decoded)
+        return Result<Family>::failure(
+            Error{decoded.error().code, operation_name.value() + ": " + decoded.error().context});
+    JobSize size = JobSize::normal;
+    if (size_name.value() == "heavy")
+        size = JobSize::heavy;
+    else if (size_name.value() == "jumbo")
+        size = JobSize::jumbo;
+    else if (size_name.value() != "normal")
+        return Result<Family>::failure(
+            Error{ErrorCode::invalid_input, "profile family size is invalid"});
+    auto decoded_operation = std::move(decoded).value();
+    return Result<Family>::success(Family{std::move(name).value(),
+                                          std::move(decoded_operation.operation), size,
+                                          std::move(decoded_operation.digest)});
+}
+
+} // namespace
+
 Result<Profile> decode_profile(const InputValue& value,
                                const std::shared_ptr<storage::ByteAccounting>& accounting) {
     if (!request_exact_fields(value,
@@ -118,81 +204,10 @@ Result<Profile> decode_profile(const InputValue& value,
     std::vector<Family> decoded_families;
     decoded_families.reserve(family_values.value().size());
     for (const InputValue* family : family_values.value()) {
-        if (!request_exact_fields(
-                *family, {"name", "operation", "sources", "parameters", "outputs", "size"}))
-            return Result<Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family has unknown or missing fields"});
-        auto name = request_string_field(*family, "name");
-        auto operation_name = request_string_field(*family, "operation");
-        auto size_name = request_string_field(*family, "size");
-        const auto* sources = request_field(*family, "sources");
-        const auto* parameters = request_field(*family, "parameters");
-        const auto* outputs = request_field(*family, "outputs");
-        if (!name || !operation_name || !size_name || sources == nullptr || parameters == nullptr ||
-            outputs == nullptr) {
-            return Result<Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family fields are incomplete"});
-        }
-        Result<DecodedOperation> decoded = Result<DecodedOperation>::failure(
-            Error{ErrorCode::invalid_input, "profile operation input is invalid"});
-        if (operation_name.value() == "emit.bytes" && sources->is_table()) {
-            const auto* source_bytes = request_field(*sources, "bytes");
-            if (source_bytes != nullptr && source_bytes->is_string()) {
-                if (!request_exact_fields(*sources, {"bytes"}))
-                    return Result<Profile>::failure(
-                        Error{ErrorCode::invalid_input, "emit.bytes sources have extra fields"});
-                const std::string& text = source_bytes->as_string();
-                auto builder = storage::BufferBuilder::create(text.size(), accounting,
-                                                              storage::ByteCategory::prepared);
-                if (!builder)
-                    return Result<Profile>::failure(builder.error());
-                auto appended = builder.value().append(std::as_bytes(std::span(text)));
-                if (!appended)
-                    return Result<Profile>::failure(appended.error());
-                auto sealed = std::move(builder).value().seal();
-                if (!sealed)
-                    return Result<Profile>::failure(sealed.error());
-                auto bytes = InputValue::bytes(std::move(sealed).value());
-                if (!bytes)
-                    return Result<Profile>::failure(bytes.error());
-                std::vector<InputKey> keys;
-                keys.emplace_back(std::string("bytes"));
-                std::vector<InputValue> values;
-                values.push_back(std::move(bytes).value());
-                auto rebuilt = InputValue::table(std::move(keys), std::move(values));
-                if (!rebuilt)
-                    return Result<Profile>::failure(rebuilt.error());
-                decoded = decode_operation_with_digest(operation_name.value(), rebuilt.value(),
-                                                       *parameters, *outputs);
-            } else if (source_bytes != nullptr && source_bytes->is_bytes()) {
-                if (!source_bytes->as_bytes()->ensure_charge(accounting,
-                                                             storage::ByteCategory::prepared)) {
-                    return Result<Profile>::failure(
-                        Error{ErrorCode::overflow, "input byte accounting overflow"});
-                }
-                decoded = decode_operation_with_digest(operation_name.value(), *sources,
-                                                       *parameters, *outputs);
-            } else {
-                decoded = decode_operation_with_digest(operation_name.value(), *sources,
-                                                       *parameters, *outputs);
-            }
-        } else {
-            decoded = decode_operation_with_digest(operation_name.value(), *sources, *parameters,
-                                                   *outputs);
-        }
+        auto decoded = decode_family(family, accounting);
         if (!decoded)
-            return Result<Profile>::failure(Error{
-                decoded.error().code, operation_name.value() + ": " + decoded.error().context});
-        JobSize size = JobSize::normal;
-        if (size_name.value() == "heavy")
-            size = JobSize::heavy;
-        else if (size_name.value() == "jumbo")
-            size = JobSize::jumbo;
-        else if (size_name.value() != "normal")
-            return Result<Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family size is invalid"});
-        decoded_families.push_back(Family{name.value(), std::move(decoded).value().operation, size,
-                                          std::move(decoded).value().digest});
+            return Result<Profile>::failure(decoded.error());
+        decoded_families.push_back(std::move(decoded).value());
     }
     return Result<Profile>::success(Profile{
         std::move(version).value(), std::move(rom_sha1).value(), std::move(lua_digest).value(),

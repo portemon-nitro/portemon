@@ -22,6 +22,8 @@ extern "C" {
 #include "lua.h"
 }
 
+#include "runtime/src/bridge/lua_result_push.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -503,22 +505,7 @@ void push_result_metadata(lua_State* state, const producer::RasterIndexedHighlig
     lua_producer_detail::push_raster_indexed_highlights_metadata(state, result);
 }
 void push_result_metadata(lua_State* state, const producer::SplParticlesResult& spl) {
-    lua_createtable(state, 0, 4);
-    const int result = lua_gettop(state);
-    set_field(state, result, "emitters", spl.emitters);
-    set_field(state, result, "textures", spl.textures);
-    lua_createtable(state, lua_array_length(spl.texture_paths.size()), 0);
-    for (std::size_t index = 0; index < spl.texture_paths.size(); ++index) {
-        lua_pushlstring(state, spl.texture_paths[index].data(), spl.texture_paths[index].size());
-        lua_rawseti(state, -2, lua_array_index(index));
-    }
-    lua_setfield(state, result, "texturePaths");
-    lua_createtable(state, lua_array_length(spl.texture_sha1s.size()), 0);
-    for (std::size_t index = 0; index < spl.texture_sha1s.size(); ++index) {
-        lua_pushlstring(state, spl.texture_sha1s[index].data(), spl.texture_sha1s[index].size());
-        lua_rawseti(state, -2, lua_array_index(index));
-    }
-    lua_setfield(state, result, "textureSha1s");
+    lua_producer_detail::push_fields_table(state, spl);
 }
 void push_result_metadata(lua_State* state, const producer::PokemonCareCatalogResult& result) {
     lua_producer_detail::push_pokemon_care_catalog_metadata(state, result);
@@ -1434,12 +1421,17 @@ int source_ticket_take_source(lua_State* state) {
 // the raw allocation cannot leak across a Lua unwind.
 void push_runtime_data(lua_State* state, storage::ImmutableBuffer buffer) {
     struct Holder final {
+        explicit Holder(RuntimeData* holder_value) : value(holder_value) {}
         RuntimeData* value;
         ~Holder() {
             if (value != nullptr) {
                 value->release();
             }
         }
+        Holder(const Holder&) = delete;
+        Holder& operator=(const Holder&) = delete;
+        Holder(Holder&&) = delete;
+        Holder& operator=(Holder&&) = delete;
     };
     Holder holder{new RuntimeData(std::move(buffer))};
     love::luax_pushtype(state, holder.value);
@@ -1449,12 +1441,17 @@ void push_runtime_data(lua_State* state, storage::ImmutableBuffer buffer) {
 
 void push_runtime_data(lua_State* state, storage::StoredBlob stored) {
     struct Holder final {
+        explicit Holder(RuntimeData* holder_value) : value(holder_value) {}
         RuntimeData* value;
         ~Holder() {
             if (value != nullptr) {
                 value->release();
             }
         }
+        Holder(const Holder&) = delete;
+        Holder& operator=(const Holder&) = delete;
+        Holder(Holder&&) = delete;
+        Holder& operator=(Holder&&) = delete;
     };
     Holder holder{new RuntimeData(std::move(stored))};
     love::luax_pushtype(state, holder.value);
@@ -1517,703 +1514,6 @@ int inspection_ticket_status(lua_State* state) {
 
 int inspection_ticket_cancel(lua_State* state) {
     lua_pushboolean(state, check_inspection_ticket(state, 1)->value.cancel());
-    return 1;
-}
-
-int inspection_take_emit(lua_State* state, void* data) {
-    const auto& inspection = *static_cast<const rom::SourceInspectionResult*>(data);
-    const auto push_data = [state](const storage::ImmutableBuffer& data) {
-        push_runtime_data(state, data);
-    };
-    std::visit(
-        [state, &push_data](const auto& result) {
-            using T = std::decay_t<decltype(result)>;
-            if constexpr (std::is_same_v<T, rom::FileInspection>) {
-                lua_createtable(state, 0, 5);
-                const int output = lua_gettop(state);
-                push_data(result.bytes);
-                lua_setfield(state, output, "bytes");
-                lua_pushnumber(state, static_cast<lua_Number>(result.file_id));
-                lua_setfield(state, output, "fileId");
-                push_string_field(state, output, "magic", result.magic);
-                push_string_field(state, output, "sha1", result.sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.bytes->size()));
-                lua_setfield(state, output, "size");
-            } else if constexpr (std::is_same_v<T, rom::NarcInspection>) {
-                lua_createtable(state, 0, 3);
-                const int output = lua_gettop(state);
-                lua_pushnumber(state, static_cast<lua_Number>(result.file_id));
-                lua_setfield(state, output, "fileId");
-                lua_pushnumber(state, static_cast<lua_Number>(result.members.size()));
-                lua_setfield(state, output, "memberCount");
-                lua_createtable(state, lua_array_length(result.members.size()), 0);
-                for (std::size_t index = 0; index < result.members.size(); ++index) {
-                    const auto& member = result.members[index];
-                    lua_createtable(state, 0, 3);
-                    const int record = lua_gettop(state);
-                    lua_pushnumber(state, static_cast<lua_Number>(member.member_id));
-                    lua_setfield(state, record, "memberId");
-                    lua_pushnumber(state, static_cast<lua_Number>(member.offset));
-                    lua_setfield(state, record, "offset");
-                    lua_pushnumber(state, static_cast<lua_Number>(member.size));
-                    lua_setfield(state, record, "size");
-                    lua_rawseti(state, -2, lua_array_index(index));
-                }
-                lua_setfield(state, output, "members");
-            } else if constexpr (std::is_same_v<T, rom::MemberInspection>) {
-                lua_createtable(state, 0, 12);
-                const int output = lua_gettop(state);
-                lua_pushnumber(state, static_cast<lua_Number>(result.file_id));
-                lua_setfield(state, output, "fileId");
-                lua_pushnumber(state, static_cast<lua_Number>(result.member_id));
-                lua_setfield(state, output, "memberId");
-                lua_pushnumber(state, static_cast<lua_Number>(result.raw_size));
-                lua_setfield(state, output, "rawSize");
-                push_string_field(state, output, "rawSha1", result.raw_sha1);
-                push_string_field(state, output, "compression", result.compression);
-                if (result.compression_candidate)
-                    push_string_field(state, output, "compressionCandidate",
-                                      *result.compression_candidate);
-                if (result.decoded_size) {
-                    lua_pushnumber(state, static_cast<lua_Number>(*result.decoded_size));
-                    lua_setfield(state, output, "decodedSize");
-                }
-                if (result.decoded_sha1)
-                    push_string_field(state, output, "decodedSha1", *result.decoded_sha1);
-                push_string_field(state, output, "kind", result.kind);
-                push_string_field(state, output, "status", result.status);
-                if (result.error)
-                    push_string_field(state, output, "error", *result.error);
-                if (result.summary || result.nclr_summary || result.nscr_summary ||
-                    result.ncer_summary || result.nanr_summary || result.nsbtx_summary ||
-                    result.nsbmd_summary || result.nitro_animation_summary) {
-                    const int field_count = result.nscr_summary              ? 7
-                                            : result.nitro_animation_summary ? 4
-                                            : result.nsbmd_summary           ? 6
-                                            : result.nsbtx_summary           ? 2
-                                            : result.nanr_summary            ? 3
-                                            : result.ncer_summary            ? 2
-                                            : result.nclr_summary            ? 1
-                                                                             : 2;
-                    lua_createtable(state, 0, field_count);
-                    if (result.summary) {
-                        lua_pushnumber(state, static_cast<lua_Number>(result.summary->depth));
-                        lua_setfield(state, -2, "depth");
-                        lua_pushnumber(state, static_cast<lua_Number>(result.summary->tile_count));
-                        lua_setfield(state, -2, "tileCount");
-                    } else if (result.nclr_summary) {
-                        lua_pushnumber(state,
-                                       static_cast<lua_Number>(result.nclr_summary->color_count));
-                        lua_setfield(state, -2, "colorCount");
-                    } else if (result.nscr_summary) {
-                        const auto& summary = *result.nscr_summary;
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.width));
-                        lua_setfield(state, -2, "width");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.height));
-                        lua_setfield(state, -2, "height");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.entry_count));
-                        lua_setfield(state, -2, "entryCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.max_referenced_tile));
-                        lua_setfield(state, -2, "maxReferencedTile");
-                        lua_pushnumber(state,
-                                       static_cast<lua_Number>(summary.max_referenced_palette));
-                        lua_setfield(state, -2, "maxReferencedPalette");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.h_flip_count));
-                        lua_setfield(state, -2, "hFlipCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.v_flip_count));
-                        lua_setfield(state, -2, "vFlipCount");
-                    } else if (result.ncer_summary) {
-                        const auto& summary = *result.ncer_summary;
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.cell_count));
-                        lua_setfield(state, -2, "cellCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.object_count));
-                        lua_setfield(state, -2, "objectCount");
-                    } else if (result.nanr_summary) {
-                        const auto& summary = *result.nanr_summary;
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.animation_count));
-                        lua_setfield(state, -2, "animationCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.frame_count));
-                        lua_setfield(state, -2, "frameCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.total_duration));
-                        lua_setfield(state, -2, "totalDuration");
-                    } else if (result.nsbtx_summary) {
-                        const auto& summary = *result.nsbtx_summary;
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.texture_count));
-                        lua_setfield(state, -2, "textureCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.palette_count));
-                        lua_setfield(state, -2, "paletteCount");
-                    } else if (result.nsbmd_summary) {
-                        const auto& summary = *result.nsbmd_summary;
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.model_count));
-                        lua_setfield(state, -2, "modelCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.node_count));
-                        lua_setfield(state, -2, "nodeCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.material_count));
-                        lua_setfield(state, -2, "materialCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.shape_count));
-                        lua_setfield(state, -2, "shapeCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.total_vertices));
-                        lua_setfield(state, -2, "totalVertices");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.total_triangles));
-                        lua_setfield(state, -2, "totalTriangles");
-                    } else {
-                        const auto& summary = *result.nitro_animation_summary;
-                        push_string_field(state, -1, "format", summary.format);
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.animation_count));
-                        lua_setfield(state, -2, "animationCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.frame_count));
-                        lua_setfield(state, -2, "frameCount");
-                        lua_pushnumber(state, static_cast<lua_Number>(summary.target_count));
-                        lua_setfield(state, -2, "targetCount");
-                    }
-                    lua_setfield(state, output, "summary");
-                }
-            } else if constexpr (std::is_same_v<T, rom::MemberDetailInspection>) {
-                lua_createtable(state, 0, 16);
-                const int output = lua_gettop(state);
-                push_string_field(state, output, "compression", result.compression);
-                if (result.compression_candidate)
-                    push_string_field(state, output, "compressionCandidate",
-                                      *result.compression_candidate);
-                lua_pushnumber(state, static_cast<lua_Number>(result.file_id));
-                lua_setfield(state, output, "fileId");
-                push_string_field(state, output, "kind", result.kind);
-                lua_pushnumber(state, static_cast<lua_Number>(result.member_id));
-                lua_setfield(state, output, "memberId");
-                push_string_field(state, output, "narcPath", result.narc_path);
-                if (result.decoded_sha1)
-                    push_string_field(state, output, "decodedSha1", *result.decoded_sha1);
-                if (result.decoded_size) {
-                    lua_pushnumber(state, static_cast<lua_Number>(*result.decoded_size));
-                    lua_setfield(state, output, "decodedSize");
-                }
-                push_data(result.payload);
-                lua_setfield(state, output, "payload");
-                push_string_field(state, output, "payloadBasis", result.payload_basis);
-                push_string_field(state, output, "payloadSha1", result.payload_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.payload->size()));
-                lua_setfield(state, output, "payloadSize");
-                push_string_field(state, output, "rawSha1", result.raw_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.raw_size));
-                lua_setfield(state, output, "rawSize");
-                push_string_field(state, output, "status", result.status);
-                if (result.structure) {
-                    lua_createtable(state, 0, 3);
-                    lua_pushnumber(state, static_cast<lua_Number>(result.structure->depth));
-                    lua_setfield(state, -2, "depth");
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.structure->tile_byte_count));
-                    lua_setfield(state, -2, "tileByteCount");
-                    lua_pushnumber(state, static_cast<lua_Number>(result.structure->tile_count));
-                    lua_setfield(state, -2, "tileCount");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nclr_structure) {
-                    lua_createtable(state, 0, 2);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.nclr_structure->color_count));
-                    lua_setfield(state, structure, "colorCount");
-                    lua_createtable(state, lua_array_length(result.nclr_structure->colors.size()),
-                                    0);
-                    for (std::size_t index = 0; index < result.nclr_structure->colors.size();
-                         ++index) {
-                        const auto& color = result.nclr_structure->colors[index];
-                        lua_createtable(state, 0, 3);
-                        const int color_record = lua_gettop(state);
-                        lua_pushnumber(state, static_cast<lua_Number>(color[0]));
-                        lua_setfield(state, color_record, "r");
-                        lua_pushnumber(state, static_cast<lua_Number>(color[1]));
-                        lua_setfield(state, color_record, "g");
-                        lua_pushnumber(state, static_cast<lua_Number>(color[2]));
-                        lua_setfield(state, color_record, "b");
-                        lua_rawseti(state, -2, lua_array_index(index));
-                    }
-                    lua_setfield(state, structure, "colors");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nscr_structure) {
-                    lua_createtable(state, 0, 3);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state, static_cast<lua_Number>(result.nscr_structure->width));
-                    lua_setfield(state, structure, "width");
-                    lua_pushnumber(state, static_cast<lua_Number>(result.nscr_structure->height));
-                    lua_setfield(state, structure, "height");
-                    lua_createtable(state, lua_array_length(result.nscr_structure->entries.size()),
-                                    0);
-                    for (std::size_t index = 0; index < result.nscr_structure->entries.size();
-                         ++index) {
-                        const auto& entry = result.nscr_structure->entries[index];
-                        lua_createtable(state, 0, 4);
-                        const int entry_record = lua_gettop(state);
-                        lua_pushnumber(state, static_cast<lua_Number>(entry.tile));
-                        lua_setfield(state, entry_record, "tile");
-                        lua_pushnumber(state, static_cast<lua_Number>(entry.palette));
-                        lua_setfield(state, entry_record, "palette");
-                        lua_pushboolean(state, entry.flip_h);
-                        lua_setfield(state, entry_record, "flipH");
-                        lua_pushboolean(state, entry.flip_v);
-                        lua_setfield(state, entry_record, "flipV");
-                        lua_rawseti(state, -2, lua_array_index(index));
-                    }
-                    lua_setfield(state, structure, "entries");
-                    lua_setfield(state, output, "structure");
-                } else if (result.ncer_structure) {
-                    lua_createtable(state, 0, 2);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.ncer_structure->cell_count));
-                    lua_setfield(state, structure, "cellCount");
-                    lua_createtable(state, lua_array_length(result.ncer_structure->cells.size()),
-                                    0);
-                    for (std::size_t cell_index = 0;
-                         cell_index < result.ncer_structure->cells.size(); ++cell_index) {
-                        const auto& cell = result.ncer_structure->cells[cell_index];
-                        lua_createtable(state, 0, 2);
-                        const int cell_record = lua_gettop(state);
-                        lua_pushnumber(state, static_cast<lua_Number>(cell.objects.size()));
-                        lua_setfield(state, cell_record, "objectCount");
-                        lua_createtable(state, lua_array_length(cell.objects.size()), 0);
-                        for (std::size_t object_index = 0; object_index < cell.objects.size();
-                             ++object_index) {
-                            const auto& object = cell.objects[object_index];
-                            lua_createtable(state, 0, 10);
-                            const int object_record = lua_gettop(state);
-                            lua_pushnumber(state, static_cast<lua_Number>(object.x));
-                            lua_setfield(state, object_record, "x");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.y));
-                            lua_setfield(state, object_record, "y");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.tile));
-                            lua_setfield(state, object_record, "tile");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.palette));
-                            lua_setfield(state, object_record, "palette");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.shape));
-                            lua_setfield(state, object_record, "shape");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.size));
-                            lua_setfield(state, object_record, "size");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.width));
-                            lua_setfield(state, object_record, "width");
-                            lua_pushnumber(state, static_cast<lua_Number>(object.height));
-                            lua_setfield(state, object_record, "height");
-                            lua_pushboolean(state, object.flip_h);
-                            lua_setfield(state, object_record, "flipH");
-                            lua_pushboolean(state, object.flip_v);
-                            lua_setfield(state, object_record, "flipV");
-                            lua_rawseti(state, -2, lua_array_index(object_index));
-                        }
-                        lua_setfield(state, cell_record, "objects");
-                        lua_rawseti(state, -2, lua_array_index(cell_index));
-                    }
-                    lua_setfield(state, structure, "cells");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nanr_structure) {
-                    lua_createtable(state, 0, 2);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.nanr_structure->animation_count));
-                    lua_setfield(state, structure, "animationCount");
-                    lua_createtable(state,
-                                    lua_array_length(result.nanr_structure->animations.size()), 0);
-                    for (std::size_t animation_index = 0;
-                         animation_index < result.nanr_structure->animations.size();
-                         ++animation_index) {
-                        const auto& animation = result.nanr_structure->animations[animation_index];
-                        lua_createtable(state, 0, 5);
-                        const int animation_record = lua_gettop(state);
-                        lua_pushnumber(state, static_cast<lua_Number>(animation.frames.size()));
-                        lua_setfield(state, animation_record, "frameCount");
-                        lua_createtable(state, lua_array_length(animation.frames.size()), 0);
-                        for (std::size_t frame_index = 0; frame_index < animation.frames.size();
-                             ++frame_index) {
-                            const auto& frame = animation.frames[frame_index];
-                            lua_createtable(state, 0, 8);
-                            const int frame_record = lua_gettop(state);
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.cell));
-                            lua_setfield(state, frame_record, "cell");
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.duration));
-                            lua_setfield(state, frame_record, "duration");
-                            push_string_field(state, frame_record, "element", frame.element);
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.translate_x));
-                            lua_setfield(state, frame_record, "translateX");
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.translate_y));
-                            lua_setfield(state, frame_record, "translateY");
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.scale_x));
-                            lua_setfield(state, frame_record, "scaleX");
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.scale_y));
-                            lua_setfield(state, frame_record, "scaleY");
-                            lua_pushnumber(state, static_cast<lua_Number>(frame.rotation));
-                            lua_setfield(state, frame_record, "rotation");
-                            lua_rawseti(state, -2, lua_array_index(frame_index));
-                        }
-                        lua_setfield(state, animation_record, "frames");
-                        lua_pushnumber(state,
-                                       static_cast<lua_Number>(animation.loop_start_frame_index));
-                        lua_setfield(state, animation_record, "loopStartFrameIdx");
-                        push_string_field(state, animation_record, "playMode", animation.play_mode);
-                        lua_pushnumber(state, static_cast<lua_Number>(animation.total_duration));
-                        lua_setfield(state, animation_record, "totalDuration");
-                        lua_rawseti(state, -2, lua_array_index(animation_index));
-                    }
-                    lua_setfield(state, structure, "animations");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nsbtx_structure) {
-                    lua_createtable(state, 0, 4);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.nsbtx_structure->texture_count));
-                    lua_setfield(state, structure, "textureCount");
-                    lua_createtable(state,
-                                    lua_array_length(result.nsbtx_structure->textures.size()), 0);
-                    for (std::size_t index = 0; index < result.nsbtx_structure->textures.size();
-                         ++index) {
-                        const auto& texture = result.nsbtx_structure->textures[index];
-                        lua_createtable(state, 0, 11);
-                        const int record = lua_gettop(state);
-                        lua_pushboolean(state, texture.color0_transparent);
-                        lua_setfield(state, record, "color0Transparent");
-                        lua_pushnumber(state,
-                                       static_cast<lua_Number>(texture.coordinate_transform_mode));
-                        lua_setfield(state, record, "coordinateTransformMode");
-                        lua_pushnumber(state, static_cast<lua_Number>(texture.data_size));
-                        lua_setfield(state, record, "dataSize");
-                        lua_pushboolean(state, texture.flip_x);
-                        lua_setfield(state, record, "flipX");
-                        lua_pushboolean(state, texture.flip_y);
-                        lua_setfield(state, record, "flipY");
-                        lua_pushnumber(state, static_cast<lua_Number>(texture.format));
-                        lua_setfield(state, record, "format");
-                        lua_pushnumber(state, static_cast<lua_Number>(texture.height));
-                        lua_setfield(state, record, "height");
-                        push_string_field(state, record, "name", texture.name);
-                        lua_pushboolean(state, texture.repeat_x);
-                        lua_setfield(state, record, "repeatX");
-                        lua_pushboolean(state, texture.repeat_y);
-                        lua_setfield(state, record, "repeatY");
-                        lua_pushnumber(state, static_cast<lua_Number>(texture.width));
-                        lua_setfield(state, record, "width");
-                        lua_rawseti(state, -2, lua_array_index(index));
-                    }
-                    lua_setfield(state, structure, "textures");
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.nsbtx_structure->palette_count));
-                    lua_setfield(state, structure, "paletteCount");
-                    lua_createtable(state,
-                                    lua_array_length(result.nsbtx_structure->palettes.size()), 0);
-                    for (std::size_t index = 0; index < result.nsbtx_structure->palettes.size();
-                         ++index) {
-                        lua_createtable(state, 0, 1);
-                        push_string_field(state, -1, "name",
-                                          result.nsbtx_structure->palettes[index].name);
-                        lua_rawseti(state, -2, lua_array_index(index));
-                    }
-                    lua_setfield(state, structure, "palettes");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nsbmd_structure) {
-                    const auto push_bounds =
-                        [state](int output, std::string_view field,
-                                const rom::MemberDetailInspection::NsbmdBounds& bounds) {
-                            lua_createtable(state, 0, 2);
-                            const int record = lua_gettop(state);
-                            lua_createtable(state, 3, 0);
-                            for (std::size_t axis = 0; axis < 3; ++axis) {
-                                lua_pushnumber(state, static_cast<lua_Number>(bounds.min[axis]));
-                                lua_rawseti(state, -2, lua_array_index(axis));
-                            }
-                            lua_setfield(state, record, "min");
-                            lua_createtable(state, 3, 0);
-                            for (std::size_t axis = 0; axis < 3; ++axis) {
-                                lua_pushnumber(state, static_cast<lua_Number>(bounds.max[axis]));
-                                lua_rawseti(state, -2, lua_array_index(axis));
-                            }
-                            lua_setfield(state, record, "max");
-                            lua_setfield(state, output, std::string(field).c_str());
-                        };
-                    const auto push_associations = [state](const auto& associations) {
-                        lua_createtable(state, lua_array_length(associations.size()), 0);
-                        for (std::size_t index = 0; index < associations.size(); ++index) {
-                            const auto& association = associations[index];
-                            lua_createtable(state, 0, 2);
-                            const int record = lua_gettop(state);
-                            push_string_field(state, record, "name", association.name);
-                            lua_createtable(state, lua_array_length(association.materials.size()),
-                                            0);
-                            for (std::size_t material_index = 0;
-                                 material_index < association.materials.size(); ++material_index) {
-                                lua_pushnumber(state, static_cast<lua_Number>(
-                                                          association.materials[material_index]));
-                                lua_rawseti(state, -2, lua_array_index(material_index));
-                            }
-                            lua_setfield(state, record, "materials");
-                            lua_rawseti(state, -2, lua_array_index(index));
-                        }
-                    };
-                    lua_createtable(state, 0, 2);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state,
-                                   static_cast<lua_Number>(result.nsbmd_structure->model_count));
-                    lua_setfield(state, structure, "modelCount");
-                    lua_createtable(state, lua_array_length(result.nsbmd_structure->models.size()),
-                                    0);
-                    for (std::size_t model_index = 0;
-                         model_index < result.nsbmd_structure->models.size(); ++model_index) {
-                        const auto& model = result.nsbmd_structure->models[model_index];
-                        lua_createtable(state, 0, 8);
-                        const int model_record = lua_gettop(state);
-                        if (model.bounds)
-                            push_bounds(model_record, "bounds", *model.bounds);
-                        lua_pushnumber(state, static_cast<lua_Number>(model.index));
-                        lua_setfield(state, model_record, "index");
-                        push_string_field(state, model_record, "name", model.name);
-                        lua_createtable(state, lua_array_length(model.node_names.size()), 0);
-                        for (std::size_t index = 0; index < model.node_names.size(); ++index) {
-                            lua_pushlstring(state, model.node_names[index].data(),
-                                            model.node_names[index].size());
-                            lua_rawseti(state, -2, lua_array_index(index));
-                        }
-                        lua_setfield(state, model_record, "nodeNames");
-                        lua_createtable(state, lua_array_length(model.materials.size()), 0);
-                        for (std::size_t index = 0; index < model.materials.size(); ++index) {
-                            const auto& material = model.materials[index];
-                            lua_createtable(state, 0, 3);
-                            const int record = lua_gettop(state);
-                            push_string_field(state, record, "name", material.name);
-                            if (material.texture_name)
-                                push_string_field(state, record, "textureName",
-                                                  *material.texture_name);
-                            if (material.palette_name)
-                                push_string_field(state, record, "paletteName",
-                                                  *material.palette_name);
-                            lua_rawseti(state, -2, lua_array_index(index));
-                        }
-                        lua_setfield(state, model_record, "materials");
-                        lua_createtable(state, lua_array_length(model.shapes.size()), 0);
-                        for (std::size_t index = 0; index < model.shapes.size(); ++index) {
-                            const auto& shape = model.shapes[index];
-                            lua_createtable(state, 0, shape.bounds ? 5 : 4);
-                            const int record = lua_gettop(state);
-                            if (shape.bounds)
-                                push_bounds(record, "bounds", *shape.bounds);
-                            lua_pushnumber(state, static_cast<lua_Number>(shape.index));
-                            lua_setfield(state, record, "index");
-                            push_string_field(state, record, "name", shape.name);
-                            lua_pushnumber(state, static_cast<lua_Number>(shape.triangle_count));
-                            lua_setfield(state, record, "triangleCount");
-                            lua_pushnumber(state, static_cast<lua_Number>(shape.vertex_count));
-                            lua_setfield(state, record, "vertexCount");
-                            lua_rawseti(state, -2, lua_array_index(index));
-                        }
-                        lua_setfield(state, model_record, "shapes");
-                        push_associations(model.texture_associations);
-                        lua_setfield(state, model_record, "textureAssociations");
-                        push_associations(model.palette_associations);
-                        lua_setfield(state, model_record, "paletteAssociations");
-                        lua_rawseti(state, -2, lua_array_index(model_index));
-                    }
-                    lua_setfield(state, structure, "models");
-                    lua_setfield(state, output, "structure");
-                } else if (result.nitro_animation_structure) {
-                    lua_createtable(state, 0, 3);
-                    const int structure = lua_gettop(state);
-                    lua_pushnumber(state, static_cast<lua_Number>(
-                                              result.nitro_animation_structure->animation_count));
-                    lua_setfield(state, structure, "animationCount");
-                    lua_createtable(
-                        state,
-                        lua_array_length(result.nitro_animation_structure->animations.size()), 0);
-                    for (std::size_t index = 0;
-                         index < result.nitro_animation_structure->animations.size(); ++index) {
-                        const auto& animation = result.nitro_animation_structure->animations[index];
-                        lua_createtable(state, 0, 3);
-                        const int record = lua_gettop(state);
-                        lua_pushnumber(state, static_cast<lua_Number>(animation.frame_count));
-                        lua_setfield(state, record, "frameCount");
-                        push_string_field(state, record, "name", animation.name);
-                        lua_pushnumber(state, static_cast<lua_Number>(animation.target_count));
-                        lua_setfield(state, record, "targetCount");
-                        lua_rawseti(state, -2, lua_array_index(index));
-                    }
-                    lua_setfield(state, structure, "animations");
-                    push_string_field(state, structure, "format",
-                                      result.nitro_animation_structure->format);
-                    lua_setfield(state, output, "structure");
-                }
-            } else if constexpr (std::is_same_v<T, rom::CartridgeInspection>) {
-                lua_createtable(state, 0, 5);
-                const int output = lua_gettop(state);
-                const auto& header = result.header;
-                lua_createtable(state, 0, 18);
-                const int header_table = lua_gettop(state);
-                push_string_field(state, header_table, "title", header.title);
-                push_string_field(state, header_table, "gameCode", header.game_code);
-                push_string_field(state, header_table, "makerCode", header.maker_code);
-                lua_pushnumber(state, static_cast<lua_Number>(header.unit_code));
-                lua_setfield(state, header_table, "unitCode");
-                lua_pushnumber(state, static_cast<lua_Number>(header.device_capacity));
-                lua_setfield(state, header_table, "deviceCapacity");
-                lua_pushnumber(state, static_cast<lua_Number>(header.rom_version));
-                lua_setfield(state, header_table, "romVersion");
-                lua_pushnumber(state, static_cast<lua_Number>(header.flags));
-                lua_setfield(state, header_table, "flags");
-                const auto push_header_image = [state](int parent, const char* name,
-                                                       const rom::CartridgeImage& image) {
-                    lua_createtable(state, 0, 4);
-                    lua_pushnumber(state, static_cast<lua_Number>(image.offset));
-                    lua_setfield(state, -2, "offset");
-                    lua_pushnumber(state, static_cast<lua_Number>(image.entry_address));
-                    lua_setfield(state, -2, "entryAddress");
-                    lua_pushnumber(state, static_cast<lua_Number>(image.ram_address));
-                    lua_setfield(state, -2, "ramAddress");
-                    lua_pushnumber(state, static_cast<lua_Number>(image.size));
-                    lua_setfield(state, -2, "size");
-                    lua_setfield(state, parent, name);
-                };
-                push_header_image(header_table, "arm9", header.arm9);
-                push_header_image(header_table, "arm7", header.arm7);
-                const auto push_header_region = [state](int parent, const char* name,
-                                                        const rom::CartridgeRegion& region) {
-                    lua_createtable(state, 0, 2);
-                    lua_pushnumber(state, static_cast<lua_Number>(region.offset));
-                    lua_setfield(state, -2, "offset");
-                    lua_pushnumber(state, static_cast<lua_Number>(region.size));
-                    lua_setfield(state, -2, "size");
-                    lua_setfield(state, parent, name);
-                };
-                push_header_region(header_table, "fnt", header.fnt);
-                push_header_region(header_table, "fat", header.fat);
-                push_header_region(header_table, "arm9Overlays", header.arm9_overlays);
-                push_header_region(header_table, "arm7Overlays", header.arm7_overlays);
-                lua_pushnumber(state, static_cast<lua_Number>(header.banner_offset));
-                lua_setfield(state, header_table, "bannerOffset");
-                lua_pushnumber(state, static_cast<lua_Number>(header.used_rom_size));
-                lua_setfield(state, header_table, "usedRomSize");
-                lua_pushnumber(state, static_cast<lua_Number>(header.header_size));
-                lua_setfield(state, header_table, "headerSize");
-                lua_setfield(state, output, "header");
-
-                lua_createtable(state, lua_array_length(result.files.size()), 0);
-                for (std::size_t index = 0; index < result.files.size(); ++index) {
-                    const auto& file = result.files[index];
-                    lua_createtable(state, 0, file.overlay_id ? 6 : 5);
-                    const int record = lua_gettop(state);
-                    lua_pushnumber(state, static_cast<lua_Number>(file.file_id));
-                    lua_setfield(state, record, "fileId");
-                    push_string_field(state, record, "path", file.path);
-                    lua_pushnumber(state, static_cast<lua_Number>(file.offset));
-                    lua_setfield(state, record, "offset");
-                    lua_pushnumber(state, static_cast<lua_Number>(file.size));
-                    lua_setfield(state, record, "size");
-                    push_string_field(state, record, "kind", file.kind);
-                    if (file.overlay_id) {
-                        lua_pushnumber(state, static_cast<lua_Number>(*file.overlay_id));
-                        lua_setfield(state, record, "overlayId");
-                    }
-                    lua_rawseti(state, -2, lua_array_index(index));
-                }
-                lua_setfield(state, output, "files");
-
-                const auto push_overlays =
-                    [state, output](const char* name,
-                                    const std::vector<rom::CartridgeOverlay>& rows) {
-                        lua_createtable(state, lua_array_length(rows.size()), 0);
-                        for (std::size_t index = 0; index < rows.size(); ++index) {
-                            const auto& row = rows[index];
-                            lua_createtable(state, 0, 8);
-                            const int record = lua_gettop(state);
-                            lua_pushnumber(state, static_cast<lua_Number>(row.overlay_id));
-                            lua_setfield(state, record, "overlayId");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.file_id));
-                            lua_setfield(state, record, "fileId");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.ram_address));
-                            lua_setfield(state, record, "ramAddress");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.ram_size));
-                            lua_setfield(state, record, "ramSize");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.bss_size));
-                            lua_setfield(state, record, "bssSize");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.static_init_start));
-                            lua_setfield(state, record, "staticInitStart");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.static_init_end));
-                            lua_setfield(state, record, "staticInitEnd");
-                            lua_pushnumber(state, static_cast<lua_Number>(row.flags));
-                            lua_setfield(state, record, "flags");
-                            lua_rawseti(state, -2, lua_array_index(index));
-                        }
-                        lua_setfield(state, output, name);
-                    };
-                push_overlays("arm9Overlays", result.arm9_overlays);
-                push_overlays("arm7Overlays", result.arm7_overlays);
-                const auto& version = result.version_info;
-                lua_createtable(state, 0, 6);
-                push_string_field(state, -1, "id", version.id);
-                push_string_field(state, -1, "label", version.label);
-                push_string_field(state, -1, "displayName", version.display_name);
-                push_string_field(state, -1, "sha1", version.sha1);
-                push_string_field(state, -1, "gameCode", version.game_code);
-                lua_pushnumber(state, static_cast<lua_Number>(version.expected_size));
-                lua_setfield(state, -2, "expectedSize");
-                lua_setfield(state, output, "versionInfo");
-            } else if constexpr (std::is_same_v<T, rom::OverlayInspection>) {
-                lua_createtable(state, 0, 10);
-                const int output = lua_gettop(state);
-                push_data(result.bytes);
-                lua_setfield(state, output, "bytes");
-                push_string_field(state, output, "decodedSha1", result.decoded_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.decoded_size));
-                lua_setfield(state, output, "decodedSize");
-                push_string_field(state, output, "id",
-                                  result.cpu + "-overlay:" + std::to_string(result.overlay_id));
-                push_string_field(state, output, "kind", result.cpu + "-overlay");
-                push_string_field(state, output, "normalization", result.normalization);
-                lua_pushnumber(state, static_cast<lua_Number>(result.ram_address));
-                lua_setfield(state, output, "ramAddress");
-                push_string_field(state, output, "rawSha1", result.raw_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.raw_size));
-                lua_setfield(state, output, "rawSize");
-                lua_createtable(state, 0, 12);
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.bss_size));
-                lua_setfield(state, -2, "bssSize");
-                lua_pushboolean(state, result.record.compressed ? 1 : 0);
-                lua_setfield(state, -2, "isCompressed");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.compressed_size));
-                lua_setfield(state, -2, "compressedSize");
-                push_string_field(state, -1, "cpu", result.cpu);
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.file_id));
-                lua_setfield(state, -2, "fileId");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.flags));
-                lua_setfield(state, -2, "flags");
-                lua_pushnumber(state, static_cast<lua_Number>(result.overlay_id));
-                lua_setfield(state, -2, "overlayId");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.ram_address));
-                lua_setfield(state, -2, "ramAddress");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.ram_size));
-                lua_setfield(state, -2, "ramSize");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.static_init_end));
-                lua_setfield(state, -2, "staticInitEnd");
-                lua_pushnumber(state, static_cast<lua_Number>(result.record.static_init_start));
-                lua_setfield(state, -2, "staticInitStart");
-                lua_setfield(state, output, "source");
-            } else if constexpr (std::is_same_v<T, rom::Arm9Inspection>) {
-                lua_createtable(state, 0, 10);
-                const int output = lua_gettop(state);
-                push_data(result.bytes);
-                lua_setfield(state, output, "bytes");
-                push_string_field(state, output, "decodedSha1", result.decoded_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.decoded_size));
-                lua_setfield(state, output, "decodedSize");
-                push_string_field(state, output, "id", "arm9-main");
-                push_string_field(state, output, "kind", "arm9-main");
-                push_string_field(state, output, "normalization", result.normalization);
-                lua_pushnumber(state, static_cast<lua_Number>(result.ram_address));
-                lua_setfield(state, output, "ramAddress");
-                push_string_field(state, output, "rawSha1", result.raw_sha1);
-                lua_pushnumber(state, static_cast<lua_Number>(result.raw_size));
-                lua_setfield(state, output, "rawSize");
-                lua_createtable(state, 0, 2);
-                lua_pushnumber(state, static_cast<lua_Number>(result.entry_address));
-                lua_setfield(state, -2, "entryAddress");
-                lua_pushnumber(state, static_cast<lua_Number>(result.source_offset));
-                lua_setfield(state, -2, "offset");
-                lua_setfield(state, output, "source");
-            }
-        },
-        inspection.value);
     return 1;
 }
 
@@ -2427,6 +1727,153 @@ int staged_producer_call(lua_State* state, const char* metatable_name, MakeValue
     return 1;
 }
 
+bool valid_source_admission_shape(const producer::InputValue& input_value, bool located,
+                                  bool has_zip_entry) {
+    if (located) {
+        return has_zip_entry
+                   ? producer::operation_detail::exact_fields(
+                         input_value, {"kind", "locator", "displayName", "format", "zipEntry"})
+                   : producer::operation_detail::exact_fields(
+                         input_value, {"kind", "locator", "displayName", "format"});
+    }
+    return has_zip_entry ? producer::operation_detail::exact_fields(
+                               input_value, {"kind", "data", "displayName", "format", "zipEntry"})
+                         : producer::operation_detail::exact_fields(
+                               input_value, {"kind", "data", "displayName", "format"});
+}
+
+bool valid_source_admission_fields(const producer::InputValue* kind,
+                                   const producer::InputValue* data,
+                                   const producer::InputValue* display_name,
+                                   const producer::InputValue* format,
+                                   const producer::InputValue* zip_entry_value, bool located,
+                                   bool has_zip_entry) {
+    return !(kind == nullptr || !kind->is_string() ||
+             kind->as_string() != (located ? "located" : "bytes") || data == nullptr ||
+             (!located && !data->is_string() && !data->is_bytes()) ||
+             (located && !data->is_table()) || display_name == nullptr ||
+             !display_name->is_string() || display_name->as_string().empty() || format == nullptr ||
+             !format->is_string() ||
+             (format->as_string() != "nds" && format->as_string() != "zip") ||
+             (has_zip_entry && (zip_entry_value == nullptr || !zip_entry_value->is_string())) ||
+             (format->as_string() == "nds" && has_zip_entry));
+}
+
+Result<std::optional<producer::SourceInput>> parse_source_locator(const producer::InputValue& data,
+                                                                  bool has_dropped_file) {
+    using ResultT = Result<std::optional<producer::SourceInput>>;
+    auto locator_kind = string_field(data, "kind");
+    if (!locator_kind) {
+        return ResultT::failure(Error{ErrorCode::invalid_input, "source locator kind is invalid"});
+    }
+    if (locator_kind.value() == "external_path" &&
+        producer::operation_detail::exact_fields(data, {"kind", "path"})) {
+        auto path = string_field(data, "path");
+        if (!path || path.value().empty()) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "external source path is invalid"});
+        }
+        return ResultT::success(producer::ExternalPath{path.value()});
+    }
+    if (locator_kind.value() == "owned_temporary" &&
+        producer::operation_detail::exact_fields(data, {"kind", "relativePath"})) {
+        auto path = string_field(data, "relativePath");
+        if (!path || path.value().empty()) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "owned temporary source path is invalid"});
+        }
+        return ResultT::success(producer::OwnedTemporary{path.value()});
+    }
+    if (locator_kind.value() == "managed_archive" &&
+        producer::operation_detail::exact_fields(data, {"kind", "relativePath"})) {
+        auto path = string_field(data, "relativePath");
+        if (!path || path.value().empty()) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "managed archive source path is invalid"});
+        }
+        return ResultT::success(producer::ManagedArchive{path.value()});
+    }
+    if (locator_kind.value() == "dropped_file" &&
+        producer::operation_detail::exact_fields(data, {"kind", "file"}) && has_dropped_file) {
+        return ResultT::success(producer::DroppedFile{});
+    }
+    return ResultT::failure(
+        Error{ErrorCode::invalid_input, "source locator kind or fields are unsupported"});
+}
+
+Result<storage::ImmutableBuffer> read_source_bytes(ProducerUserdata* userdata,
+                                                   const producer::InputValue& data) {
+    using ResultT = Result<storage::ImmutableBuffer>;
+    if (data.is_bytes()) {
+        const auto& bytes = data.as_bytes();
+        if (!bytes->ensure_charge(userdata->value->accounting(), storage::ByteCategory::source)) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "input byte accounting overflow"});
+        }
+        return ResultT::success(bytes);
+    }
+    const std::string& text = data.as_string();
+    auto builder = storage::BufferBuilder::create(text.size(), userdata->value->accounting(),
+                                                  storage::ByteCategory::source);
+    if (!builder) {
+        return ResultT::failure(builder.error());
+    }
+    auto appended = builder.value().append(std::as_bytes(std::span(text)));
+    if (!appended) {
+        return ResultT::failure(appended.error());
+    }
+    auto sealed = std::move(builder).value().seal();
+    if (!sealed) {
+        return ResultT::failure(sealed.error());
+    }
+    return ResultT::success(std::move(sealed).value());
+}
+
+Result<std::vector<rom::CartridgeVersion>>
+parse_source_catalog(const producer::InputValue& catalog_value) {
+    using ResultT = Result<std::vector<rom::CartridgeVersion>>;
+    const auto& catalog_table = catalog_value.as_table();
+    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
+    ordered.reserve(catalog_table.keys.size());
+    for (std::size_t index = 0; index < catalog_table.keys.size(); ++index) {
+        const auto* position = std::get_if<std::int64_t>(&catalog_table.keys[index]);
+        if (position == nullptr || *position <= 0) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "source catalog must be a dense sequence"});
+        }
+        ordered.emplace_back(*position, &catalog_table.values[index]);
+    }
+    std::sort(ordered.begin(), ordered.end(),
+              [](const auto& left, const auto& right) { return left.first < right.first; });
+    std::vector<rom::CartridgeVersion> catalog;
+    catalog.reserve(ordered.size());
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+        if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
+            !producer::operation_detail::exact_fields(
+                *ordered[index].second,
+                {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "source catalog record is invalid"});
+        }
+        const auto& record = *ordered[index].second;
+        auto id = string_field(record, "id");
+        auto sha1 = string_field(record, "sha1");
+        auto game_code = string_field(record, "gameCode");
+        auto expected_size = integer_field(record, "expectedSize");
+        const auto* label = field(record, "label");
+        const auto* edition_name = field(record, "displayName");
+        if (!id || !sha1 || !game_code || !expected_size || label == nullptr ||
+            !label->is_string() || edition_name == nullptr || !edition_name->is_string()) {
+            return ResultT::failure(
+                Error{ErrorCode::invalid_input, "source catalog record is incomplete"});
+        }
+        catalog.push_back(rom::CartridgeVersion{id.value(), sha1.value(), game_code.value(),
+                                                expected_size.value(), label->as_string(),
+                                                edition_name->as_string()});
+    }
+    return ResultT::success(std::move(catalog));
+}
+
 Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* userdata,
                                                            lua_State* state,
                                                            const char* expected_version_text) {
@@ -2444,17 +1891,7 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
     const auto* input_kind = field(input_value, "kind");
     const bool located =
         input_kind != nullptr && input_kind->is_string() && input_kind->as_string() == "located";
-    const bool valid_shape =
-        located ? (has_zip_entry
-                       ? producer::operation_detail::exact_fields(
-                             input_value, {"kind", "locator", "displayName", "format", "zipEntry"})
-                       : producer::operation_detail::exact_fields(
-                             input_value, {"kind", "locator", "displayName", "format"}))
-                : (has_zip_entry
-                       ? producer::operation_detail::exact_fields(
-                             input_value, {"kind", "data", "displayName", "format", "zipEntry"})
-                       : producer::operation_detail::exact_fields(
-                             input_value, {"kind", "data", "displayName", "format"}));
+    const bool valid_shape = valid_source_admission_shape(input_value, located, has_zip_entry);
     if (!valid_shape || !catalog_value.value().is_table()) {
         return return_failure(
             Error{ErrorCode::invalid_input, "source admission input or catalog is malformed"});
@@ -2464,142 +1901,53 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
     const auto* display_name = field(input_value, "displayName");
     const auto* format = field(input_value, "format");
     const auto* zip_entry_value = field(input_value, "zipEntry");
-    if (kind == nullptr || !kind->is_string() ||
-        kind->as_string() != (located ? "located" : "bytes") || data == nullptr ||
-        (!located && !data->is_string() && !data->is_bytes()) || (located && !data->is_table()) ||
-        display_name == nullptr || !display_name->is_string() ||
-        display_name->as_string().empty() || format == nullptr || !format->is_string() ||
-        (format->as_string() != "nds" && format->as_string() != "zip") ||
-        (has_zip_entry && (zip_entry_value == nullptr || !zip_entry_value->is_string())) ||
-        (format->as_string() == "nds" && has_zip_entry)) {
+    if (!valid_source_admission_fields(kind, data, display_name, format, zip_entry_value, located,
+                                       has_zip_entry)) {
         return return_failure(Error{ErrorCode::invalid_input, "source admission input is invalid"});
     }
-
     storage::ImmutableBuffer source_bytes;
     std::optional<producer::SourceInput> source_input;
     if (located) {
-        auto locator_kind = string_field(*data, "kind");
-        if (!locator_kind) {
-            return return_failure(
-                Error{ErrorCode::invalid_input, "source locator kind is invalid"});
+        auto parsed_locator = parse_source_locator(*data, source_argument.dropped_file != nullptr);
+        if (!parsed_locator) {
+            return return_failure(parsed_locator.error());
         }
-        if (locator_kind.value() == "external_path" &&
-            producer::operation_detail::exact_fields(*data, {"kind", "path"})) {
-            auto path = string_field(*data, "path");
-            if (!path || path.value().empty()) {
-                return return_failure(
-                    Error{ErrorCode::invalid_input, "external source path is invalid"});
-            }
-            source_input = producer::ExternalPath{path.value()};
-        } else if (locator_kind.value() == "owned_temporary" &&
-                   producer::operation_detail::exact_fields(*data, {"kind", "relativePath"})) {
-            auto path = string_field(*data, "relativePath");
-            if (!path || path.value().empty()) {
-                return return_failure(
-                    Error{ErrorCode::invalid_input, "owned temporary source path is invalid"});
-            }
-            source_input = producer::OwnedTemporary{path.value()};
-        } else if (locator_kind.value() == "managed_archive" &&
-                   producer::operation_detail::exact_fields(*data, {"kind", "relativePath"})) {
-            auto path = string_field(*data, "relativePath");
-            if (!path || path.value().empty()) {
-                return return_failure(
-                    Error{ErrorCode::invalid_input, "managed archive source path is invalid"});
-            }
-            source_input = producer::ManagedArchive{path.value()};
-        } else if (locator_kind.value() == "dropped_file" &&
-                   producer::operation_detail::exact_fields(*data, {"kind", "file"}) &&
-                   source_argument.dropped_file != nullptr) {
-            source_input = producer::DroppedFile{};
-        } else {
-            {
-                return return_failure(Error{ErrorCode::invalid_input,
-                                            "source locator kind or fields are unsupported"});
-            }
-        }
-    } else if (data->is_bytes()) {
-        source_bytes = data->as_bytes();
-        if (!source_bytes->ensure_charge(userdata->value->accounting(),
-                                         storage::ByteCategory::source)) {
-            return return_failure(
-                Error{ErrorCode::invalid_input, "input byte accounting overflow"});
-        }
+        source_input = std::move(parsed_locator).value();
     } else {
-        const std::string& text = data->as_string();
-        auto builder = storage::BufferBuilder::create(text.size(), userdata->value->accounting(),
-                                                      storage::ByteCategory::source);
-        if (!builder) {
-            return return_failure(builder.error());
+        auto parsed_bytes = read_source_bytes(userdata, *data);
+        if (!parsed_bytes) {
+            return return_failure(parsed_bytes.error());
         }
-        auto appended = builder.value().append(std::as_bytes(std::span(text)));
-        if (!appended) {
-            return return_failure(appended.error());
-        }
-        auto sealed = std::move(builder).value().seal();
-        if (!sealed) {
-            return return_failure(sealed.error());
-        }
-        source_bytes = std::move(sealed).value();
+        source_bytes = std::move(parsed_bytes).value();
     }
-
-    const auto& catalog_table = catalog_value.value().as_table();
-    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
-    ordered.reserve(catalog_table.keys.size());
-    for (std::size_t index = 0; index < catalog_table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&catalog_table.keys[index]);
-        if (position == nullptr || *position <= 0) {
-            return return_failure(
-                Error{ErrorCode::invalid_input, "source catalog must be a dense sequence"});
-        }
-        ordered.emplace_back(*position, &catalog_table.values[index]);
+    auto parsed_catalog = parse_source_catalog(catalog_value.value());
+    if (!parsed_catalog) {
+        return return_failure(parsed_catalog.error());
     }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    std::vector<rom::CartridgeVersion> catalog;
-    catalog.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
-            !producer::operation_detail::exact_fields(
-                *ordered[index].second,
-                {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
-            return return_failure(
-                Error{ErrorCode::invalid_input, "source catalog record is invalid"});
-        }
-        const auto& record = *ordered[index].second;
-        auto id = string_field(record, "id");
-        auto sha1 = string_field(record, "sha1");
-        auto game_code = string_field(record, "gameCode");
-        auto expected_size = integer_field(record, "expectedSize");
-        const auto* label = field(record, "label");
-        const auto* edition_name = field(record, "displayName");
-        if (!id || !sha1 || !game_code || !expected_size || label == nullptr ||
-            !label->is_string() || edition_name == nullptr || !edition_name->is_string()) {
-            return return_failure(
-                Error{ErrorCode::invalid_input, "source catalog record is incomplete"});
-        }
-        catalog.push_back(rom::CartridgeVersion{id.value(), sha1.value(), game_code.value(),
-                                                expected_size.value(), label->as_string(),
-                                                edition_name->as_string()});
-    }
+    std::vector<rom::CartridgeVersion> catalog = std::move(parsed_catalog).value();
     std::optional<std::string> expected_version_id;
     if (expected_version_text != nullptr && expected_version_text[0] != '\0')
         expected_version_id = expected_version_text;
     if (source_argument.dropped_file != nullptr) {
         source_input = producer::DroppedFile{retain_dropped_file(source_argument.dropped_file)};
     }
-    auto ticket =
-        located ? userdata->value->begin_source(
-                      std::move(*source_input), std::move(catalog), std::move(expected_version_id),
-                      display_name->as_string(), format->as_string(),
-                      zip_entry_value == nullptr
-                          ? std::nullopt
-                          : std::optional<std::string>(zip_entry_value->as_string()))
-                : userdata->value->begin_source(
-                      std::move(source_bytes), std::move(catalog), std::move(expected_version_id),
-                      display_name->as_string(), format->as_string(),
-                      zip_entry_value == nullptr
-                          ? std::nullopt
-                          : std::optional<std::string>(zip_entry_value->as_string()));
+    auto ticket = [&]() -> Result<producer::SourceTicket> {
+        std::optional<std::string> zip_entry =
+            zip_entry_value == nullptr ? std::nullopt
+                                       : std::optional<std::string>(zip_entry_value->as_string());
+        if (!located) {
+            return userdata->value->begin_source(
+                std::move(source_bytes), std::move(catalog), std::move(expected_version_id),
+                display_name->as_string(), format->as_string(), std::move(zip_entry));
+        }
+        if (!source_input) {
+            return Result<producer::SourceTicket>::failure(
+                Error{ErrorCode::invalid_input, "source locator is missing"});
+        }
+        return userdata->value->begin_source(
+            std::move(source_input).value(), std::move(catalog), std::move(expected_version_id),
+            display_name->as_string(), format->as_string(), std::move(zip_entry));
+    }();
     if (!ticket)
         return return_failure(ticket.error());
     return Result<producer::SourceTicket>::success(std::move(ticket).value());

@@ -1,5 +1,6 @@
 // Native mon personal-record projection, compared with MonCatalogCompiler.
 #include "runtime/src/producer/model/catalog.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <array>

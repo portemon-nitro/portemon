@@ -40,6 +40,283 @@ LiteralValue light_record(std::vector<std::pair<std::string, LiteralValue>> fiel
     return LiteralValue{LiteralValue::TableOwner(std::move(table))};
 }
 
+Result<std::int16_t> bdhc_signed16(const codec::Reader& reader, std::size_t offset) {
+    const auto raw = reader.u16le(offset);
+    if (!raw)
+        return Result<std::int16_t>::failure(raw.error());
+    return Result<std::int16_t>::success(std::bit_cast<std::int16_t>(raw.value()));
+}
+
+Result<std::int32_t> bdhc_signed32(const codec::Reader& reader, std::size_t offset) {
+    const auto raw = reader.u32le(offset);
+    if (!raw)
+        return Result<std::int32_t>::failure(raw.error());
+    return Result<std::int32_t>::success(std::bit_cast<std::int32_t>(raw.value()));
+}
+
+Result<BdhcSlope> bdhc_read_normal(const codec::Reader& reader, std::size_t index,
+                                   std::size_t offset) {
+    const auto x_raw = bdhc_signed32(reader, offset);
+    const auto y_raw = bdhc_signed32(reader, offset + 4U);
+    const auto z_raw = bdhc_signed32(reader, offset + 8U);
+    if (!x_raw || !y_raw || !z_raw)
+        return Result<BdhcSlope>::failure(
+            Error{ErrorCode::invalid_input, "BDHC_SLOPE_OUT_OF_BOUNDS"});
+    const double x = static_cast<double>(x_raw.value());
+    const double y = static_cast<double>(y_raw.value());
+    const double z = static_cast<double>(z_raw.value());
+    const double length = std::sqrt(x * x + y * y + z * z);
+    if (length == 0.0)
+        return Result<BdhcSlope>::failure(Error{ErrorCode::invalid_input, "BDHC_NORMAL_ZERO"});
+    return Result<BdhcSlope>::success(BdhcSlope{static_cast<std::uint16_t>(index),
+                                                x_raw.value(),
+                                                y_raw.value(),
+                                                z_raw.value(),
+                                                {x / length, y / length, z / length}});
+}
+
+bool bdhc_index_valid(std::uint16_t index, std::size_t count) {
+    return static_cast<std::size_t>(index) < count;
+}
+Result<std::vector<std::vector<std::int32_t>>> parse_light_profile_lines(std::string_view text) {
+    std::vector<std::vector<std::int32_t>> lines;
+    std::size_t start = 0;
+    bool saw_eof = false;
+    while (start <= text.size()) {
+        const std::size_t end = text.find('\n', start);
+        std::string_view line(text.data() + start,
+                              (end == std::string::npos ? text.size() : end) - start);
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        if (line == "EOF") {
+            saw_eof = true;
+            break;
+        }
+        std::vector<std::int32_t> values;
+        std::size_t cursor = 0;
+        while (cursor < line.size()) {
+            const std::size_t comma = line.find(',', cursor);
+            const std::size_t length =
+                (comma == std::string_view::npos ? line.size() : comma) - cursor;
+            if (length != 0) {
+                std::int32_t value = 0;
+                const char* first = line.data() + cursor;
+                const auto parsed = std::from_chars(first, first + length, value);
+                if (parsed.ec != std::errc{} || parsed.ptr != first + length)
+                    return Result<std::vector<std::vector<std::int32_t>>>::failure(
+                        invalid_light("field light profile contains invalid integer"));
+                values.push_back(value);
+            }
+            if (comma == std::string_view::npos)
+                break;
+            cursor = comma + 1;
+        }
+        if (!values.empty())
+            lines.push_back(std::move(values));
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+    if (!saw_eof)
+        return Result<std::vector<std::vector<std::int32_t>>>::failure(
+            invalid_light("field light profile has no EOF record"));
+    if (lines.empty() || lines.size() % 9 != 0)
+        return Result<std::vector<std::vector<std::int32_t>>>::failure(
+            invalid_light("field light profile has incomplete records"));
+    return Result<std::vector<std::vector<std::int32_t>>>::success(std::move(lines));
+}
+
+Result<LiteralValue>
+assemble_light_profile_records(const std::vector<std::vector<std::int32_t>>& lines) {
+    std::vector<LiteralValue> records;
+    std::int32_t last_threshold = -1;
+    for (std::size_t base = 0; base < lines.size(); base += 9) {
+        if (lines[base].size() != 1 || lines[base][0] < 0 || lines[base][0] > 43200 ||
+            lines[base][0] <= last_threshold)
+            return Result<LiteralValue>::failure(
+                invalid_light("field light threshold is malformed"));
+        last_threshold = lines[base][0];
+        std::vector<LiteralValue> lights;
+        std::vector<LiteralValue> colors;
+        std::uint32_t enabled_mask = 0;
+        for (std::size_t slot = 0; slot < 4; ++slot) {
+            const auto& values = lines[base + 1 + slot];
+            if (values.size() != 7 || values[0] < 0 || values[0] > 1)
+                return Result<LiteralValue>::failure(
+                    invalid_light("field light slot is malformed"));
+            for (std::size_t i = 1; i < 4; ++i)
+                if (values[i] < 0 || values[i] > 31)
+                    return Result<LiteralValue>::failure(
+                        invalid_light("field light color is out of range"));
+            for (std::size_t i = 4; i < 7; ++i)
+                if (values[i] < -4096 || values[i] > 4096)
+                    return Result<LiteralValue>::failure(
+                        invalid_light("field light vector is out of range"));
+            lights.push_back(light_record(
+                {{"enabled", light_boolean(values[0] == 1)},
+                 {"colorRgb555", light_number(static_cast<std::uint32_t>(
+                                     values[1] + values[2] * 32 + values[3] * 1024))},
+                 {"vectorFx12", light_array({light_number(static_cast<double>(values[4])),
+                                             light_number(static_cast<double>(values[5])),
+                                             light_number(static_cast<double>(values[6]))})}}));
+            if (values[0] != 0)
+                enabled_mask |= std::uint32_t{1} << slot;
+        }
+        for (std::size_t color = 0; color < 4; ++color) {
+            const auto& values = lines[base + 5 + color];
+            if (values.size() != 3 ||
+                std::any_of(values.begin(), values.end(),
+                            [](std::int32_t value) { return value < 0 || value > 31; }))
+                return Result<LiteralValue>::failure(
+                    invalid_light("field light material color is malformed"));
+            colors.push_back(light_number(
+                static_cast<std::uint32_t>(values[0] + values[1] * 32 + values[2] * 1024)));
+        }
+        records.push_back(light_record(
+            {{"endHalfSeconds", light_number(static_cast<std::uint32_t>(lines[base][0]))},
+             {"enabledLightMask", light_number(enabled_mask)},
+             {"lights", light_array(std::move(lights))},
+             {"diffuseRgb555", colors[0]},
+             {"ambientRgb555", colors[1]},
+             {"specularRgb555", colors[2]},
+             {"emissionRgb555", colors[3]}}));
+    }
+    return Result<LiteralValue>::success(light_array(std::move(records)));
+}
+
+Result<std::monostate> decode_bdhc_points(const codec::Reader& reader, std::size_t points_offset,
+                                          std::uint16_t point_count, BdhcData& data) {
+    constexpr std::size_t point_size = 0x08;
+    constexpr std::int32_t center = 16;
+    data.points.reserve(point_count);
+    for (std::size_t index = 0; index < point_count; ++index) {
+        const std::size_t offset = points_offset + index * point_size;
+        const auto raw0 = reader.u16le(offset);
+        const auto x = bdhc_signed16(reader, offset + 2U);
+        const auto raw4 = reader.u16le(offset + 4U);
+        const auto z = bdhc_signed16(reader, offset + 6U);
+        if (!raw0 || !x || !raw4 || !z)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_POINT_OUT_OF_BOUNDS"});
+        data.points.push_back(BdhcPoint{static_cast<std::uint16_t>(index), raw0.value(), x.value(),
+                                        raw4.value(), z.value(),
+                                        static_cast<std::int32_t>(x.value()) + center,
+                                        static_cast<std::int32_t>(z.value()) + center});
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> decode_bdhc_slopes(const codec::Reader& reader, std::size_t slopes_offset,
+                                          std::size_t slope_count, BdhcData& data) {
+    data.slopes.reserve(slope_count);
+    constexpr std::size_t slope_size = 0x0c;
+    for (std::size_t index = 0; index < slope_count; ++index) {
+        auto slope = bdhc_read_normal(reader, index, slopes_offset + index * slope_size);
+        if (!slope)
+            return Result<std::monostate>::failure(slope.error());
+        data.slopes.push_back(slope.value());
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> decode_bdhc_heights(const codec::Reader& reader, std::size_t heights_offset,
+                                           std::size_t height_count, BdhcData& data) {
+    data.heights.reserve(height_count);
+    constexpr std::size_t height_size = 0x04;
+    constexpr double height_scale = 65536.0;
+    for (std::size_t index = 0; index < height_count; ++index) {
+        const auto raw = bdhc_signed32(reader, heights_offset + index * height_size);
+        if (!raw)
+            return Result<std::monostate>::failure(raw.error());
+        data.heights.push_back(BdhcHeight{static_cast<std::uint16_t>(index), raw.value(),
+                                          -static_cast<double>(raw.value()) / height_scale});
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> decode_bdhc_plates(const codec::Reader& reader, std::size_t plates_offset,
+                                          std::size_t plate_count, BdhcData& data) {
+    data.plates.reserve(plate_count);
+    constexpr std::size_t plate_size = 0x08;
+    constexpr std::int32_t center = 16;
+    for (std::size_t index = 0; index < plate_count; ++index) {
+        const std::size_t offset = plates_offset + index * plate_size;
+        const auto min_index = reader.u16le(offset);
+        const auto max_index = reader.u16le(offset + 2U);
+        const auto slope_index = reader.u16le(offset + 4U);
+        const auto height_index = reader.u16le(offset + 6U);
+        if (!min_index || !max_index || !slope_index || !height_index ||
+            !bdhc_index_valid(min_index.value(), data.points.size()) ||
+            !bdhc_index_valid(max_index.value(), data.points.size()) ||
+            !bdhc_index_valid(slope_index.value(), data.slopes.size()) ||
+            !bdhc_index_valid(height_index.value(), data.heights.size()))
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_INDEX_OUT_OF_RANGE"});
+        const auto& min_point = data.points[min_index.value()];
+        const auto& max_point = data.points[max_index.value()];
+        if (min_point.local_edge_x > max_point.local_edge_x ||
+            min_point.local_edge_z > max_point.local_edge_z)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_BOUNDS_REVERSED"});
+        BdhcPlane plane{data.slopes[slope_index.value()].normal, 0.0};
+        plane.distance = data.heights[height_index.value()].distance + plane.normal[0] * center +
+                         plane.normal[2] * center;
+        const bool walkable = min_point.local_edge_x < max_point.local_edge_x &&
+                              min_point.local_edge_z < max_point.local_edge_z;
+        if (walkable && plane.normal[1] == 0.0)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_VERTICAL_NORMAL_ZERO"});
+        const bool has_x = std::abs(plane.normal[0]) > 1e-9;
+        const bool has_z = std::abs(plane.normal[2]) > 1e-9;
+        const std::string slope_class = !has_x && !has_z  ? "flat"
+                                        : has_x && !has_z ? "ramp_x"
+                                        : !has_x && has_z ? "ramp_z"
+                                                          : "custom";
+        data.plates.push_back(BdhcPlate{static_cast<std::uint16_t>(index), min_index.value(),
+                                        max_index.value(), slope_index.value(),
+                                        height_index.value(), min_point.local_edge_x,
+                                        min_point.local_edge_z, max_point.local_edge_x,
+                                        max_point.local_edge_z, plane, slope_class, walkable});
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> decode_bdhc_access_strips(const codec::Reader& reader,
+                                                 std::size_t access_offset,
+                                                 std::size_t access_count,
+                                                 std::size_t strips_offset, std::size_t strip_count,
+                                                 BdhcData& data) {
+    constexpr std::size_t strip_size = 0x08;
+    constexpr std::size_t access_size = 0x02;
+    data.access_entries.reserve(access_count);
+    for (std::size_t index = 0; index < access_count; ++index) {
+        const auto plate = reader.u16le(access_offset + index * access_size);
+        if (!plate || !bdhc_index_valid(plate.value(), data.plates.size()))
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_INDEX_OUT_OF_RANGE"});
+        data.access_entries.push_back(plate.value());
+    }
+    data.strips.reserve(strip_count);
+    for (std::size_t index = 0; index < strip_count; ++index) {
+        const std::size_t offset = strips_offset + index * strip_size;
+        const auto reserved = reader.u16le(offset);
+        const auto max_z = bdhc_signed16(reader, offset + 2U);
+        const auto count = reader.u16le(offset + 4U);
+        const auto start = reader.u16le(offset + 6U);
+        if (!reserved || !max_z || !count || !start ||
+            static_cast<std::size_t>(start.value()) + count.value() > data.access_entries.size())
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "BDHC_ACCESS_RANGE_INVALID"});
+        BdhcStrip strip{
+            static_cast<std::uint16_t>(index), reserved.value(), max_z.value(), start.value(), {}};
+        strip.access_entries.insert(strip.access_entries.end(),
+                                    data.access_entries.begin() + start.value(),
+                                    data.access_entries.begin() + start.value() + count.value());
+        data.strips.push_back(std::move(strip));
+    }
+    return Result<std::monostate>::success();
+}
+
 } // namespace
 
 std::uint8_t light_profile_for(const AreaData& area) {
@@ -116,104 +393,12 @@ std::array<double, 16> building_transform(const BuildingPlacement& placement) {
 Result<LiteralValue> parse_light_profile_text(std::span<const std::byte> bytes) {
     std::string text(static_cast<const char*>(static_cast<const void*>(bytes.data())),
                      bytes.size());
-    std::vector<std::vector<std::int32_t>> lines;
-    std::size_t start = 0;
-    bool saw_eof = false;
-    while (start <= text.size()) {
-        const std::size_t end = text.find('\n', start);
-        std::string_view line(text.data() + start,
-                              (end == std::string::npos ? text.size() : end) - start);
-        if (!line.empty() && line.back() == '\r')
-            line.remove_suffix(1);
-        if (line == "EOF") {
-            saw_eof = true;
-            break;
-        }
-        std::vector<std::int32_t> values;
-        std::size_t cursor = 0;
-        while (cursor < line.size()) {
-            const std::size_t comma = line.find(',', cursor);
-            const std::size_t length =
-                (comma == std::string_view::npos ? line.size() : comma) - cursor;
-            if (length != 0) {
-                std::int32_t value = 0;
-                const char* first = line.data() + cursor;
-                const auto parsed = std::from_chars(first, first + length, value);
-                if (parsed.ec != std::errc{} || parsed.ptr != first + length)
-                    return Result<LiteralValue>::failure(
-                        invalid_light("field light profile contains invalid integer"));
-                values.push_back(value);
-            }
-            if (comma == std::string_view::npos)
-                break;
-            cursor = comma + 1;
-        }
-        if (!values.empty())
-            lines.push_back(std::move(values));
-        if (end == std::string::npos)
-            break;
-        start = end + 1;
-    }
-    if (!saw_eof)
-        return Result<LiteralValue>::failure(
-            invalid_light("field light profile has no EOF record"));
-    if (lines.empty() || lines.size() % 9 != 0)
-        return Result<LiteralValue>::failure(
-            invalid_light("field light profile has incomplete records"));
-    std::vector<LiteralValue> records;
-    std::int32_t last_threshold = -1;
-    for (std::size_t base = 0; base < lines.size(); base += 9) {
-        if (lines[base].size() != 1 || lines[base][0] < 0 || lines[base][0] > 43200 ||
-            lines[base][0] <= last_threshold)
-            return Result<LiteralValue>::failure(
-                invalid_light("field light threshold is malformed"));
-        last_threshold = lines[base][0];
-        std::vector<LiteralValue> lights;
-        std::vector<LiteralValue> colors;
-        std::uint32_t enabled_mask = 0;
-        for (std::size_t slot = 0; slot < 4; ++slot) {
-            const auto& values = lines[base + 1 + slot];
-            if (values.size() != 7 || values[0] < 0 || values[0] > 1)
-                return Result<LiteralValue>::failure(
-                    invalid_light("field light slot is malformed"));
-            for (std::size_t i = 1; i < 4; ++i)
-                if (values[i] < 0 || values[i] > 31)
-                    return Result<LiteralValue>::failure(
-                        invalid_light("field light color is out of range"));
-            for (std::size_t i = 4; i < 7; ++i)
-                if (values[i] < -4096 || values[i] > 4096)
-                    return Result<LiteralValue>::failure(
-                        invalid_light("field light vector is out of range"));
-            lights.push_back(light_record(
-                {{"enabled", light_boolean(values[0] == 1)},
-                 {"colorRgb555", light_number(static_cast<std::uint32_t>(
-                                     values[1] + values[2] * 32 + values[3] * 1024))},
-                 {"vectorFx12", light_array({light_number(static_cast<double>(values[4])),
-                                             light_number(static_cast<double>(values[5])),
-                                             light_number(static_cast<double>(values[6]))})}}));
-            if (values[0] != 0)
-                enabled_mask |= std::uint32_t{1} << slot;
-        }
-        for (std::size_t color = 0; color < 4; ++color) {
-            const auto& values = lines[base + 5 + color];
-            if (values.size() != 3 ||
-                std::any_of(values.begin(), values.end(),
-                            [](std::int32_t value) { return value < 0 || value > 31; }))
-                return Result<LiteralValue>::failure(
-                    invalid_light("field light material color is malformed"));
-            colors.push_back(light_number(
-                static_cast<std::uint32_t>(values[0] + values[1] * 32 + values[2] * 1024)));
-        }
-        records.push_back(light_record(
-            {{"endHalfSeconds", light_number(static_cast<std::uint32_t>(lines[base][0]))},
-             {"enabledLightMask", light_number(enabled_mask)},
-             {"lights", light_array(std::move(lights))},
-             {"diffuseRgb555", colors[0]},
-             {"ambientRgb555", colors[1]},
-             {"specularRgb555", colors[2]},
-             {"emissionRgb555", colors[3]}}));
-    }
-    return Result<LiteralValue>::success(light_array(std::move(records)));
+    auto lines_result = parse_light_profile_lines(text);
+    if (!lines_result)
+        return Result<LiteralValue>::failure(lines_result.error());
+    const auto& lines = lines_result.value();
+
+    return assemble_light_profile_records(lines);
 }
 
 Result<AreaData> decode_area_data(std::span<const std::byte> source) {
@@ -369,8 +554,6 @@ Result<BdhcData> decode_bdhc(std::span<const std::byte> source) {
     constexpr std::size_t plate_size = 0x08;
     constexpr std::size_t strip_size = 0x08;
     constexpr std::size_t access_size = 0x02;
-    constexpr std::int32_t center = 16;
-    constexpr double height_scale = 65536.0;
     if (source.size() < header_size)
         return Result<BdhcData>::failure(Error{ErrorCode::invalid_input, "BDHC_TRUNCATED"});
     const codec::Reader reader(source);
@@ -398,137 +581,24 @@ Result<BdhcData> decode_bdhc(std::span<const std::byte> source) {
         return Result<BdhcData>::failure(
             Error{ErrorCode::invalid_input,
                   expected_size > source.size() ? "BDHC_TRUNCATED" : "BDHC_TRAILING_BYTES"});
-    const auto signed16 = [&](std::size_t offset) -> Result<std::int16_t> {
-        const auto raw = reader.u16le(offset);
-        if (!raw)
-            return Result<std::int16_t>::failure(raw.error());
-        return Result<std::int16_t>::success(std::bit_cast<std::int16_t>(raw.value()));
-    };
-    const auto signed32 = [&](std::size_t offset) -> Result<std::int32_t> {
-        const auto raw = reader.u32le(offset);
-        if (!raw)
-            return Result<std::int32_t>::failure(raw.error());
-        return Result<std::int32_t>::success(std::bit_cast<std::int32_t>(raw.value()));
-    };
     BdhcData data;
-    data.points.reserve(point_count.value());
-    for (std::size_t index = 0; index < point_count.value(); ++index) {
-        const std::size_t offset = points_offset + index * point_size;
-        const auto raw0 = reader.u16le(offset);
-        const auto x = signed16(offset + 2U);
-        const auto raw4 = reader.u16le(offset + 4U);
-        const auto z = signed16(offset + 6U);
-        if (!raw0 || !x || !raw4 || !z)
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_POINT_OUT_OF_BOUNDS"});
-        data.points.push_back(BdhcPoint{static_cast<std::uint16_t>(index), raw0.value(), x.value(),
-                                        raw4.value(), z.value(),
-                                        static_cast<std::int32_t>(x.value()) + center,
-                                        static_cast<std::int32_t>(z.value()) + center});
-    }
-    const auto read_normal = [&](std::size_t index, std::size_t offset) -> Result<BdhcSlope> {
-        const auto x_raw = signed32(offset);
-        const auto y_raw = signed32(offset + 4U);
-        const auto z_raw = signed32(offset + 8U);
-        if (!x_raw || !y_raw || !z_raw)
-            return Result<BdhcSlope>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_SLOPE_OUT_OF_BOUNDS"});
-        const double x = static_cast<double>(x_raw.value());
-        const double y = static_cast<double>(y_raw.value());
-        const double z = static_cast<double>(z_raw.value());
-        const double length = std::sqrt(x * x + y * y + z * z);
-        if (length == 0.0)
-            return Result<BdhcSlope>::failure(Error{ErrorCode::invalid_input, "BDHC_NORMAL_ZERO"});
-        return Result<BdhcSlope>::success(BdhcSlope{static_cast<std::uint16_t>(index),
-                                                    x_raw.value(),
-                                                    y_raw.value(),
-                                                    z_raw.value(),
-                                                    {x / length, y / length, z / length}});
-    };
-    data.slopes.reserve(slope_count.value());
-    for (std::size_t index = 0; index < slope_count.value(); ++index) {
-        auto slope = read_normal(index, slopes_offset + index * slope_size);
-        if (!slope)
-            return Result<BdhcData>::failure(slope.error());
-        data.slopes.push_back(slope.value());
-    }
-    data.heights.reserve(height_count.value());
-    for (std::size_t index = 0; index < height_count.value(); ++index) {
-        const auto raw = signed32(heights_offset + index * height_size);
-        if (!raw)
-            return Result<BdhcData>::failure(raw.error());
-        data.heights.push_back(BdhcHeight{static_cast<std::uint16_t>(index), raw.value(),
-                                          -static_cast<double>(raw.value()) / height_scale});
-    }
-    const auto index_valid = [](std::uint16_t index, std::size_t count) {
-        return static_cast<std::size_t>(index) < count;
-    };
-    data.plates.reserve(plate_count.value());
-    for (std::size_t index = 0; index < plate_count.value(); ++index) {
-        const std::size_t offset = plates_offset + index * plate_size;
-        const auto min_index = reader.u16le(offset);
-        const auto max_index = reader.u16le(offset + 2U);
-        const auto slope_index = reader.u16le(offset + 4U);
-        const auto height_index = reader.u16le(offset + 6U);
-        if (!min_index || !max_index || !slope_index || !height_index ||
-            !index_valid(min_index.value(), data.points.size()) ||
-            !index_valid(max_index.value(), data.points.size()) ||
-            !index_valid(slope_index.value(), data.slopes.size()) ||
-            !index_valid(height_index.value(), data.heights.size()))
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_INDEX_OUT_OF_RANGE"});
-        const auto& min_point = data.points[min_index.value()];
-        const auto& max_point = data.points[max_index.value()];
-        if (min_point.local_edge_x > max_point.local_edge_x ||
-            min_point.local_edge_z > max_point.local_edge_z)
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_BOUNDS_REVERSED"});
-        BdhcPlane plane{data.slopes[slope_index.value()].normal, 0.0};
-        plane.distance = data.heights[height_index.value()].distance + plane.normal[0] * center +
-                         plane.normal[2] * center;
-        const bool walkable = min_point.local_edge_x < max_point.local_edge_x &&
-                              min_point.local_edge_z < max_point.local_edge_z;
-        if (walkable && plane.normal[1] == 0.0)
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_VERTICAL_NORMAL_ZERO"});
-        const bool has_x = std::abs(plane.normal[0]) > 1e-9;
-        const bool has_z = std::abs(plane.normal[2]) > 1e-9;
-        const std::string slope_class = !has_x && !has_z  ? "flat"
-                                        : has_x && !has_z ? "ramp_x"
-                                        : !has_x && has_z ? "ramp_z"
-                                                          : "custom";
-        data.plates.push_back(BdhcPlate{static_cast<std::uint16_t>(index), min_index.value(),
-                                        max_index.value(), slope_index.value(),
-                                        height_index.value(), min_point.local_edge_x,
-                                        min_point.local_edge_z, max_point.local_edge_x,
-                                        max_point.local_edge_z, plane, slope_class, walkable});
-    }
-    data.access_entries.reserve(access_count.value());
-    for (std::size_t index = 0; index < access_count.value(); ++index) {
-        const auto plate = reader.u16le(access_offset + index * access_size);
-        if (!plate || !index_valid(plate.value(), data.plates.size()))
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_INDEX_OUT_OF_RANGE"});
-        data.access_entries.push_back(plate.value());
-    }
-    data.strips.reserve(strip_count.value());
-    for (std::size_t index = 0; index < strip_count.value(); ++index) {
-        const std::size_t offset = strips_offset + index * strip_size;
-        const auto reserved = reader.u16le(offset);
-        const auto max_z = signed16(offset + 2U);
-        const auto count = reader.u16le(offset + 4U);
-        const auto start = reader.u16le(offset + 6U);
-        if (!reserved || !max_z || !count || !start ||
-            static_cast<std::size_t>(start.value()) + count.value() > data.access_entries.size())
-            return Result<BdhcData>::failure(
-                Error{ErrorCode::invalid_input, "BDHC_ACCESS_RANGE_INVALID"});
-        BdhcStrip strip{
-            static_cast<std::uint16_t>(index), reserved.value(), max_z.value(), start.value(), {}};
-        strip.access_entries.insert(strip.access_entries.end(),
-                                    data.access_entries.begin() + start.value(),
-                                    data.access_entries.begin() + start.value() + count.value());
-        data.strips.push_back(std::move(strip));
-    }
+    if (auto step = decode_bdhc_points(reader, points_offset, point_count.value(), data); !step)
+        return Result<BdhcData>::failure(step.error());
+
+    if (auto step = decode_bdhc_slopes(reader, slopes_offset, slope_count.value(), data); !step)
+        return Result<BdhcData>::failure(step.error());
+
+    if (auto step = decode_bdhc_heights(reader, heights_offset, height_count.value(), data); !step)
+        return Result<BdhcData>::failure(step.error());
+
+    if (auto step = decode_bdhc_plates(reader, plates_offset, plate_count.value(), data); !step)
+        return Result<BdhcData>::failure(step.error());
+
+    if (auto step = decode_bdhc_access_strips(reader, access_offset, access_count.value(),
+                                              strips_offset, strip_count.value(), data);
+        !step)
+        return Result<BdhcData>::failure(step.error());
+
     return Result<BdhcData>::success(std::move(data));
 }
 

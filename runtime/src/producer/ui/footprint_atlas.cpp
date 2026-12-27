@@ -71,8 +71,8 @@ Result<raster::Image> render_atlas(const MemberView& member_at, std::uint32_t me
                 const std::uint32_t source_tile = k_tile_order[half_tile];
                 const std::uint32_t px = x % 8U;
                 const std::uint32_t py = y % 8U;
-                const std::size_t offset =
-                    static_cast<std::size_t>(source_tile) * 32U + py * 4U + px / 2U;
+                const std::size_t offset = static_cast<std::size_t>(source_tile) * 32U +
+                                           static_cast<std::size_t>(py) * 4U + px / 2U;
                 const std::uint8_t packed = std::to_integer<std::uint8_t>(tiles[offset]);
                 const std::uint32_t nibble = (px % 2U == 0U) ? packed & 0x0fU : packed >> 4U;
                 if (nibble == 0U)

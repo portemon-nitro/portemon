@@ -1,6 +1,7 @@
 // Strict typed support for source-selected G2D palette-bank remapping.
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/operation.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstdint>

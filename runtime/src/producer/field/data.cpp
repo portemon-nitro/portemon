@@ -373,49 +373,45 @@ struct InitScript final {
 };
 
 // Script-header init-stream decoding with OnFrame equality tables.
-Result<std::vector<InitScript>>
-parse_script_header(std::span<const std::byte> bytes, std::uint32_t script_bank_id,
-                    const std::map<std::uint32_t, std::string>& std_names) {
-    std::vector<InitScript> descriptors;
-    if (bytes.empty())
-        return Result<std::vector<InitScript>>::success(std::move(descriptors));
-    const codec::Reader reader(bytes);
-    const std::size_t total = bytes.size();
-    const auto script_id_for = [&](std::uint32_t raw,
-                                   std::size_t source_offset) -> Result<std::string> {
-        if (raw < 1U)
-            return Result<std::string>::failure(invalid_data("script header script id is invalid"));
-        const auto known = std_names.find(raw);
-        if (known != std_names.end())
-            return Result<std::string>::success("common." + known->second);
-        (void)source_offset;
-        return Result<std::string>::success(vanilla_script_id(script_bank_id, raw - 1U));
-    };
-    struct TableRef final {
-        std::size_t descriptor;
-        std::size_t offset;
-        std::size_t end_offset = 0;
-    };
-    std::vector<TableRef> tables;
-    std::size_t cursor = 0;
+Result<std::string> script_header_id_for(const std::map<std::uint32_t, std::string>& std_names,
+                                         std::uint32_t script_bank_id, std::uint32_t raw) {
+    if (raw < 1U)
+        return Result<std::string>::failure(invalid_data("script header script id is invalid"));
+    const auto known = std_names.find(raw);
+    if (known != std_names.end())
+        return Result<std::string>::success("common." + known->second);
+    return Result<std::string>::success(vanilla_script_id(script_bank_id, raw - 1U));
+}
+
+struct ScriptHeaderTableRef final {
+    std::size_t descriptor;
+    std::size_t offset;
+    std::size_t end_offset = 0;
+};
+Result<std::monostate>
+parse_script_header_entries(const codec::Reader& reader, std::size_t total,
+                            const std::map<std::uint32_t, std::string>& std_names,
+                            std::uint32_t script_bank_id, std::vector<InitScript>& descriptors,
+                            std::vector<ScriptHeaderTableRef>& tables, std::size_t& cursor) {
     while (true) {
         const auto type = reader.u8(cursor);
         if (!type)
-            return Result<std::vector<InitScript>>::failure(
+            return Result<std::monostate>::failure(
                 invalid_data("script header entry stream is truncated"));
         if (type.value() == 0U)
             break;
         if (type.value() == 1U) {
             const auto displacement = reader.u32le(cursor + 1U);
             if (!displacement)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header OnFrame entry is truncated"));
             const std::int32_t signed_displacement = decode_s32(displacement.value());
             const std::int64_t target = static_cast<std::int64_t>(cursor) + 5 + signed_displacement;
             if (target < 0 || static_cast<std::uint64_t>(target) > total)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header OnFrame table is outside its member"));
-            tables.push_back(TableRef{descriptors.size(), static_cast<std::size_t>(target), 0});
+            tables.push_back(
+                ScriptHeaderTableRef{descriptors.size(), static_cast<std::size_t>(target), 0});
             descriptors.push_back(InitScript{"on_frame_eq", {}, ""});
             cursor += 5;
         } else {
@@ -427,29 +423,37 @@ parse_script_header(std::span<const std::byte> bytes, std::uint32_t script_bank_
             else if (type.value() == 4U)
                 name = "on_load";
             else
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header entry type is unknown"));
             const auto raw = reader.u16le(cursor + 1U);
             const auto reserved = reader.u16le(cursor + 3U);
             if (!raw || !reserved)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header fixed entry is truncated"));
             if (reserved.value() != 0U)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header fixed entry is reserved"));
-            auto script = script_id_for(raw.value(), cursor + 1U);
+            auto script = script_header_id_for(std_names, script_bank_id, raw.value());
             if (!script)
-                return Result<std::vector<InitScript>>::failure(script.error());
+                return Result<std::monostate>::failure(script.error());
             descriptors.push_back(InitScript{std::move(name), {}, std::move(script).value()});
             cursor += 5;
         }
     }
-    for (TableRef& reference : tables) {
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate>
+parse_script_header_tables(const codec::Reader& reader,
+                           const std::map<std::uint32_t, std::string>& std_names,
+                           std::uint32_t script_bank_id, std::vector<InitScript>& descriptors,
+                           std::vector<ScriptHeaderTableRef>& tables) {
+    for (ScriptHeaderTableRef& reference : tables) {
         std::size_t table_cursor = reference.offset;
         while (true) {
             const auto variable = reader.u16le(table_cursor);
             if (!variable)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header OnFrame table is truncated"));
             if (variable.value() == 0U) {
                 reference.end_offset = table_cursor + 2;
@@ -458,34 +462,65 @@ parse_script_header(std::span<const std::byte> bytes, std::uint32_t script_bank_
             const auto equals = reader.u16le(table_cursor + 2U);
             const auto raw = reader.u16le(table_cursor + 4U);
             if (!equals || !raw)
-                return Result<std::vector<InitScript>>::failure(
+                return Result<std::monostate>::failure(
                     invalid_data("script header OnFrame entry is truncated"));
-            auto script = script_id_for(raw.value(), table_cursor + 4U);
+            auto script = script_header_id_for(std_names, script_bank_id, raw.value());
             if (!script)
-                return Result<std::vector<InitScript>>::failure(script.error());
+                return Result<std::monostate>::failure(script.error());
             descriptors[reference.descriptor].rules.push_back(
                 InitScriptRule{variable.value(), equals.value(), std::move(script).value()});
             table_cursor += 6;
         }
     }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate>
+check_script_header_trailing(const codec::Reader& reader, std::size_t total, std::size_t cursor,
+                             const std::vector<ScriptHeaderTableRef>& tables) {
     for (std::size_t offset = cursor + 1; offset < total; ++offset) {
         const auto byte = reader.u8(offset);
         if (!byte)
-            return Result<std::vector<InitScript>>::failure(
+            return Result<std::monostate>::failure(
                 invalid_data("script header trailing check is out of bounds"));
         if (byte.value() == 0U)
             continue;
         bool in_table = false;
-        for (const TableRef& reference : tables) {
+        for (const ScriptHeaderTableRef& reference : tables) {
             if (offset >= reference.offset && offset < reference.end_offset) {
                 in_table = true;
                 break;
             }
         }
         if (!in_table)
-            return Result<std::vector<InitScript>>::failure(
+            return Result<std::monostate>::failure(
                 invalid_data("script header has nonzero trailing data"));
     }
+    return Result<std::monostate>::success();
+}
+Result<std::vector<InitScript>>
+parse_script_header(std::span<const std::byte> bytes, std::uint32_t script_bank_id,
+                    const std::map<std::uint32_t, std::string>& std_names) {
+    std::vector<InitScript> descriptors;
+    if (bytes.empty())
+        return Result<std::vector<InitScript>>::success(std::move(descriptors));
+    const codec::Reader reader(bytes);
+    const std::size_t total = bytes.size();
+    std::vector<ScriptHeaderTableRef> tables;
+    std::size_t cursor = 0;
+    if (auto step = parse_script_header_entries(reader, total, std_names, script_bank_id,
+                                                descriptors, tables, cursor);
+        !step)
+        return Result<std::vector<InitScript>>::failure(step.error());
+
+    if (auto step =
+            parse_script_header_tables(reader, std_names, script_bank_id, descriptors, tables);
+        !step)
+        return Result<std::vector<InitScript>>::failure(step.error());
+
+    if (auto step = check_script_header_trailing(reader, total, cursor, tables); !step)
+        return Result<std::vector<InitScript>>::failure(step.error());
+
     return Result<std::vector<InitScript>>::success(std::move(descriptors));
 }
 
@@ -688,16 +723,101 @@ LiteralValue fog_literal(const FogPreset& preset) {
                         {"table", data_array(std::move(table))}});
 }
 
-} // namespace
+std::string map_common_name(const std::map<std::uint32_t, std::string>& std_names,
+                            std::uint32_t raw) {
+    const auto known = std_names.find(raw);
+    if (known != std_names.end())
+        return "common." + known->second;
+    return "common.std_" + std::to_string(raw);
+}
 
-Result<PreparedArtifact>
-compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
-                 const rom::SourceOwner& source,
-                 std::shared_ptr<storage::ByteAccounting> accounting, const MapSelector& selector,
-                 std::string_view producer_fingerprint, std::string_view version_id) {
-    if (source == nullptr || version_id.empty() || producer_fingerprint.empty())
-        return Result<PreparedArtifact>::failure(
-            invalid_data("map-data execution context is incomplete"));
+ScriptId map_normalize_script(const std::map<std::uint32_t, std::string>& std_names,
+                              std::uint32_t raw) {
+    if (raw == 0xffffU)
+        return ScriptId{0U};
+    if (std_names.contains(raw))
+        return ScriptId{map_common_name(std_names, raw)};
+    return ScriptId{raw};
+}
+
+auto map_read_member(const rom::SourceOwner& source, const MapDataOperation& operation,
+                     const std::shared_ptr<storage::ByteAccounting>& accounting,
+                     std::size_t source_index, std::uint32_t member_id) {
+    return rom::read_narc_member(source, operation.source_paths[source_index], member_id,
+                                 accounting);
+}
+
+struct MapDataLookups final {
+    const MapCatalogRecord* profile_map = nullptr;
+    std::map<std::uint32_t, std::string> std_names;
+    std::map<std::uint32_t, std::string> species_keys;
+    std::map<std::uint32_t, std::uint32_t> sight_types;
+    std::map<std::uint32_t, std::string> obstacle_kinds;
+    std::map<std::uint32_t, std::string> apricorn_by_index;
+    std::map<std::string, std::uint32_t> apricorn_sprite_by_key;
+};
+
+struct MapDataZoneData final {
+    ZoneEvents zone_events;
+    std::vector<InitScript> init_scripts;
+    std::map<std::uint32_t, HiddenItem> hidden_items;
+    std::string zone_member_sha1;
+    std::string header_member_sha1;
+};
+
+struct MapBackgroundEvent final {
+    ZoneBackgroundEvent event;
+    ScriptId script;
+    std::optional<HiddenItem> hidden;
+};
+
+struct MapObjectEvent final {
+    ZoneObjectEvent event;
+    ScriptId script;
+};
+
+struct MapCoordinateEvent final {
+    ZoneCoordinateEvent event;
+    ScriptId script;
+};
+
+struct MapNormalizedEvents final {
+    std::vector<MapBackgroundEvent> backgrounds;
+    std::vector<MapObjectEvent> objects;
+    std::vector<MapCoordinateEvent> coordinates;
+};
+
+struct MapMatrixSection final {
+    MatrixChoice choice;
+    std::vector<LiteralValue> soundplate_values;
+    std::optional<std::uint32_t> land_member_id;
+    std::optional<std::string> land_member_sha1;
+    std::string matrix_member_sha1;
+};
+
+struct MapAreaSection final {
+    map::AreaData area;
+    std::uint8_t light_profile = 0;
+    std::string area_member_sha1;
+    std::string light_source_sha1;
+    LiteralValue render_environment;
+    std::string environment;
+    std::string battle_background;
+    std::string second_light_source_sha1;
+};
+
+struct MapRockSmash final {
+    LiteralValue rock_smash;
+    std::string rock_member_sha1;
+};
+
+struct MapHeadbutt final {
+    LiteralValue headbutt;
+    std::string headbutt_member_sha1;
+};
+
+Result<MapDataLookups> build_map_data_lookups(const MapDataOperation& operation,
+                                              const MapSelector& selector) {
     const MapCatalogRecord* profile_map = nullptr;
     for (const MapCatalogRecord& record : operation.map_catalog) {
         if (record.id == selector.map_id) {
@@ -706,7 +826,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         }
     }
     if (profile_map == nullptr)
-        return Result<PreparedArtifact>::failure(
+        return Result<MapDataLookups>::failure(
             invalid_data("map-data selector is absent from its profile"));
 
     std::map<std::uint32_t, std::string> std_names;
@@ -727,27 +847,32 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     std::map<std::string, std::uint32_t> apricorn_sprite_by_key;
     for (const MapDataApricornSprite& entry : operation.apricorn.tree_sprite_id_by_key)
         apricorn_sprite_by_key.emplace(entry.key, entry.sprite_id);
+    return Result<MapDataLookups>::success(
+        MapDataLookups{profile_map, std::move(std_names), std::move(species_keys),
+                       std::move(sight_types), std::move(obstacle_kinds),
+                       std::move(apricorn_by_index), std::move(apricorn_sprite_by_key)});
+}
 
-    const auto read_member = [&](std::size_t source_index,
-                                 std::uint32_t member_id) -> Result<storage::ImmutableBuffer> {
-        return rom::read_narc_member(source, operation.source_paths[source_index], member_id,
-                                     accounting);
-    };
-
-    auto zone_member = read_member(0U, profile_map->event_member_id);
+Result<MapDataZoneData>
+decode_map_zone_data(const rom::SourceOwner& source, const MapDataOperation& operation,
+                     const std::shared_ptr<storage::ByteAccounting>& accounting,
+                     const MapDataLookups& lookups) {
+    auto zone_member =
+        map_read_member(source, operation, accounting, 0U, lookups.profile_map->event_member_id);
     if (!zone_member)
-        return Result<PreparedArtifact>::failure(zone_member.error());
+        return Result<MapDataZoneData>::failure(zone_member.error());
     auto zone_events = decode_zone_events(zone_member.value()->bytes());
     if (!zone_events)
-        return Result<PreparedArtifact>::failure(zone_events.error());
+        return Result<MapDataZoneData>::failure(zone_events.error());
 
-    auto header_member = read_member(1U, profile_map->script_header_member_id);
+    auto header_member = map_read_member(source, operation, accounting, 1U,
+                                         lookups.profile_map->script_header_member_id);
     if (!header_member)
-        return Result<PreparedArtifact>::failure(header_member.error());
-    auto init_scripts = parse_script_header(header_member.value()->bytes(),
-                                            profile_map->scripts_member_id, std_names);
+        return Result<MapDataZoneData>::failure(header_member.error());
+    auto init_scripts = parse_script_header(
+        header_member.value()->bytes(), lookups.profile_map->scripts_member_id, lookups.std_names);
     if (!init_scripts)
-        return Result<PreparedArtifact>::failure(init_scripts.error());
+        return Result<MapDataZoneData>::failure(init_scripts.error());
 
     // Hidden-item parameters resolve lazily: only background events carrying
     // the hidden-item type read the ARM9 table.
@@ -762,63 +887,55 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     if (needs_hidden_items) {
         auto loaded = load_hidden_items(source);
         if (!loaded)
-            return Result<PreparedArtifact>::failure(loaded.error());
+            return Result<MapDataZoneData>::failure(loaded.error());
         hidden_items = std::move(loaded).value();
     }
+    return Result<MapDataZoneData>::success(
+        MapDataZoneData{std::move(zone_events).value(), std::move(init_scripts).value(),
+                        std::move(hidden_items), codec::sha1_hex(zone_member.value()->bytes()),
+                        codec::sha1_hex(header_member.value()->bytes())});
+}
 
-    const auto common_name = [&](std::uint32_t raw) -> std::string {
-        const auto known = std_names.find(raw);
-        if (known != std_names.end())
-            return "common." + known->second;
-        return "common.std_" + std::to_string(raw);
-    };
-    const auto normalize_script = [&](std::uint32_t raw) -> ScriptId {
-        if (raw == 0xffffU)
-            return ScriptId{0U};
-        if (std_names.contains(raw))
-            return ScriptId{common_name(raw)};
-        return ScriptId{raw};
-    };
-
-    struct BackgroundEvent final {
-        ZoneBackgroundEvent event;
-        ScriptId script;
-        std::optional<HiddenItem> hidden;
-    };
-    std::vector<BackgroundEvent> backgrounds;
-    backgrounds.reserve(zone_events.value().background.size());
-    for (const ZoneBackgroundEvent& event : zone_events.value().background) {
-        BackgroundEvent normalized{event, normalize_script(event.script_id), std::nullopt};
+Result<MapNormalizedEvents>
+normalize_map_events(const ZoneEvents& zone_events,
+                     const std::map<std::uint32_t, HiddenItem>& hidden_items,
+                     const std::map<std::uint32_t, std::string>& std_names) {
+    std::vector<MapBackgroundEvent> backgrounds;
+    backgrounds.reserve(zone_events.background.size());
+    for (const ZoneBackgroundEvent& event : zone_events.background) {
+        MapBackgroundEvent normalized{event, map_normalize_script(std_names, event.script_id),
+                                      std::nullopt};
         if (event.type == 2U) {
             const std::uint32_t index = event.script_id - 8000U;
             if (index > 230U)
-                return Result<PreparedArtifact>::failure(
+                return Result<MapNormalizedEvents>::failure(
                     invalid_data("hidden-item source index is out of range"));
             const auto found = hidden_items.find(index);
             if (found == hidden_items.end())
-                return Result<PreparedArtifact>::failure(
+                return Result<MapNormalizedEvents>::failure(
                     invalid_data("source table has no hidden-item index"));
             normalized.hidden = HiddenItem{found->second.item_id, found->second.quantity};
         }
         backgrounds.push_back(std::move(normalized));
     }
-    struct ObjectEvent final {
-        ZoneObjectEvent event;
-        ScriptId script;
-    };
-    std::vector<ObjectEvent> normalized_objects;
-    normalized_objects.reserve(zone_events.value().objects.size());
-    for (const ZoneObjectEvent& event : zone_events.value().objects)
-        normalized_objects.push_back(ObjectEvent{event, normalize_script(event.script_id)});
-    struct CoordinateEvent final {
-        ZoneCoordinateEvent event;
-        ScriptId script;
-    };
-    std::vector<CoordinateEvent> coordinates;
-    coordinates.reserve(zone_events.value().coordinates.size());
-    for (const ZoneCoordinateEvent& event : zone_events.value().coordinates)
-        coordinates.push_back(CoordinateEvent{event, normalize_script(event.script_id)});
+    std::vector<MapObjectEvent> normalized_objects;
+    normalized_objects.reserve(zone_events.objects.size());
+    for (const ZoneObjectEvent& event : zone_events.objects)
+        normalized_objects.push_back(
+            MapObjectEvent{event, map_normalize_script(std_names, event.script_id)});
+    std::vector<MapCoordinateEvent> coordinates;
+    coordinates.reserve(zone_events.coordinates.size());
+    for (const ZoneCoordinateEvent& event : zone_events.coordinates)
+        coordinates.push_back(
+            MapCoordinateEvent{event, map_normalize_script(std_names, event.script_id)});
+    return Result<MapNormalizedEvents>::success(MapNormalizedEvents{
+        std::move(backgrounds), std::move(normalized_objects), std::move(coordinates)});
+}
 
+Result<std::vector<LiteralValue>>
+assemble_map_object_values(const MapDataOperation& operation,
+                           std::span<const MapObjectEvent> normalized_objects,
+                           const MapDataLookups& lookups) {
     const auto trainer_script = [](std::uint32_t script_index) {
         return vanilla_script_id(953U, script_index);
     };
@@ -830,14 +947,14 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         const ScriptId& script = normalized_objects[position].script;
         if (seen_object_ids.contains(event.object_event_id)) {
             if (!script_is_zero(script))
-                return Result<PreparedArtifact>::failure(
+                return Result<std::vector<LiteralValue>>::failure(
                     invalid_data("object event id is reused by a scripted event"));
             continue;
         }
         seen_object_ids.insert(event.object_event_id);
         if (event.movement >= operation.movement_types.size() ||
             operation.movement_types[event.movement].empty())
-            return Result<PreparedArtifact>::failure(
+            return Result<std::vector<LiteralValue>>::failure(
                 invalid_data("object event has an invalid movement selector"));
         ScriptId resolved = script;
         std::optional<LiteralValue> trainer;
@@ -851,9 +968,9 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                 }
                 if (script_index >= 0 && script_index < 739) {
                     const std::uint32_t trainer_id = static_cast<std::uint32_t>(script_index) + 1U;
-                    const auto sight = sight_types.find(event.type);
+                    const auto sight = lookups.sight_types.find(event.type);
                     const std::uint32_t sight_type =
-                        sight == sight_types.end() ? event.type : sight->second;
+                        sight == lookups.sight_types.end() ? event.type : sight->second;
                     resolved = ScriptId{trainer_script(738U)};
                     trainer = data_record({{"trainerId", data_number(trainer_id)},
                                            {"partner", data_string(range.partner)},
@@ -869,15 +986,16 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         if (const auto* name = std::get_if<std::string>(&resolved)) {
             if (*name == "common.apricorn_tree") {
                 const std::uint32_t tree_index = event.param0;
-                const auto key = apricorn_by_index.find(tree_index);
-                const auto expected = key == apricorn_by_index.end()
-                                          ? apricorn_sprite_by_key.end()
-                                          : apricorn_sprite_by_key.find(key->second);
-                if (tree_index > 30U || key == apricorn_by_index.end() ||
-                    event.sprite_id > 0xffffffU || expected == apricorn_sprite_by_key.end() ||
+                const auto key = lookups.apricorn_by_index.find(tree_index);
+                const auto expected = key == lookups.apricorn_by_index.end()
+                                          ? lookups.apricorn_sprite_by_key.end()
+                                          : lookups.apricorn_sprite_by_key.find(key->second);
+                if (tree_index > 30U || key == lookups.apricorn_by_index.end() ||
+                    event.sprite_id > 0xffffffU ||
+                    expected == lookups.apricorn_sprite_by_key.end() ||
                     (event.sprite_id != operation.apricorn.depleted_tree_sprite_id &&
                      event.sprite_id != expected->second))
-                    return Result<PreparedArtifact>::failure(
+                    return Result<std::vector<LiteralValue>>::failure(
                         invalid_data("apricorn tree source identity is invalid"));
                 sprite_id = expected->second;
                 apricorn = data_record({{"treeIndex", data_number(tree_index)},
@@ -907,15 +1025,21 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
             fields.emplace_back("trainer", std::move(trainer).value());
         if (apricorn)
             fields.emplace_back("apricorn", std::move(apricorn).value());
-        const auto obstacle = obstacle_kinds.find(event.sprite_id);
-        if (obstacle != obstacle_kinds.end())
+        const auto obstacle = lookups.obstacle_kinds.find(event.sprite_id);
+        if (obstacle != lookups.obstacle_kinds.end())
             fields.emplace_back("obstacleKind", data_string(obstacle->second));
         object_values.push_back(data_record(std::move(fields)));
     }
+    return Result<std::vector<LiteralValue>>::success(std::move(object_values));
+}
 
+std::tuple<std::vector<LiteralValue>, std::vector<LiteralValue>, std::vector<LiteralValue>>
+assemble_map_event_values(std::span<const MapBackgroundEvent> backgrounds,
+                          std::span<const MapCoordinateEvent> coordinates,
+                          const ZoneEvents& zone_events) {
     std::vector<LiteralValue> background_values;
     background_values.reserve(backgrounds.size());
-    for (const BackgroundEvent& entry : backgrounds) {
+    for (const MapBackgroundEvent& entry : backgrounds) {
         std::vector<std::pair<std::string, LiteralValue>> fields{
             {"index", data_number(entry.event.index)},
             {"scriptId", script_literal(entry.script)},
@@ -938,8 +1062,8 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     }
 
     std::vector<LiteralValue> warp_values;
-    warp_values.reserve(zone_events.value().warps.size());
-    for (const ZoneWarp& warp : zone_events.value().warps) {
+    warp_values.reserve(zone_events.warps.size());
+    for (const ZoneWarp& warp : zone_events.warps) {
         warp_values.push_back(
             data_record({{"index", data_number(warp.index)},
                          {"x", data_number(warp.x)},
@@ -950,7 +1074,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     }
     std::vector<LiteralValue> coordinate_values;
     coordinate_values.reserve(coordinates.size());
-    for (const CoordinateEvent& entry : coordinates) {
+    for (const MapCoordinateEvent& entry : coordinates) {
         coordinate_values.push_back(
             data_record({{"index", data_number(entry.event.index)},
                          {"scriptId", script_literal(entry.script)},
@@ -962,28 +1086,35 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                          {"requiredValue", data_number(entry.event.required_value)},
                          {"variableId", data_number(entry.event.variable_id)}}));
     }
+    return {std::move(background_values), std::move(warp_values), std::move(coordinate_values)};
+}
 
-    auto matrix_member = read_member(2U, profile_map->matrix_member_id);
+Result<MapMatrixSection>
+decode_map_matrix_section(const rom::SourceOwner& source, const MapDataOperation& operation,
+                          const std::shared_ptr<storage::ByteAccounting>& accounting,
+                          const MapCatalogRecord& profile_map) {
+    auto matrix_member =
+        map_read_member(source, operation, accounting, 2U, profile_map.matrix_member_id);
     if (!matrix_member)
-        return Result<PreparedArtifact>::failure(matrix_member.error());
+        return Result<MapMatrixSection>::failure(matrix_member.error());
     const std::string matrix_member_sha1 = codec::sha1_hex(matrix_member.value()->bytes());
-    auto matrix = map::decode_map_matrix(matrix_member.value()->bytes(), profile_map->id);
+    auto matrix = map::decode_map_matrix(matrix_member.value()->bytes(), profile_map.id);
     if (!matrix)
-        return Result<PreparedArtifact>::failure(matrix.error());
-    const MatrixChoice choice = analyze_matrix(matrix.value(), profile_map->id);
+        return Result<MapMatrixSection>::failure(matrix.error());
+    const MatrixChoice choice = analyze_matrix(matrix.value(), profile_map.id);
 
     std::vector<LiteralValue> soundplate_values;
     std::optional<std::uint32_t> land_member_id;
     std::optional<std::string> land_member_sha1;
     if (choice.resolved) {
-        auto land_member = read_member(3U, choice.land_member);
+        auto land_member = map_read_member(source, operation, accounting, 3U, choice.land_member);
         if (!land_member)
-            return Result<PreparedArtifact>::failure(land_member.error());
+            return Result<MapMatrixSection>::failure(land_member.error());
         land_member_sha1 = codec::sha1_hex(land_member.value()->bytes());
         land_member_id = choice.land_member;
         auto land = map::decode_land_data(land_member.value()->bytes());
         if (!land)
-            return Result<PreparedArtifact>::failure(land.error());
+            return Result<MapMatrixSection>::failure(land.error());
         if (!land.value().bgs_payload.empty()) {
             std::vector<std::byte> block;
             block.reserve(4U + land.value().bgs_payload.size());
@@ -997,7 +1128,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                          land.value().bgs_payload.end());
             auto plates = decode_soundplates(std::span<const std::byte>(block));
             if (!plates)
-                return Result<PreparedArtifact>::failure(plates.error());
+                return Result<MapMatrixSection>::failure(plates.error());
             for (std::size_t index = 0; index < plates.value().size(); ++index) {
                 const SoundplateRecord& record = plates.value()[index];
                 const MapDataSoundplate* ref = nullptr;
@@ -1008,7 +1139,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                     }
                 }
                 if (ref == nullptr)
-                    return Result<PreparedArtifact>::failure(
+                    return Result<MapMatrixSection>::failure(
                         invalid_data("land soundplate references an unknown sound"));
                 std::vector<std::pair<std::string, LiteralValue>> plate{
                     {"x", data_number(record.x)},
@@ -1026,29 +1157,38 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                                        data_number(ref->ambient_levels[record.volume_index]));
                 }
                 if (ref->disable_when &&
-                    (!ref->disable_when->map || *ref->disable_when->map == profile_map->symbol))
+                    (!ref->disable_when->map || *ref->disable_when->map == profile_map.symbol))
                     plate.emplace_back("disabledWhenFlag", data_number(ref->disable_when->flag_id));
                 soundplate_values.push_back(data_record(std::move(plate)));
             }
         }
     }
+    return Result<MapMatrixSection>::success(MapMatrixSection{choice, std::move(soundplate_values),
+                                                              land_member_id, land_member_sha1,
+                                                              matrix_member_sha1});
+}
 
-    auto area_member = read_member(4U, profile_map->area_data_member_id);
+Result<MapAreaSection>
+decode_map_area_section(const rom::SourceOwner& source, const MapDataOperation& operation,
+                        const std::shared_ptr<storage::ByteAccounting>& accounting,
+                        const MapCatalogRecord& profile_map) {
+    auto area_member =
+        map_read_member(source, operation, accounting, 4U, profile_map.area_data_member_id);
     if (!area_member)
-        return Result<PreparedArtifact>::failure(area_member.error());
+        return Result<MapAreaSection>::failure(area_member.error());
     const std::string area_member_sha1 = codec::sha1_hex(area_member.value()->bytes());
     auto area = map::decode_area_data(area_member.value()->bytes());
     if (!area)
-        return Result<PreparedArtifact>::failure(area.error());
+        return Result<MapAreaSection>::failure(area.error());
     const std::uint8_t light_profile = map::light_profile_for(area.value());
     auto light_bytes =
         rom::read_file(source, std::string(map::light_profile_path_for(light_profile)), accounting);
     if (!light_bytes)
-        return Result<PreparedArtifact>::failure(light_bytes.error());
+        return Result<MapAreaSection>::failure(light_bytes.error());
     const std::string light_source_sha1 = codec::sha1_hex(light_bytes.value()->bytes());
     auto light_records = map::parse_light_profile_text(light_bytes.value()->bytes());
     if (!light_records)
-        return Result<PreparedArtifact>::failure(light_records.error());
+        return Result<MapAreaSection>::failure(light_records.error());
     // Dungeon areas (raw light type 2) carry the second dungeon
     // profile (dun20_02) beside the selected first profile: the
     // lighthouse light switch swaps it in for the visit.
@@ -1058,11 +1198,11 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         auto second_bytes =
             rom::read_file(source, std::string(map::light_profile_path_for(4)), accounting);
         if (!second_bytes)
-            return Result<PreparedArtifact>::failure(second_bytes.error());
+            return Result<MapAreaSection>::failure(second_bytes.error());
         second_light_source_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
         auto second_records = map::parse_light_profile_text(second_bytes.value()->bytes());
         if (!second_records)
-            return Result<PreparedArtifact>::failure(second_records.error());
+            return Result<MapAreaSection>::failure(second_records.error());
         second_dungeon_records = std::move(second_records).value();
     }
     std::vector<std::pair<std::int64_t, LiteralValue>> edge_colors;
@@ -1070,9 +1210,8 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         const std::uint32_t color = (index == 0 && area.value().light_type_raw == 0) ? 0U : 4228U;
         edge_colors.emplace_back(index, data_number(color));
     }
-    if (profile_map->weather > 13U)
-        return Result<PreparedArtifact>::failure(
-            invalid_data("map weather is outside HGSS presets"));
+    if (profile_map.weather > 13U)
+        return Result<MapAreaSection>::failure(invalid_data("map weather is outside HGSS presets"));
     std::vector<std::pair<std::string, LiteralValue>> lighting_fields{
         {"records", std::move(light_records).value()}};
     if (second_dungeon_records)
@@ -1080,42 +1219,50 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     LiteralValue render_environment =
         data_record({{"lighting", data_record(std::move(lighting_fields))},
                      {"edgeColors", data_numeric_record(std::move(edge_colors))},
-                     {"weatherId", data_number(profile_map->weather)},
-                     {"fog", fog_literal(operation.fog_presets[profile_map->weather])}});
+                     {"weatherId", data_number(profile_map.weather)},
+                     {"fog", fog_literal(operation.fog_presets[profile_map.weather])}});
 
     std::string environment;
     bool environment_found = false;
     for (const MapDataTransitionEnvironment& entry : operation.transition_environments) {
-        if (entry.map_type == profile_map->map_type) {
+        if (entry.map_type == profile_map.map_type) {
             environment = entry.environment;
             environment_found = true;
             break;
         }
     }
     if (!environment_found)
-        return Result<PreparedArtifact>::failure(
+        return Result<MapAreaSection>::failure(
             invalid_data("map header has no transition environment mapping"));
 
-    std::string battle_background = lowercase_ascii(profile_map->battle_background);
+    std::string battle_background = lowercase_ascii(profile_map.battle_background);
     if (std::find(operation.battle_backgrounds.begin(), operation.battle_backgrounds.end(),
                   battle_background) == operation.battle_backgrounds.end())
-        return Result<PreparedArtifact>::failure(
+        return Result<MapAreaSection>::failure(
             invalid_data("map battle background has no runtime scene key"));
+    return Result<MapAreaSection>::success(MapAreaSection{
+        std::move(area).value(), light_profile, area_member_sha1, light_source_sha1,
+        std::move(render_environment), environment, battle_background, second_light_source_sha1});
+}
 
-    auto rock_member = read_member(5U, profile_map->id);
+Result<MapRockSmash>
+decode_map_rock_smash(const rom::SourceOwner& source, const MapDataOperation& operation,
+                      const std::shared_ptr<storage::ByteAccounting>& accounting,
+                      const MapCatalogRecord& profile_map) {
+    auto rock_member = map_read_member(source, operation, accounting, 5U, profile_map.id);
     if (!rock_member)
-        return Result<PreparedArtifact>::failure(rock_member.error());
+        return Result<MapRockSmash>::failure(rock_member.error());
     const std::string rock_member_sha1 = codec::sha1_hex(rock_member.value()->bytes());
     const std::span<const std::byte> rock_bytes = rock_member.value()->bytes();
     if (rock_bytes.size() != 4U)
-        return Result<PreparedArtifact>::failure(invalid_data("rock smash member is invalid"));
+        return Result<MapRockSmash>::failure(invalid_data("rock smash member is invalid"));
     const codec::Reader rock_reader(rock_bytes);
     const auto rock_odds = rock_reader.u16le(0U);
     const auto rock_table = rock_reader.u16le(2U);
     if (!rock_odds || !rock_table)
-        return Result<PreparedArtifact>::failure(invalid_data("rock smash member is truncated"));
+        return Result<MapRockSmash>::failure(invalid_data("rock smash member is truncated"));
     if (rock_odds.value() > 100U)
-        return Result<PreparedArtifact>::failure(invalid_data("rock smash odds exceed 100"));
+        return Result<MapRockSmash>::failure(invalid_data("rock smash odds exceed 100"));
     const std::uint32_t wanted_table = rock_odds.value() == 0U ? 0U : rock_table.value();
     const MapDataRockSmashTable* rock_items = nullptr;
     for (const MapDataRockSmashTable& table : operation.rock_smash_tables) {
@@ -1125,8 +1272,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         }
     }
     if (rock_items == nullptr)
-        return Result<PreparedArtifact>::failure(
-            invalid_data("rock smash item table type is unknown"));
+        return Result<MapRockSmash>::failure(invalid_data("rock smash item table type is unknown"));
     std::vector<LiteralValue> rock_item_values;
     rock_item_values.reserve(rock_items->items.size());
     for (const std::string& item : rock_items->items)
@@ -1134,30 +1280,37 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     LiteralValue rock_smash =
         data_record({{"odds", data_number(static_cast<std::uint32_t>(rock_odds.value()))},
                      {"items", data_array(std::move(rock_item_values))}});
+    return Result<MapRockSmash>::success(MapRockSmash{std::move(rock_smash), rock_member_sha1});
+}
 
-    auto headbutt_member = read_member(6U, profile_map->id);
+Result<MapHeadbutt> decode_map_headbutt(const rom::SourceOwner& source,
+                                        const MapDataOperation& operation,
+                                        const std::shared_ptr<storage::ByteAccounting>& accounting,
+                                        const MapCatalogRecord& profile_map,
+                                        const std::map<std::uint32_t, std::string>& species_keys) {
+    auto headbutt_member = map_read_member(source, operation, accounting, 6U, profile_map.id);
     if (!headbutt_member)
-        return Result<PreparedArtifact>::failure(headbutt_member.error());
+        return Result<MapHeadbutt>::failure(headbutt_member.error());
     const std::string headbutt_member_sha1 = codec::sha1_hex(headbutt_member.value()->bytes());
     const std::span<const std::byte> headbutt_bytes = headbutt_member.value()->bytes();
     if (headbutt_bytes.size() < 4U)
-        return Result<PreparedArtifact>::failure(invalid_data("headbutt member is invalid"));
+        return Result<MapHeadbutt>::failure(invalid_data("headbutt member is invalid"));
     const codec::Reader headbutt_reader(headbutt_bytes);
     const auto regular_count = headbutt_reader.u16le(0U);
     const auto secret_count = headbutt_reader.u16le(2U);
     if (!regular_count || !secret_count)
-        return Result<PreparedArtifact>::failure(invalid_data("headbutt member is truncated"));
+        return Result<MapHeadbutt>::failure(invalid_data("headbutt member is truncated"));
     std::vector<LiteralValue> regular_trees;
     std::vector<LiteralValue> secret_trees;
     LiteralValue headbutt_slots = data_record(
         {{"common", data_array({})}, {"rare", data_array({})}, {"secret", data_array({})}});
     if (regular_count.value() != 0U) {
-        constexpr std::size_t slot_bytes = 6U * 4U;
+        constexpr std::size_t slot_bytes = std::size_t{6U} * 4U;
         const std::uint64_t expected =
             4ULL + 3ULL * slot_bytes +
             (static_cast<std::uint64_t>(regular_count.value()) + secret_count.value()) * 24ULL;
         if (expected != headbutt_bytes.size())
-            return Result<PreparedArtifact>::failure(
+            return Result<MapHeadbutt>::failure(
                 invalid_data("headbutt member size does not match its tree counts"));
         std::array<std::vector<LiteralValue>, 3> slot_tables;
         for (std::size_t table = 0; table < 3; ++table) {
@@ -1167,11 +1320,10 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                 const auto min_level = headbutt_reader.u8(at + 2U);
                 const auto max_level = headbutt_reader.u8(at + 3U);
                 if (!species || !min_level || !max_level)
-                    return Result<PreparedArtifact>::failure(
-                        invalid_data("headbutt slot is truncated"));
+                    return Result<MapHeadbutt>::failure(invalid_data("headbutt slot is truncated"));
                 const auto name = species_keys.find(species.value());
                 if (name == species_keys.end())
-                    return Result<PreparedArtifact>::failure(
+                    return Result<MapHeadbutt>::failure(
                         invalid_data("headbutt slot names an unknown species"));
                 slot_tables[table].push_back(data_record(
                     {{"species", data_string(name->second)},
@@ -1190,7 +1342,8 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
             for (std::uint32_t tree = 0; tree < count; ++tree) {
                 std::vector<LiteralValue> coords;
                 for (std::uint32_t point = 0; point < 6; ++point) {
-                    const std::size_t at = base + (tree * 6U + point) * 4U;
+                    const std::size_t at =
+                        base + (static_cast<std::size_t>(tree) * 6U + point) * 4U;
                     const auto x = headbutt_reader.u16le(at);
                     const auto z = headbutt_reader.u16le(at + 2U);
                     if (!x || !z)
@@ -1211,59 +1364,25 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         const std::size_t coords_offset = 4U + 3U * slot_bytes;
         auto regular = decode_trees(coords_offset, regular_count.value());
         if (!regular)
-            return Result<PreparedArtifact>::failure(regular.error());
+            return Result<MapHeadbutt>::failure(regular.error());
         regular_trees = std::move(regular).value();
         auto secret =
-            decode_trees(coords_offset + regular_count.value() * 24U, secret_count.value());
+            decode_trees(coords_offset + static_cast<std::size_t>(regular_count.value()) * 24U,
+                         secret_count.value());
         if (!secret)
-            return Result<PreparedArtifact>::failure(secret.error());
+            return Result<MapHeadbutt>::failure(secret.error());
         secret_trees = std::move(secret).value();
     }
     LiteralValue headbutt = data_record({{"regularTrees", data_array(std::move(regular_trees))},
                                          {"secretTrees", data_array(std::move(secret_trees))},
                                          {"slots", std::move(headbutt_slots)}});
+    return Result<MapHeadbutt>::success(MapHeadbutt{std::move(headbutt), headbutt_member_sha1});
+}
 
-    std::vector<std::pair<std::string, LiteralValue>> field_entries{
-        {"schema", data_string("g4-field-map-v20")},
-        {"mapId", data_number(profile_map->id)},
-        {"mapSymbol", data_string(profile_map->symbol)},
-        {"cameraType", data_number(profile_map->camera_type)},
-        {"transitionEnvironment", data_string(environment)},
-        {"fieldUse",
-         data_record({{"flyAllowed", data_boolean(profile_map->fly_allowed)},
-                      {"teleportAllowed", data_boolean(profile_map->fly_allowed &&
-                                                       profile_map->map_type != "CITY_TOWN")},
-                      {"escapeAllowed", data_boolean(profile_map->escape_rope_allowed)},
-                      {"alphFlashRoom", data_boolean(profile_map->symbol ==
-                                                     operation.field_move_policy.alph_flash_room)},
-                      {"alphEscapeRopeRoom",
-                       data_boolean(profile_map->symbol ==
-                                    operation.field_move_policy.alph_escape_rope_room)},
-                      {"icePathB2F", data_boolean(profile_map->symbol ==
-                                                  operation.field_move_policy.ice_path_b2f)},
-                      {"cave", data_boolean(environment == "cave")},
-                      {"unionOrColosseum",
-                       data_boolean(std::find(operation.field_move_policy.union_colosseum.begin(),
-                                              operation.field_move_policy.union_colosseum.end(),
-                                              profile_map->symbol) !=
-                                    operation.field_move_policy.union_colosseum.end())},
-                      {"bikeAllowed", data_boolean(profile_map->bike_allowed)}})},
-        {"region", data_string(profile_map->region)},
-        {"worldMap", data_record({{"mainMatrix", data_boolean(profile_map->matrix_member_id == 0U)},
-                                  {"x", data_number(profile_map->world_map_x)},
-                                  {"y", data_number(profile_map->world_map_y)}})},
-    };
-    for (const MapDataFlypoint& entry : operation.field_move_policy.entry_flypoints) {
-        if (entry.symbol == profile_map->symbol) {
-            field_entries.emplace_back("entryFlypoint", data_number(entry.index));
-            break;
-        }
-    }
-    field_entries.emplace_back("messageBankId", data_number(profile_map->message_member_id));
-    field_entries.emplace_back("scriptBankId", data_number(profile_map->scripts_member_id));
+std::vector<LiteralValue> assemble_map_init_scripts(std::span<const InitScript> init_scripts) {
     std::vector<LiteralValue> init_values;
-    init_values.reserve(init_scripts.value().size());
-    for (const InitScript& descriptor : init_scripts.value()) {
+    init_values.reserve(init_scripts.size());
+    for (const InitScript& descriptor : init_scripts) {
         if (descriptor.type == "on_frame_eq") {
             std::vector<LiteralValue> rules;
             rules.reserve(descriptor.rules.size());
@@ -1279,42 +1398,19 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                                                {"scriptId", data_string(descriptor.script_id)}}));
         }
     }
-    field_entries.emplace_back("initScripts", data_array(std::move(init_values)));
-    std::vector<LiteralValue> flag_overrides;
-    for (const MapDataFlagOverride& rule : operation.audio.flag_music_overrides) {
-        if (rule.map == profile_map->symbol)
-            flag_overrides.push_back(data_record(
-                {{"flagId", data_number(rule.flag_id)}, {"sequence", data_string(rule.sequence)}}));
-    }
-    std::vector<LiteralValue> traversal_overrides;
-    for (const MapDataTraversalOverride& rule : operation.audio.traversal_overrides) {
-        std::vector<std::pair<std::string, LiteralValue>> entry{
-            {"traversal", data_string(rule.traversal)},
-            {"sequence", data_string(rule.sequence)},
-        };
-        if (rule.unless_flag_id)
-            entry.emplace_back("unlessFlagId", data_number(*rule.unless_flag_id));
-        traversal_overrides.push_back(data_record(std::move(entry)));
-    }
-    field_entries.emplace_back(
-        "music", data_record({{"day", data_string("SEQ_" + profile_map->day_music)},
-                              {"night", data_string("SEQ_" + profile_map->night_music)},
-                              {"flagOverrides", data_array(std::move(flag_overrides))},
-                              {"traversalOverrides", data_array(std::move(traversal_overrides))}}));
-    field_entries.emplace_back(
-        "events", data_record({{"background", data_array(std::move(background_values))},
-                               {"objects", data_array(std::move(object_values))},
-                               {"warps", data_array(std::move(warp_values))},
-                               {"coordinates", data_array(std::move(coordinate_values))}}));
-    field_entries.emplace_back("battleBackground", data_string(battle_background));
-    field_entries.emplace_back("wildEncounterMemberId",
-                               data_number(profile_map->wild_encounter_member_id));
-    field_entries.emplace_back("rockSmash", std::move(rock_smash));
-    field_entries.emplace_back("headbutt", std::move(headbutt));
-    field_entries.emplace_back("soundplates", data_array(std::move(soundplate_values)));
-    field_entries.emplace_back("renderEnvironment", std::move(render_environment));
-    LiteralValue field = data_record(std::move(field_entries));
+    return init_values;
+}
 
+Result<PreparedArtifact> finish_map_data_artifact(
+    const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
+    const rom::SourceOwner& source, const std::shared_ptr<storage::ByteAccounting>& accounting,
+    const MapSelector& selector, const LiteralValue& field, const MapCatalogRecord& profile_map,
+    const std::string& zone_member_sha1, const std::string& header_member_sha1,
+    const std::string& matrix_member_sha1, const std::optional<std::uint32_t>& land_member_id,
+    const std::optional<std::string>& land_member_sha1, const std::string& area_member_sha1,
+    std::uint8_t light_profile, const std::string& light_source_sha1,
+    const std::string& second_light_source_sha1, bool second_dungeon,
+    const std::string& rock_member_sha1, const std::string& headbutt_member_sha1) {
     // Only the event and script-header archives (0 and 1) are recorded
     // as dependencies; hashing the remaining archives (land data alone
     // is ~19 MB) per map job bought nothing. The two digests come from
@@ -1346,10 +1442,10 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         {"mapCatalogVersion", data_string("hgss-map-catalog-v1")},
         {"versionRomSha1", data_string(source->sha1())},
         {"eventNarc", archive_record(0U)},
-        {"eventMemberId", data_number(profile_map->event_member_id)},
-        {"eventMemberSha1", data_string(codec::sha1_hex(zone_member.value()->bytes()))},
-        {"scriptHeaderMemberId", data_number(profile_map->script_header_member_id)},
-        {"scriptHeaderMemberSha1", data_string(codec::sha1_hex(header_member.value()->bytes()))},
+        {"eventMemberId", data_number(profile_map.event_member_id)},
+        {"eventMemberSha1", data_string(zone_member_sha1)},
+        {"scriptHeaderMemberId", data_number(profile_map.script_header_member_id)},
+        {"scriptHeaderMemberSha1", data_string(header_member_sha1)},
         {"scriptHeaderNarc", archive_record(1U)},
         {"matrixMemberSha1", data_string(matrix_member_sha1)},
     };
@@ -1358,13 +1454,13 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         dependency_entries.emplace_back("landDataMemberSha1", data_string(*land_member_sha1));
     }
     dependency_entries.emplace_back("areaDataMemberId",
-                                    data_number(profile_map->area_data_member_id));
+                                    data_number(profile_map.area_data_member_id));
     dependency_entries.emplace_back("areaDataMemberSha1", data_string(area_member_sha1));
     dependency_entries.emplace_back(
         "fieldLightSourcePath",
         data_string(std::string(map::light_profile_path_for(light_profile))));
     dependency_entries.emplace_back("fieldLightSourceSha1", data_string(light_source_sha1));
-    if (area.value().light_type_raw == 2) {
+    if (second_dungeon) {
         dependency_entries.emplace_back("secondDungeonFieldLightSourcePath",
                                         data_string(std::string(map::light_profile_path_for(4))));
         dependency_entries.emplace_back("secondDungeonFieldLightSourceSha1",
@@ -1424,6 +1520,153 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         return Result<PreparedArtifact>::failure(paths_valid.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         job, std::move(depends), std::move(outputs), OperationResult{std::monostate{}}});
+}
+
+} // namespace
+
+Result<PreparedArtifact>
+compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
+                 const rom::SourceOwner& source,
+                 const std::shared_ptr<storage::ByteAccounting>& accounting,
+                 const MapSelector& selector, std::string_view producer_fingerprint,
+                 std::string_view version_id) {
+    if (source == nullptr || version_id.empty() || producer_fingerprint.empty())
+        return Result<PreparedArtifact>::failure(
+            invalid_data("map-data execution context is incomplete"));
+    auto lookups_result = build_map_data_lookups(operation, selector);
+    if (!lookups_result)
+        return Result<PreparedArtifact>::failure(lookups_result.error());
+    auto lookups = std::move(lookups_result).value();
+    const MapCatalogRecord* profile_map = lookups.profile_map;
+
+    auto zone_result = decode_map_zone_data(source, operation, accounting, lookups);
+    if (!zone_result)
+        return Result<PreparedArtifact>::failure(zone_result.error());
+    auto zone_data = std::move(zone_result).value();
+
+    auto normalized_result =
+        normalize_map_events(zone_data.zone_events, zone_data.hidden_items, lookups.std_names);
+    if (!normalized_result)
+        return Result<PreparedArtifact>::failure(normalized_result.error());
+    auto normalized = std::move(normalized_result).value();
+
+    auto object_values_result = assemble_map_object_values(operation, normalized.objects, lookups);
+    if (!object_values_result)
+        return Result<PreparedArtifact>::failure(object_values_result.error());
+    auto object_values = std::move(object_values_result).value();
+
+    auto [background_values, warp_values, coordinate_values] = assemble_map_event_values(
+        normalized.backgrounds, normalized.coordinates, zone_data.zone_events);
+
+    auto matrix_result = decode_map_matrix_section(source, operation, accounting, *profile_map);
+    if (!matrix_result)
+        return Result<PreparedArtifact>::failure(matrix_result.error());
+    auto matrix_section = std::move(matrix_result).value();
+
+    auto area_result = decode_map_area_section(source, operation, accounting, *profile_map);
+    if (!area_result)
+        return Result<PreparedArtifact>::failure(area_result.error());
+    auto area_section = std::move(area_result).value();
+
+    auto rock_result = decode_map_rock_smash(source, operation, accounting, *profile_map);
+    if (!rock_result)
+        return Result<PreparedArtifact>::failure(rock_result.error());
+    auto rock_section = std::move(rock_result).value();
+
+    auto headbutt_result =
+        decode_map_headbutt(source, operation, accounting, *profile_map, lookups.species_keys);
+    if (!headbutt_result)
+        return Result<PreparedArtifact>::failure(headbutt_result.error());
+    auto headbutt_section = std::move(headbutt_result).value();
+
+    const std::string& environment = area_section.environment;
+    const std::string& battle_background = area_section.battle_background;
+    LiteralValue& render_environment = area_section.render_environment;
+    auto soundplate_values = std::move(matrix_section.soundplate_values);
+    LiteralValue rock_smash = std::move(rock_section.rock_smash);
+    LiteralValue headbutt = std::move(headbutt_section.headbutt);
+    std::vector<std::pair<std::string, LiteralValue>> field_entries{
+        {"schema", data_string("g4-field-map-v20")},
+        {"mapId", data_number(profile_map->id)},
+        {"mapSymbol", data_string(profile_map->symbol)},
+        {"cameraType", data_number(profile_map->camera_type)},
+        {"transitionEnvironment", data_string(environment)},
+        {"fieldUse",
+         data_record({{"flyAllowed", data_boolean(profile_map->fly_allowed)},
+                      {"teleportAllowed", data_boolean(profile_map->fly_allowed &&
+                                                       profile_map->map_type != "CITY_TOWN")},
+                      {"escapeAllowed", data_boolean(profile_map->escape_rope_allowed)},
+                      {"alphFlashRoom", data_boolean(profile_map->symbol ==
+                                                     operation.field_move_policy.alph_flash_room)},
+                      {"alphEscapeRopeRoom",
+                       data_boolean(profile_map->symbol ==
+                                    operation.field_move_policy.alph_escape_rope_room)},
+                      {"icePathB2F", data_boolean(profile_map->symbol ==
+                                                  operation.field_move_policy.ice_path_b2f)},
+                      {"cave", data_boolean(environment == "cave")},
+                      {"unionOrColosseum",
+                       data_boolean(std::find(operation.field_move_policy.union_colosseum.begin(),
+                                              operation.field_move_policy.union_colosseum.end(),
+                                              profile_map->symbol) !=
+                                    operation.field_move_policy.union_colosseum.end())},
+                      {"bikeAllowed", data_boolean(profile_map->bike_allowed)}})},
+        {"region", data_string(profile_map->region)},
+        {"worldMap", data_record({{"mainMatrix", data_boolean(profile_map->matrix_member_id == 0U)},
+                                  {"x", data_number(profile_map->world_map_x)},
+                                  {"y", data_number(profile_map->world_map_y)}})},
+    };
+    for (const MapDataFlypoint& entry : operation.field_move_policy.entry_flypoints) {
+        if (entry.symbol == profile_map->symbol) {
+            field_entries.emplace_back("entryFlypoint", data_number(entry.index));
+            break;
+        }
+    }
+    field_entries.emplace_back("messageBankId", data_number(profile_map->message_member_id));
+    field_entries.emplace_back("scriptBankId", data_number(profile_map->scripts_member_id));
+    auto init_values = assemble_map_init_scripts(zone_data.init_scripts);
+    field_entries.emplace_back("initScripts", data_array(std::move(init_values)));
+    std::vector<LiteralValue> flag_overrides;
+    for (const MapDataFlagOverride& rule : operation.audio.flag_music_overrides) {
+        if (rule.map == profile_map->symbol)
+            flag_overrides.push_back(data_record(
+                {{"flagId", data_number(rule.flag_id)}, {"sequence", data_string(rule.sequence)}}));
+    }
+    std::vector<LiteralValue> traversal_overrides;
+    for (const MapDataTraversalOverride& rule : operation.audio.traversal_overrides) {
+        std::vector<std::pair<std::string, LiteralValue>> entry{
+            {"traversal", data_string(rule.traversal)},
+            {"sequence", data_string(rule.sequence)},
+        };
+        if (rule.unless_flag_id)
+            entry.emplace_back("unlessFlagId", data_number(*rule.unless_flag_id));
+        traversal_overrides.push_back(data_record(std::move(entry)));
+    }
+    field_entries.emplace_back(
+        "music", data_record({{"day", data_string("SEQ_" + profile_map->day_music)},
+                              {"night", data_string("SEQ_" + profile_map->night_music)},
+                              {"flagOverrides", data_array(std::move(flag_overrides))},
+                              {"traversalOverrides", data_array(std::move(traversal_overrides))}}));
+    field_entries.emplace_back(
+        "events", data_record({{"background", data_array(std::move(background_values))},
+                               {"objects", data_array(std::move(object_values))},
+                               {"warps", data_array(std::move(warp_values))},
+                               {"coordinates", data_array(std::move(coordinate_values))}}));
+    field_entries.emplace_back("battleBackground", data_string(battle_background));
+    field_entries.emplace_back("wildEncounterMemberId",
+                               data_number(profile_map->wild_encounter_member_id));
+    field_entries.emplace_back("rockSmash", std::move(rock_smash));
+    field_entries.emplace_back("headbutt", std::move(headbutt));
+    field_entries.emplace_back("soundplates", data_array(std::move(soundplate_values)));
+    field_entries.emplace_back("renderEnvironment", std::move(render_environment));
+    LiteralValue field = data_record(std::move(field_entries));
+
+    return finish_map_data_artifact(
+        operation, job, std::move(depends), source, accounting, selector, field, *profile_map,
+        zone_data.zone_member_sha1, zone_data.header_member_sha1, matrix_section.matrix_member_sha1,
+        matrix_section.land_member_id, matrix_section.land_member_sha1,
+        area_section.area_member_sha1, area_section.light_profile, area_section.light_source_sha1,
+        area_section.second_light_source_sha1, area_section.area.light_type_raw == 2,
+        rock_section.rock_member_sha1, headbutt_section.headbutt_member_sha1);
 }
 
 } // namespace portemon::runtime::producer::field_data

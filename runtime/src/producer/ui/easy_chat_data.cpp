@@ -80,6 +80,71 @@ struct Tokenizer final {
         return found->second;
     }
 
+    Result<std::monostate> tokenize_extended_control(const std::vector<std::uint16_t>& words,
+                                                     std::size_t& cursor,
+                                                     std::vector<LiteralValue>& tokens) const {
+        const auto next = [&]() -> Result<std::uint16_t> {
+            if (cursor >= words.size())
+                return Result<std::uint16_t>::failure(
+                    invalid("easy-chat message token is truncated"));
+            return Result<std::uint16_t>::success(words[cursor++]);
+        };
+        auto control = next();
+        auto argc = next();
+        if (!control)
+            return Result<std::monostate>::failure(control.error());
+        if (!argc)
+            return Result<std::monostate>::failure(argc.error());
+        std::vector<LiteralValue> args;
+        std::vector<LiteralValue> raw{literal_number(0xfffeU), literal_number(control.value()),
+                                      literal_number(argc.value())};
+        for (std::uint32_t index = 0; index < argc.value(); ++index) {
+            auto argument = next();
+            if (!argument)
+                return Result<std::monostate>::failure(argument.error());
+            args.push_back(literal_number(argument.value()));
+            raw.push_back(literal_number(argument.value()));
+        }
+        std::vector<std::pair<std::string, LiteralValue>> fields{
+            {"kind", literal_string(control_kind(control.value()))},
+            {"control", literal_number(control.value())}};
+        if (const auto name = control_name(control.value()))
+            fields.emplace_back("name", literal_string(*name));
+        fields.emplace_back("args", literal_array(std::move(args)));
+        fields.emplace_back("raw", literal_array(std::move(raw)));
+        tokens.push_back(literal_record(std::move(fields)));
+        return Result<std::monostate>::success();
+    }
+
+    Result<std::monostate> tokenize_substitution(const std::vector<std::uint16_t>& words,
+                                                 std::size_t& cursor,
+                                                 std::vector<LiteralValue>& tokens) const {
+        const auto next = [&]() -> Result<std::uint16_t> {
+            if (cursor >= words.size())
+                return Result<std::uint16_t>::failure(
+                    invalid("easy-chat message token is truncated"));
+            return Result<std::uint16_t>::success(words[cursor++]);
+        };
+        auto length = next();
+        if (!length)
+            return Result<std::monostate>::failure(length.error());
+        std::vector<LiteralValue> raw;
+        for (std::uint32_t index = 0; index < length.value(); ++index) {
+            auto unit = next();
+            if (!unit)
+                return Result<std::monostate>::failure(unit.error());
+            raw.push_back(literal_number(unit.value()));
+        }
+        tokens.push_back(literal_record({
+            {"kind", literal_string("substitution")},
+            {"control", literal_number(0xf100U)},
+            {"name", literal_string("TRNAME")},
+            {"args", literal_array({})},
+            {"raw", literal_array(std::move(raw))},
+        }));
+        return Result<std::monostate>::success();
+    }
+
     [[nodiscard]] Result<std::vector<LiteralValue>>
     tokenize(const std::vector<std::uint16_t>& words) const {
         std::vector<LiteralValue> tokens;
@@ -125,49 +190,11 @@ struct Tokenizer final {
                     {"raw", literal_array({literal_number(code)})},
                 }));
             } else if (kind.value() == 5U) {
-                auto control = next();
-                auto argc = next();
-                if (!control)
-                    return Result<std::vector<LiteralValue>>::failure(control.error());
-                if (!argc)
-                    return Result<std::vector<LiteralValue>>::failure(argc.error());
-                std::vector<LiteralValue> args;
-                std::vector<LiteralValue> raw{literal_number(0xfffeU),
-                                              literal_number(control.value()),
-                                              literal_number(argc.value())};
-                for (std::uint32_t index = 0; index < argc.value(); ++index) {
-                    auto argument = next();
-                    if (!argument)
-                        return Result<std::vector<LiteralValue>>::failure(argument.error());
-                    args.push_back(literal_number(argument.value()));
-                    raw.push_back(literal_number(argument.value()));
-                }
-                std::vector<std::pair<std::string, LiteralValue>> fields{
-                    {"kind", literal_string(control_kind(control.value()))},
-                    {"control", literal_number(control.value())}};
-                if (const auto name = control_name(control.value()))
-                    fields.emplace_back("name", literal_string(*name));
-                fields.emplace_back("args", literal_array(std::move(args)));
-                fields.emplace_back("raw", literal_array(std::move(raw)));
-                tokens.push_back(literal_record(std::move(fields)));
+                if (auto tokenized = tokenize_extended_control(words, cursor, tokens); !tokenized)
+                    return Result<std::vector<LiteralValue>>::failure(tokenized.error());
             } else if (kind.value() == 6U) {
-                auto length = next();
-                if (!length)
-                    return Result<std::vector<LiteralValue>>::failure(length.error());
-                std::vector<LiteralValue> raw;
-                for (std::uint32_t index = 0; index < length.value(); ++index) {
-                    auto unit = next();
-                    if (!unit)
-                        return Result<std::vector<LiteralValue>>::failure(unit.error());
-                    raw.push_back(literal_number(unit.value()));
-                }
-                tokens.push_back(literal_record({
-                    {"kind", literal_string("substitution")},
-                    {"control", literal_number(0xf100U)},
-                    {"name", literal_string("TRNAME")},
-                    {"args", literal_array({})},
-                    {"raw", literal_array(std::move(raw))},
-                }));
+                if (auto tokenized = tokenize_substitution(words, cursor, tokens); !tokenized)
+                    return Result<std::vector<LiteralValue>>::failure(tokenized.error());
             } else if (kind.value() == 7U) {
                 auto code = next();
                 if (!code)
@@ -205,38 +232,42 @@ std::uint32_t substitution_slots(const std::vector<LiteralValue>& tokens) {
     return slots;
 }
 
-} // namespace
-
-Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
-                                   std::span<const std::vector<std::byte>> members,
-                                   std::string_view archive_sha1,
-                                   const std::map<std::uint32_t, std::string>& species_by_native_id,
-                                   std::string_view rom_sha1) {
+struct CatalogAssembler final {
+    const EasyChatDataOperation& operation;
+    std::span<const std::vector<std::byte>> members;
+    const std::map<std::uint32_t, std::string>& species_by_native_id;
     Tokenizer tokenizer;
     std::vector<messages::Glyph> glyphs;
-    glyphs.reserve(operation.glyphs.size());
-    for (const auto& glyph : operation.glyphs) {
-        tokenizer.glyph_text[glyph.code] = glyph.text;
-        glyphs.push_back(messages::Glyph{glyph.code, glyph.text});
-    }
     std::vector<messages::TextControl> controls;
-    controls.reserve(operation.control_names.size());
-    for (const auto& control : operation.control_names) {
-        tokenizer.control_names[control.code] = control.name;
-        controls.push_back(messages::TextControl{control.code, control.name});
+    std::vector<LiteralValue> dependencies;
+    std::map<std::uint32_t, std::vector<messages::LabeledMessage>> decoded_banks;
+
+    CatalogAssembler(const EasyChatDataOperation& operation_arg,
+                     std::span<const std::vector<std::byte>> members_arg,
+                     std::string_view archive_sha1,
+                     const std::map<std::uint32_t, std::string>& species_arg)
+        : operation(operation_arg), members(members_arg), species_by_native_id(species_arg) {
+        glyphs.reserve(operation.glyphs.size());
+        for (const auto& glyph : operation.glyphs) {
+            tokenizer.glyph_text[glyph.code] = glyph.text;
+            glyphs.push_back(messages::Glyph{glyph.code, glyph.text});
+        }
+        controls.reserve(operation.control_names.size());
+        for (const auto& control : operation.control_names) {
+            tokenizer.control_names[control.code] = control.name;
+            controls.push_back(messages::TextControl{control.code, control.name});
+        }
+
+        dependencies.push_back(
+            literal_string(operation.cache_format + ":" + operation.catalog_schema));
+        dependencies.push_back(literal_record({
+            {"role", literal_string("message-archive")},
+            {"sha1", literal_string(std::string(archive_sha1))},
+        }));
     }
 
-    std::vector<LiteralValue> dependencies;
-    dependencies.push_back(literal_string(operation.cache_format + ":" + operation.catalog_schema));
-    dependencies.push_back(literal_record({
-        {"role", literal_string("message-archive")},
-        {"sha1", literal_string(std::string(archive_sha1))},
-    }));
-
-    std::map<std::uint32_t, std::vector<messages::LabeledMessage>> decoded_banks;
-    const auto decode_bank =
-        [&](std::uint32_t bank_id,
-            std::optional<std::uint32_t> expected_count) -> Result<std::vector<LiteralValue>> {
+    Result<std::vector<LiteralValue>> decode_bank(std::uint32_t bank_id,
+                                                  std::optional<std::uint32_t> expected_count) {
         const auto cached = decoded_banks.find(bank_id);
         if (cached != decoded_banks.end()) {
             if (expected_count && cached->second.size() != *expected_count)
@@ -274,9 +305,9 @@ Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
         }
         decoded_banks.emplace(bank_id, std::move(decoded).value());
         return Result<std::vector<LiteralValue>>::success(std::move(out));
-    };
+    }
 
-    const auto eligibility = [&](std::uint32_t word_id) -> Result<LiteralValue> {
+    Result<LiteralValue> eligibility(std::uint32_t word_id) {
         if (word_id <= operation.seen_max_word_id) {
             const auto found = species_by_native_id.find(word_id);
             if (found == species_by_native_id.end())
@@ -303,246 +334,314 @@ Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
                 {"bit", literal_number(word_id - operation.trendy_base)},
             }));
         return Result<LiteralValue>::success(literal_record({{"kind", literal_string("always")}}));
-    };
-
-    std::vector<LiteralValue> words;
-    std::uint32_t next_word_id = 0;
-    for (const auto& bank : operation.word_banks) {
-        if (bank.first_word_id != next_word_id)
-            return Result<Artifacts>::failure(
-                invalid("easy-chat word banks do not form a dense dictionary"));
-        auto messages = decode_bank(bank.message_bank, bank.word_count);
-        if (!messages)
-            return Result<Artifacts>::failure(messages.error());
-        for (std::uint32_t offset = 0; offset < bank.word_count; ++offset) {
-            const std::uint32_t word_id = bank.first_word_id + offset;
-            auto kind = eligibility(word_id);
-            if (!kind)
-                return Result<Artifacts>::failure(kind.error());
-            words.push_back(literal_record({
-                {"id", literal_number(word_id)},
-                {"tokens", messages.value()[offset]},
-                {"eligibility", std::move(kind).value()},
-            }));
-        }
-        next_word_id += bank.word_count;
     }
-    if (words.empty())
-        return Result<Artifacts>::failure(invalid("easy-chat word dictionary is empty"));
 
-    std::vector<LiteralValue> templates;
-    for (std::size_t logical = 0; logical < operation.template_banks.size(); ++logical) {
-        auto messages = decode_bank(operation.template_banks[logical], operation.template_messages);
-        if (!messages)
-            return Result<Artifacts>::failure(messages.error());
-        for (std::uint32_t number = 0; number < operation.template_messages; ++number) {
-            const auto& token_table = messages.value()[number];
-            const auto* owner = std::get_if<LiteralValue::TableOwner>(&token_table.value);
-            std::vector<LiteralValue> token_values;
-            if (owner != nullptr && *owner) {
-                for (const auto& entry : (*owner)->entries)
-                    token_values.push_back(entry.value);
+    Result<std::vector<LiteralValue>> build_words() {
+        std::vector<LiteralValue> words;
+        std::uint32_t next_word_id = 0;
+        for (const auto& bank : operation.word_banks) {
+            if (bank.first_word_id != next_word_id)
+                return Result<std::vector<LiteralValue>>::failure(
+                    invalid("easy-chat word banks do not form a dense dictionary"));
+            auto messages = decode_bank(bank.message_bank, bank.word_count);
+            if (!messages)
+                return Result<std::vector<LiteralValue>>::failure(messages.error());
+            for (std::uint32_t offset = 0; offset < bank.word_count; ++offset) {
+                const std::uint32_t word_id = bank.first_word_id + offset;
+                auto kind = eligibility(word_id);
+                if (!kind)
+                    return Result<std::vector<LiteralValue>>::failure(kind.error());
+                words.push_back(literal_record({
+                    {"id", literal_number(word_id)},
+                    {"tokens", messages.value()[offset]},
+                    {"eligibility", std::move(kind).value()},
+                }));
             }
-            const std::uint32_t slots = substitution_slots(token_values);
-            if (slots > 2U)
-                return Result<Artifacts>::failure(
-                    invalid("easy-chat template carries more than two slots"));
-            templates.push_back(literal_record({
-                {"bank", literal_number(static_cast<std::uint32_t>(logical))},
-                {"number", literal_number(number)},
-                {"wordCount", literal_number(slots)},
-                {"tokens", token_table},
-            }));
+            next_word_id += bank.word_count;
         }
+        if (words.empty())
+            return Result<std::vector<LiteralValue>>::failure(
+                invalid("easy-chat word dictionary is empty"));
+        return Result<std::vector<LiteralValue>>::success(std::move(words));
     }
 
-    for (const std::uint32_t bank_id : operation.interface_banks) {
-        auto decoded = decode_bank(bank_id, std::nullopt);
-        if (!decoded)
-            return Result<Artifacts>::failure(decoded.error());
+    Result<std::vector<LiteralValue>> build_templates() {
+        std::vector<LiteralValue> templates;
+        for (std::size_t logical = 0; logical < operation.template_banks.size(); ++logical) {
+            auto messages =
+                decode_bank(operation.template_banks[logical], operation.template_messages);
+            if (!messages)
+                return Result<std::vector<LiteralValue>>::failure(messages.error());
+            for (std::uint32_t number = 0; number < operation.template_messages; ++number) {
+                const auto& token_table = messages.value()[number];
+                const auto* owner = std::get_if<LiteralValue::TableOwner>(&token_table.value);
+                std::vector<LiteralValue> token_values;
+                if (owner != nullptr && *owner) {
+                    for (const auto& entry : (*owner)->entries)
+                        token_values.push_back(entry.value);
+                }
+                const std::uint32_t slots = substitution_slots(token_values);
+                if (slots > 2U)
+                    return Result<std::vector<LiteralValue>>::failure(
+                        invalid("easy-chat template carries more than two slots"));
+                templates.push_back(literal_record({
+                    {"bank", literal_number(static_cast<std::uint32_t>(logical))},
+                    {"number", literal_number(number)},
+                    {"wordCount", literal_number(slots)},
+                    {"tokens", token_table},
+                }));
+            }
+        }
+        return Result<std::vector<LiteralValue>>::success(std::move(templates));
     }
 
-    const auto message_tokens =
-        [&](const EasyChatMessageSelection& selection) -> Result<LiteralValue> {
+    Result<std::monostate> decode_interface_banks() {
+        for (const std::uint32_t bank_id : operation.interface_banks) {
+            auto decoded = decode_bank(bank_id, std::nullopt);
+            if (!decoded)
+                return Result<std::monostate>::failure(decoded.error());
+        }
+        return Result<std::monostate>::success();
+    }
+
+    Result<LiteralValue> message_tokens(const EasyChatMessageSelection& selection) {
         auto messages = decode_bank(selection.bank_id, std::nullopt);
         if (!messages)
             return Result<LiteralValue>::failure(messages.error());
         if (selection.message_id >= messages.value().size())
             return Result<LiteralValue>::failure(invalid("easy-chat message is missing"));
         return Result<LiteralValue>::success(messages.value()[selection.message_id]);
+    }
+
+    Result<std::vector<LiteralValue>> build_groups() {
+        std::vector<LiteralValue> groups;
+        for (std::size_t index = 0; index < operation.groups.size(); ++index) {
+            auto labels = message_tokens(EasyChatMessageSelection{
+                operation.group_label_bank, static_cast<std::uint32_t>(index)});
+            if (!labels)
+                return Result<std::vector<LiteralValue>>::failure(labels.error());
+            std::vector<LiteralValue> word_ids;
+            for (const std::uint32_t word_id : operation.groups[index].word_ids)
+                word_ids.push_back(literal_number(word_id));
+            groups.push_back(literal_record({
+                {"key", literal_string(operation.groups[index].key)},
+                {"labelTokens", std::move(labels).value()},
+                {"wordIds", literal_array(std::move(word_ids))},
+            }));
+        }
+        return Result<std::vector<LiteralValue>>::success(std::move(groups));
+    }
+
+    Result<std::vector<LiteralValue>> build_initials() {
+        std::vector<LiteralValue> initials;
+        for (std::size_t index = 0; index < operation.initials.size(); ++index) {
+            if (index >= operation.grid_cells.size())
+                return Result<std::vector<LiteralValue>>::failure(
+                    invalid("easy-chat initial list has no grid letter"));
+            const auto& cell = operation.grid_cells[index];
+            const auto glyph =
+                tokenizer.glyph_text.find(static_cast<std::uint16_t>(cell.char_code));
+            if (glyph == tokenizer.glyph_text.end())
+                return Result<std::vector<LiteralValue>>::failure(
+                    invalid("easy-chat initial grid letter has no charmap glyph"));
+            std::vector<LiteralValue> candidates;
+            for (const auto& candidate : operation.initials[index].candidates) {
+                if (candidate.word_id) {
+                    candidates.push_back(literal_number(*candidate.word_id));
+                } else {
+                    std::vector<LiteralValue> alternatives;
+                    alternatives.reserve(candidate.alternatives.size());
+                    for (const std::uint32_t word_id : candidate.alternatives)
+                        alternatives.push_back(literal_number(word_id));
+                    candidates.push_back(literal_array(std::move(alternatives)));
+                }
+            }
+            initials.push_back(literal_record({
+                {"key", literal_string(operation.initials[index].key)},
+                {"labelTokens", literal_array({literal_record({
+                                    {"kind", literal_string("glyph")},
+                                    {"code", literal_number(cell.char_code)},
+                                    {"text", literal_string(glyph->second)},
+                                    {"raw", literal_array({literal_number(cell.char_code)})},
+                                })})},
+                {"candidates", literal_array(std::move(candidates))},
+            }));
+        }
+        return Result<std::vector<LiteralValue>>::success(std::move(initials));
+    }
+
+    Result<LiteralValue> build_interface() {
+        auto category_empty = message_tokens(operation.category_empty);
+        auto tab0 =
+            operation.tabs.size() > 0
+                ? message_tokens(operation.tabs[0])
+                : Result<LiteralValue>::failure(invalid("easy-chat interface tabs are incomplete"));
+        auto tab1 =
+            operation.tabs.size() > 1
+                ? message_tokens(operation.tabs[1])
+                : Result<LiteralValue>::failure(invalid("easy-chat interface tabs are incomplete"));
+        auto button0 = operation.buttons.size() > 0
+                           ? message_tokens(operation.buttons[0])
+                           : Result<LiteralValue>::failure(
+                                 invalid("easy-chat interface buttons are incomplete"));
+        auto button1 = operation.buttons.size() > 1
+                           ? message_tokens(operation.buttons[1])
+                           : Result<LiteralValue>::failure(
+                                 invalid("easy-chat interface buttons are incomplete"));
+        auto button2 = operation.buttons.size() > 2
+                           ? message_tokens(operation.buttons[2])
+                           : Result<LiteralValue>::failure(
+                                 invalid("easy-chat interface buttons are incomplete"));
+        auto prompt_answer = message_tokens(operation.prompt_answer);
+        auto prompt_incomplete = message_tokens(operation.prompt_incomplete);
+        auto prompt_quit = message_tokens(operation.prompt_quit);
+        auto ordinary = message_tokens(operation.ordinary);
+        for (const Result<LiteralValue>* result :
+             {&category_empty, &tab0, &tab1, &button0, &button1, &button2, &prompt_answer,
+              &prompt_incomplete, &prompt_quit, &ordinary}) {
+            if (!*result)
+                return Result<LiteralValue>::failure(result->error());
+        }
+        return Result<LiteralValue>::success(literal_record({
+            {"categoryEmpty", std::move(category_empty).value()},
+            {"tabs", literal_array({std::move(tab0).value(), std::move(tab1).value()})},
+            {"buttons", literal_array({std::move(button0).value(), std::move(button1).value(),
+                                       std::move(button2).value()})},
+            {"prompts", literal_record({
+                            {"answer", std::move(prompt_answer).value()},
+                            {"incomplete", std::move(prompt_incomplete).value()},
+                            {"quit", std::move(prompt_quit).value()},
+                        })},
+            {"ordinary", std::move(ordinary).value()},
+        }));
+    }
+
+    struct SimpleSections final {
+        std::vector<LiteralValue> primo_words;
+        std::vector<LiteralValue> grid_cells;
+        std::vector<LiteralValue> avatar_choices;
+        std::vector<LiteralValue> avatar_rows;
     };
 
-    std::vector<LiteralValue> groups;
-    for (std::size_t index = 0; index < operation.groups.size(); ++index) {
-        auto labels = message_tokens(EasyChatMessageSelection{operation.group_label_bank,
-                                                              static_cast<std::uint32_t>(index)});
-        if (!labels)
-            return Result<Artifacts>::failure(labels.error());
-        std::vector<LiteralValue> word_ids;
-        for (const std::uint32_t word_id : operation.groups[index].word_ids)
-            word_ids.push_back(literal_number(word_id));
-        groups.push_back(literal_record({
-            {"key", literal_string(operation.groups[index].key)},
-            {"labelTokens", std::move(labels).value()},
-            {"wordIds", literal_array(std::move(word_ids))},
-        }));
-    }
-
-    std::vector<LiteralValue> initials;
-    for (std::size_t index = 0; index < operation.initials.size(); ++index) {
-        if (index >= operation.grid_cells.size())
-            return Result<Artifacts>::failure(invalid("easy-chat initial list has no grid letter"));
-        const auto& cell = operation.grid_cells[index];
-        const auto glyph = tokenizer.glyph_text.find(static_cast<std::uint16_t>(cell.char_code));
-        if (glyph == tokenizer.glyph_text.end())
-            return Result<Artifacts>::failure(
-                invalid("easy-chat initial grid letter has no charmap glyph"));
-        std::vector<LiteralValue> candidates;
-        for (const auto& candidate : operation.initials[index].candidates) {
-            if (candidate.word_id) {
-                candidates.push_back(literal_number(*candidate.word_id));
-            } else {
-                std::vector<LiteralValue> alternatives;
-                alternatives.reserve(candidate.alternatives.size());
-                for (const std::uint32_t word_id : candidate.alternatives)
-                    alternatives.push_back(literal_number(word_id));
-                candidates.push_back(literal_array(std::move(alternatives)));
-            }
+    SimpleSections build_simple_sections() {
+        std::vector<LiteralValue> primo_words;
+        primo_words.reserve(operation.primo_words.size());
+        for (const std::uint32_t word_id : operation.primo_words)
+            primo_words.push_back(literal_number(word_id));
+        std::vector<LiteralValue> grid_cells;
+        grid_cells.reserve(operation.grid_cells.size());
+        for (const auto& cell : operation.grid_cells) {
+            grid_cells.push_back(literal_record({
+                {"char", literal_number(cell.char_code)},
+                {"x", literal_number(cell.x)},
+                {"y", literal_number(cell.y)},
+                {"up", literal_number(cell.up)},
+                {"down", literal_number(cell.down)},
+                {"left", literal_number(cell.left)},
+                {"right", literal_number(cell.right)},
+                {"belowBack", literal_number(cell.below_back)},
+                {"aboveBack", literal_number(cell.above_back)},
+            }));
         }
-        initials.push_back(literal_record({
-            {"key", literal_string(operation.initials[index].key)},
-            {"labelTokens", literal_array({literal_record({
-                                {"kind", literal_string("glyph")},
-                                {"code", literal_number(cell.char_code)},
-                                {"text", literal_string(glyph->second)},
-                                {"raw", literal_array({literal_number(cell.char_code)})},
-                            })})},
-            {"candidates", literal_array(std::move(candidates))},
-        }));
+        std::vector<LiteralValue> avatar_choices;
+        for (const auto& choice : operation.avatar_choices) {
+            std::vector<LiteralValue> row;
+            row.reserve(choice.size());
+            for (const std::uint32_t value : choice)
+                row.push_back(literal_number(value));
+            avatar_choices.push_back(literal_array(std::move(row)));
+        }
+        std::vector<LiteralValue> avatar_rows;
+        avatar_rows.reserve(operation.avatar_rows.size());
+        for (const auto& [sprite_id, class_id] : operation.avatar_rows) {
+            avatar_rows.push_back(literal_record({
+                {"spriteId", literal_number(sprite_id)},
+                {"classId", literal_number(class_id)},
+            }));
+        }
+        return SimpleSections{std::move(primo_words), std::move(grid_cells),
+                              std::move(avatar_choices), std::move(avatar_rows)};
     }
 
-    auto category_empty = message_tokens(operation.category_empty);
-    auto tab0 =
-        operation.tabs.size() > 0
-            ? message_tokens(operation.tabs[0])
-            : Result<LiteralValue>::failure(invalid("easy-chat interface tabs are incomplete"));
-    auto tab1 =
-        operation.tabs.size() > 1
-            ? message_tokens(operation.tabs[1])
-            : Result<LiteralValue>::failure(invalid("easy-chat interface tabs are incomplete"));
-    auto button0 =
-        operation.buttons.size() > 0
-            ? message_tokens(operation.buttons[0])
-            : Result<LiteralValue>::failure(invalid("easy-chat interface buttons are incomplete"));
-    auto button1 =
-        operation.buttons.size() > 1
-            ? message_tokens(operation.buttons[1])
-            : Result<LiteralValue>::failure(invalid("easy-chat interface buttons are incomplete"));
-    auto button2 =
-        operation.buttons.size() > 2
-            ? message_tokens(operation.buttons[2])
-            : Result<LiteralValue>::failure(invalid("easy-chat interface buttons are incomplete"));
-    auto prompt_answer = message_tokens(operation.prompt_answer);
-    auto prompt_incomplete = message_tokens(operation.prompt_incomplete);
-    auto prompt_quit = message_tokens(operation.prompt_quit);
-    auto ordinary = message_tokens(operation.ordinary);
-    for (const Result<LiteralValue>* result :
-         {&category_empty, &tab0, &tab1, &button0, &button1, &button2, &prompt_answer,
-          &prompt_incomplete, &prompt_quit, &ordinary}) {
-        if (!*result)
-            return Result<Artifacts>::failure(result->error());
-    }
+    Result<Artifacts> finish(std::vector<LiteralValue> words, std::vector<LiteralValue> templates,
+                             std::vector<LiteralValue> groups, std::vector<LiteralValue> initials,
+                             LiteralValue interface_value, SimpleSections simple,
+                             std::string_view rom_sha1) {
+        LiteralValue catalog = literal_record({
+            {"schema", literal_string(operation.catalog_schema)},
+            {"versionId", literal_string(operation.version_id)},
+            {"words", literal_array(std::move(words))},
+            {"templates", literal_array(std::move(templates))},
+            {"groups", literal_array(std::move(groups))},
+            {"initials", literal_array(std::move(initials))},
+            {"interface", std::move(interface_value)},
+            {"primoWords", literal_array(std::move(simple.primo_words))},
+            {"unionAvatars", literal_record({
+                                 {"choices", literal_array(std::move(simple.avatar_choices))},
+                                 {"rows", literal_array(std::move(simple.avatar_rows))},
+                             })},
+            {"gridCells", literal_array(std::move(simple.grid_cells))},
+        });
 
-    std::vector<LiteralValue> primo_words;
-    primo_words.reserve(operation.primo_words.size());
-    for (const std::uint32_t word_id : operation.primo_words)
-        primo_words.push_back(literal_number(word_id));
-    std::vector<LiteralValue> grid_cells;
-    grid_cells.reserve(operation.grid_cells.size());
-    for (const auto& cell : operation.grid_cells) {
-        grid_cells.push_back(literal_record({
-            {"char", literal_number(cell.char_code)},
-            {"x", literal_number(cell.x)},
-            {"y", literal_number(cell.y)},
-            {"up", literal_number(cell.up)},
-            {"down", literal_number(cell.down)},
-            {"left", literal_number(cell.left)},
-            {"right", literal_number(cell.right)},
-            {"belowBack", literal_number(cell.below_back)},
-            {"aboveBack", literal_number(cell.above_back)},
-        }));
+        LiteralValue provenance = literal_record({
+            {"schema", literal_string(operation.catalog_schema)},
+            {"cacheFormat", literal_string(operation.cache_format)},
+            {"family", literal_string("easy-chat-data")},
+            {"versionId", literal_string(operation.version_id)},
+            {"versionRomSha1", literal_string(std::string(rom_sha1))},
+            {"source", operation.provenance_source},
+            {"dependencies", literal_array(std::move(dependencies))},
+        });
+        auto encoded = codec::encode_lua_data(provenance);
+        if (!encoded)
+            return Result<Artifacts>::failure(encoded.error());
+        const std::string dependency_hash =
+            codec::sha1_hex(std::as_bytes(std::span(encoded.value())));
+        auto provenance_table = std::make_shared<LiteralValue::Table>();
+        {
+            const auto* owner = std::get_if<LiteralValue::TableOwner>(&provenance.value);
+            provenance_table->entries = (*owner)->entries;
+        }
+        provenance_table->entries.push_back(
+            {LiteralKey{std::string("dependencyHash")}, literal_string(dependency_hash)});
+        LiteralValue provenance_final{LiteralValue::TableOwner(std::move(provenance_table))};
+        return Result<Artifacts>::success(Artifacts{
+            std::move(catalog),
+            std::move(provenance_final),
+            operation.cache_format + ":" + std::string(rom_sha1) + ":" + dependency_hash,
+        });
     }
-    std::vector<LiteralValue> avatar_choices;
-    for (const auto& choice : operation.avatar_choices) {
-        std::vector<LiteralValue> row;
-        row.reserve(choice.size());
-        for (const std::uint32_t value : choice)
-            row.push_back(literal_number(value));
-        avatar_choices.push_back(literal_array(std::move(row)));
-    }
-    std::vector<LiteralValue> avatar_rows;
-    avatar_rows.reserve(operation.avatar_rows.size());
-    for (const auto& [sprite_id, class_id] : operation.avatar_rows) {
-        avatar_rows.push_back(literal_record({
-            {"spriteId", literal_number(sprite_id)},
-            {"classId", literal_number(class_id)},
-        }));
-    }
+};
 
-    LiteralValue catalog = literal_record({
-        {"schema", literal_string(operation.catalog_schema)},
-        {"versionId", literal_string(operation.version_id)},
-        {"words", literal_array(std::move(words))},
-        {"templates", literal_array(std::move(templates))},
-        {"groups", literal_array(std::move(groups))},
-        {"initials", literal_array(std::move(initials))},
-        {"interface",
-         literal_record({
-             {"categoryEmpty", std::move(category_empty).value()},
-             {"tabs", literal_array({std::move(tab0).value(), std::move(tab1).value()})},
-             {"buttons", literal_array({std::move(button0).value(), std::move(button1).value(),
-                                        std::move(button2).value()})},
-             {"prompts", literal_record({
-                             {"answer", std::move(prompt_answer).value()},
-                             {"incomplete", std::move(prompt_incomplete).value()},
-                             {"quit", std::move(prompt_quit).value()},
-                         })},
-             {"ordinary", std::move(ordinary).value()},
-         })},
-        {"primoWords", literal_array(std::move(primo_words))},
-        {"unionAvatars", literal_record({
-                             {"choices", literal_array(std::move(avatar_choices))},
-                             {"rows", literal_array(std::move(avatar_rows))},
-                         })},
-        {"gridCells", literal_array(std::move(grid_cells))},
-    });
+} // namespace
 
-    LiteralValue provenance = literal_record({
-        {"schema", literal_string(operation.catalog_schema)},
-        {"cacheFormat", literal_string(operation.cache_format)},
-        {"family", literal_string("easy-chat-data")},
-        {"versionId", literal_string(operation.version_id)},
-        {"versionRomSha1", literal_string(std::string(rom_sha1))},
-        {"source", operation.provenance_source},
-        {"dependencies", literal_array(std::move(dependencies))},
-    });
-    auto encoded = codec::encode_lua_data(provenance);
-    if (!encoded)
-        return Result<Artifacts>::failure(encoded.error());
-    const std::string dependency_hash = codec::sha1_hex(std::as_bytes(std::span(encoded.value())));
-    auto provenance_table = std::make_shared<LiteralValue::Table>();
-    {
-        const auto* owner = std::get_if<LiteralValue::TableOwner>(&provenance.value);
-        provenance_table->entries = (*owner)->entries;
-    }
-    provenance_table->entries.push_back(
-        {LiteralKey{std::string("dependencyHash")}, literal_string(dependency_hash)});
-    LiteralValue provenance_final{LiteralValue::TableOwner(std::move(provenance_table))};
-    return Result<Artifacts>::success(Artifacts{
-        std::move(catalog),
-        std::move(provenance_final),
-        operation.cache_format + ":" + std::string(rom_sha1) + ":" + dependency_hash,
-    });
+Result<Artifacts> assemble_catalog(const EasyChatDataOperation& operation,
+                                   std::span<const std::vector<std::byte>> members,
+                                   std::string_view archive_sha1,
+                                   const std::map<std::uint32_t, std::string>& species_by_native_id,
+                                   std::string_view rom_sha1) {
+    CatalogAssembler assembler(operation, members, archive_sha1, species_by_native_id);
+    auto words = assembler.build_words();
+    if (!words)
+        return Result<Artifacts>::failure(words.error());
+    auto templates = assembler.build_templates();
+    if (!templates)
+        return Result<Artifacts>::failure(templates.error());
+    if (auto step = assembler.decode_interface_banks(); !step)
+        return Result<Artifacts>::failure(step.error());
+    auto groups = assembler.build_groups();
+    if (!groups)
+        return Result<Artifacts>::failure(groups.error());
+    auto initials = assembler.build_initials();
+    if (!initials)
+        return Result<Artifacts>::failure(initials.error());
+    auto interface_value = assembler.build_interface();
+    if (!interface_value)
+        return Result<Artifacts>::failure(interface_value.error());
+    auto simple = assembler.build_simple_sections();
+    return assembler.finish(std::move(words).value(), std::move(templates).value(),
+                            std::move(groups).value(), std::move(initials).value(),
+                            std::move(interface_value).value(), std::move(simple), rom_sha1);
 }
 
 } // namespace portemon::runtime::producer::easy_chat_data

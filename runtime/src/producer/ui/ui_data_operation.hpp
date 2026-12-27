@@ -103,16 +103,4 @@ execute_easy_chat_data(const EasyChatDataOperation& easy_operation,
 execute_pokedex_data(const PokedexDataOperation& pokedex_operation,
                      OperationExecutionContext context);
 
-[[nodiscard]] bool valid_message_bank_configuration(const FieldMessageBankOperation& configuration);
-[[nodiscard]] bool
-valid_message_entries_configuration(const MessageEntriesOperation& configuration);
-[[nodiscard]] bool valid_field_font_configuration(const FieldFontOperation& configuration);
-[[nodiscard]] bool valid_source_facts_configuration(const SourceFactsOperation& configuration);
-[[nodiscard]] bool valid_overlay_words_configuration(const OverlayWordsOperation& configuration);
-[[nodiscard]] bool valid_phonebook_configuration(const PhonebookOperation& configuration);
-[[nodiscard]] bool valid_easy_chat_data_configuration(const EasyChatDataOperation& configuration);
-[[nodiscard]] bool valid_pokedex_data_configuration(const PokedexDataOperation& configuration);
-[[nodiscard]] bool
-valid_mon_footprint_atlas_configuration(const MonFootprintAtlasOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

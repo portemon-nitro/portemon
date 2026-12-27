@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -19,6 +20,12 @@ void put16(std::vector<std::byte>& bytes, std::uint16_t value) {
 void put32(std::vector<std::byte>& bytes, std::uint32_t value) {
     put16(bytes, static_cast<std::uint16_t>(value & 0xffffU));
     put16(bytes, static_cast<std::uint16_t>(value >> 16U));
+}
+
+std::string read_name(std::span<const std::byte> bytes, std::size_t offset, std::size_t length) {
+    std::string name(length, '\0');
+    std::memcpy(name.data(), bytes.data() + offset, length);
+    return name;
 }
 
 void append_name(std::vector<std::byte>& bytes, const std::string& value) {
@@ -144,9 +151,9 @@ Result<ZipDirectory> read_zip_directory(std::span<const std::byte> bytes, std::s
             packed_size == 0xffffffffU || logical_size == 0xffffffffU ||
             local_offset == 0xffffffffU)
             return invalid("member metadata is unsupported or malformed");
-        directory.entries.push_back(ZipDirectoryEntry{
-            std::string(reinterpret_cast<const char*>(bytes.data() + cursor + 46), name_length),
-            flags, method, crc, packed_size, logical_size, local_offset, internal_attributes});
+        directory.entries.push_back(ZipDirectoryEntry{read_name(bytes, cursor + 46, name_length),
+                                                      flags, method, crc, packed_size, logical_size,
+                                                      local_offset, internal_attributes});
         cursor += static_cast<std::size_t>(record_size);
     }
     if (cursor != end)

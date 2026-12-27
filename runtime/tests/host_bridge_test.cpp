@@ -376,65 +376,8 @@ void producer_bridge_tests() {
     lua_close(state);
 }
 
-} // namespace
-
-void host_bridge_tests() {
-    lua_value_tests();
-    producer_bridge_tests();
-    auto* filesystem =
-        love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
-    auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);
-    auto created = bridge::create_host_io(filesystem, image);
-    if (!created) {
-        std::cerr << created.error().context << '\n';
-    }
-    PORTEMON_CHECK(created);
-    if (!created) {
-        return;
-    }
-    std::shared_ptr<HostIo> host = std::move(created).value();
-    CompletionQueue completions;
-    const auto root = std::filesystem::path(filesystem->getSaveDirectory()) / "runtime-host-tests";
-    std::error_code file_error;
-    std::filesystem::remove_all(root, file_error);
-    std::filesystem::create_directories(root);
-
-    auto shared_bytes = buffer_from("shared-data");
-    bridge::RuntimeData runtime_data(shared_bytes);
-    bridge::RuntimeData* runtime_clone = runtime_data.clone();
-    PORTEMON_CHECK(runtime_clone->buffer() == runtime_data.buffer());
-    PORTEMON_CHECK(runtime_clone->getData() == runtime_data.getData());
-    runtime_clone->release();
-
-    std::array<std::byte, 4096> pixel_bytes{};
-    auto pixel_builder = storage::BufferBuilder::create(pixel_bytes.size());
-    PORTEMON_CHECK(pixel_builder);
-    PORTEMON_CHECK(pixel_builder &&
-                   pixel_builder.value().append(std::span<const std::byte>(pixel_bytes)));
-    auto pixels = pixel_builder ? std::move(pixel_builder).value().seal()
-                                : Result<storage::ImmutableBuffer>::failure(
-                                      Error{ErrorCode::allocation_failed, "icon fixture"});
-    const auto icon_token = host->next_token();
-    auto icon_token_submitted =
-        host->submit(icon_token, producer::EncodeIconPng{producer::SessionEpoch{2},
-                                                         pixels ? std::move(pixels).value()
-                                                                : storage::ImmutableBuffer{}});
-    PORTEMON_CHECK(icon_token_submitted);
-    auto icon = icon_token_submitted ? completions.wait(*host, icon_token) : std::nullopt;
-    PORTEMON_CHECK(icon.has_value());
-    if (const auto* typed = require_completion<producer::EncodeIconPngCompletion>(icon)) {
-        const auto& encoded = typed->result;
-        PORTEMON_CHECK(encoded);
-        if (encoded) {
-            constexpr std::array<std::byte, 8> png_signature{
-                std::byte{0x89}, std::byte{'P'},  std::byte{'N'},  std::byte{'G'},
-                std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A}};
-            PORTEMON_CHECK(encoded.value()->bytes().size() >= png_signature.size());
-            PORTEMON_CHECK(std::equal(png_signature.begin(), png_signature.end(),
-                                      encoded.value()->bytes().begin()));
-        }
-    }
-
+void host_bridge_read_tests(const std::shared_ptr<HostIo>& host, CompletionQueue& completions,
+                            const std::filesystem::path& root, std::error_code& file_error) {
     const auto source = root / "source.bin";
     PORTEMON_CHECK(write_text(source, "abcdef"));
     const auto open_token = host->next_token();
@@ -539,7 +482,11 @@ void host_bridge_tests() {
         if (!typed->result)
             PORTEMON_CHECK(typed->result.error().code == ErrorCode::not_found);
     }
+}
 
+void host_bridge_cancellation_tests(const std::shared_ptr<HostIo>& host,
+                                    CompletionQueue& completions, const std::filesystem::path& root,
+                                    std::error_code& file_error) {
     // Cancelling a token that was never submitted (nor queued or
     // active) is ignored: the token can still be submitted below
     // (after probe.bin exists) and run to success.
@@ -579,7 +526,11 @@ void host_bridge_tests() {
     if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(late_cancel)) {
         PORTEMON_CHECK(typed->result);
     }
-    auto stream_data = buffer_from(std::string(512U * 1024U, 'w'));
+}
+
+void host_bridge_stream_tests(const std::shared_ptr<HostIo>& host, CompletionQueue& completions,
+                              const std::filesystem::path& root) {
+    auto stream_data = buffer_from(std::string(static_cast<std::size_t>(512U * 1024U), 'w'));
     auto signal = std::make_shared<StreamSignal>();
     signal->hold_second_chunk();
     const std::string probe_relative = "runtime-host-tests/probe.bin";
@@ -624,7 +575,10 @@ void host_bridge_tests() {
         PORTEMON_CHECK(!typed->result);
     }
     PORTEMON_CHECK(!std::filesystem::exists(root / "cancel.stage"));
+}
 
+void host_bridge_rotation_tests(const std::shared_ptr<HostIo>& host, CompletionQueue& completions,
+                                const std::filesystem::path& root) {
     // An orphaned stage file from an interrupted write must not
     // block later writes: MODE_WRITE truncates it.
     PORTEMON_CHECK(write_text(root / "orphan.stage", "leftover"));
@@ -725,7 +679,10 @@ void host_bridge_tests() {
         if (!typed->result)
             PORTEMON_CHECK(typed->result.error().code == ErrorCode::cancelled);
     }
+}
 
+void host_bridge_close_tests(const std::shared_ptr<HostIo>& host, CompletionQueue& completions) {
+    auto stream_data = buffer_from(std::string(std::size_t{512U} * 1024U, 'w'));
     auto close_signal = std::make_shared<StreamSignal>();
     const auto close_write_token = host->next_token();
     auto close_write = host->submit(
@@ -747,8 +704,74 @@ void host_bridge_tests() {
     if (const auto* typed = require_completion<producer::WriteOwnedCompletion>(drained)) {
         PORTEMON_CHECK(typed->result);
     }
+}
+
+void host_bridge_tests() {
+    lua_value_tests();
+    producer_bridge_tests();
+    auto* filesystem =
+        love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
+    auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);
+    auto created = bridge::create_host_io(filesystem, image);
+    if (!created) {
+        std::cerr << created.error().context << '\n';
+    }
+    PORTEMON_CHECK(created);
+    if (!created) {
+        return;
+    }
+    std::shared_ptr<HostIo> host = std::move(created).value();
+    CompletionQueue completions;
+    const auto root = std::filesystem::path(filesystem->getSaveDirectory()) / "runtime-host-tests";
+    std::error_code file_error;
+    std::filesystem::remove_all(root, file_error);
+    std::filesystem::create_directories(root);
+
+    auto shared_bytes = buffer_from("shared-data");
+    bridge::RuntimeData runtime_data(shared_bytes);
+    bridge::RuntimeData* runtime_clone = runtime_data.clone();
+    PORTEMON_CHECK(runtime_clone->buffer() == runtime_data.buffer());
+    PORTEMON_CHECK(runtime_clone->getData() == runtime_data.getData());
+    runtime_clone->release();
+
+    std::array<std::byte, 4096> pixel_bytes{};
+    auto pixel_builder = storage::BufferBuilder::create(pixel_bytes.size());
+    PORTEMON_CHECK(pixel_builder);
+    PORTEMON_CHECK(pixel_builder &&
+                   pixel_builder.value().append(std::span<const std::byte>(pixel_bytes)));
+    auto pixels = pixel_builder ? std::move(pixel_builder).value().seal()
+                                : Result<storage::ImmutableBuffer>::failure(
+                                      Error{ErrorCode::allocation_failed, "icon fixture"});
+    const auto icon_token = host->next_token();
+    auto icon_token_submitted =
+        host->submit(icon_token, producer::EncodeIconPng{producer::SessionEpoch{2},
+                                                         pixels ? std::move(pixels).value()
+                                                                : storage::ImmutableBuffer{}});
+    PORTEMON_CHECK(icon_token_submitted);
+    auto icon = icon_token_submitted ? completions.wait(*host, icon_token) : std::nullopt;
+    PORTEMON_CHECK(icon.has_value());
+    if (const auto* typed = require_completion<producer::EncodeIconPngCompletion>(icon)) {
+        const auto& encoded = typed->result;
+        PORTEMON_CHECK(encoded);
+        if (encoded) {
+            constexpr std::array<std::byte, 8> png_signature{
+                std::byte{0x89}, std::byte{'P'},  std::byte{'N'},  std::byte{'G'},
+                std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A}};
+            PORTEMON_CHECK(encoded.value()->bytes().size() >= png_signature.size());
+            PORTEMON_CHECK(std::equal(png_signature.begin(), png_signature.end(),
+                                      encoded.value()->bytes().begin()));
+        }
+    }
+
+    host_bridge_read_tests(host, completions, root, file_error);
+    host_bridge_cancellation_tests(host, completions, root, file_error);
+    host_bridge_stream_tests(host, completions, root);
+    host_bridge_rotation_tests(host, completions, root);
+    host_bridge_close_tests(host, completions);
     std::filesystem::remove_all(root, file_error);
 }
+
+} // namespace
 
 } // namespace portemon::runtime::tests
 

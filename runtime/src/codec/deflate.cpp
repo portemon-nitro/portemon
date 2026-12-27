@@ -11,7 +11,7 @@
 
 namespace portemon::runtime::codec {
 namespace {
-constexpr std::size_t chunk_size = 16U * 1024U;
+constexpr std::size_t chunk_size = std::size_t{16U} * 1024U;
 
 Error codec_error(const char* context) { return Error{ErrorCode::codec, context}; }
 

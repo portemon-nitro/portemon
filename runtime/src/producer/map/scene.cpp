@@ -20,9 +20,6 @@ Result<MatrixCell> select_map_center_cell(const MapMatrix& matrix, std::uint32_t
 
 Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
                                             const MapOperation& operation, std::uint32_t map_id) {
-    auto valid = validate_source_inventory(inventory);
-    if (!valid)
-        return Result<SceneTopology>::failure(valid.error());
     if (std::none_of(operation.map_catalog.begin(), operation.map_catalog.end(),
                      [map_id](const auto& map) { return map.id == map_id; }))
         return invalid_topology("map selector is absent from the closed catalog");

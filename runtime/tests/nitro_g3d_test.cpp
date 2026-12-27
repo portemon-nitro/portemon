@@ -9,6 +9,8 @@
 #include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/buffer.hpp"
+#include "runtime/tests/fixtures.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -27,27 +29,12 @@
 namespace portemon::runtime::tests {
 namespace {
 
-void put_u16(std::vector<std::byte>& bytes, std::size_t offset, std::uint16_t value) {
-    bytes[offset] = static_cast<std::byte>(value & 0xffU);
-    bytes[offset + 1] = static_cast<std::byte>(value >> 8U);
-}
-
-void put_u32(std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t value) {
-    for (std::size_t index = 0; index < 4; ++index)
-        bytes[offset + index] = static_cast<std::byte>((value >> (index * 8U)) & 0xffU);
-}
-
 std::uint32_t read_u32(const std::vector<std::byte>& bytes, std::size_t offset) {
     std::uint32_t value = 0;
     for (std::size_t index = 0; index < 4; ++index)
         value |= static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(bytes[offset + index]))
                  << (index * 8U);
     return value;
-}
-
-void put_magic(std::vector<std::byte>& bytes, std::size_t offset, std::string_view magic) {
-    for (std::size_t index = 0; index < magic.size(); ++index)
-        bytes[offset + index] = static_cast<std::byte>(magic[index]);
 }
 
 std::vector<std::byte> fixture() {
@@ -373,9 +360,10 @@ void nsbca_projects_curve_storage_and_rejects_out_of_bounds_keys() {
         const auto& target = animation.targets.front();
         PORTEMON_CHECK(target.trans[0].source == nitro::g3d::JointChannelSource::curve);
         PORTEMON_CHECK(target.trans[0].curve.has_value());
-        if (target.trans[0].curve) {
-            PORTEMON_CHECK(target.trans[0].curve->storage == "fx16");
-            PORTEMON_CHECK(target.trans[0].curve->keys ==
+        const auto& trans_curve = target.trans[0].curve;
+        if (trans_curve) {
+            PORTEMON_CHECK(trans_curve->storage == "fx16");
+            PORTEMON_CHECK(trans_curve->keys ==
                            std::vector<std::vector<std::int64_t>>({{-1}, {1}}));
         }
         PORTEMON_CHECK(target.rot.source == nitro::g3d::JointChannelSource::curve);
@@ -465,7 +453,7 @@ void nsbca_rejects_aliased_targets_beyond_the_node_limit() {
     const std::vector<std::byte> target_record(
         bytes.begin() + static_cast<std::ptrdiff_t>(record_offset + 0x18),
         bytes.begin() + static_cast<std::ptrdiff_t>(record_offset + 0x40));
-    const std::size_t table_end = record_offset + 20U + target_count * 2U;
+    const std::size_t table_end = record_offset + 20U + static_cast<std::size_t>(target_count) * 2U;
     bytes.resize(table_end + target_record.size() + 0x40);
     put_u32(bytes, 8, static_cast<std::uint32_t>(bytes.size()));
     put_u32(bytes, section_offset + 4, static_cast<std::uint32_t>(bytes.size() - section_offset));
@@ -1135,8 +1123,8 @@ void model_texture_pack_reads_embedded_tex0_from_bmd0() {
     auto malformed = nsbmd_with_embedded_texture_fixture();
     // Corrupt the TEX0 section size so its dictionary walk fails.
     for (std::size_t offset = 0; offset + 4 <= malformed.size(); ++offset) {
-        if (std::string_view(reinterpret_cast<const char*>(malformed.data() + offset), 4) ==
-            "TEX0") {
+        if (malformed[offset] == std::byte{'T'} && malformed[offset + 1] == std::byte{'E'} &&
+            malformed[offset + 2] == std::byte{'X'} && malformed[offset + 3] == std::byte{'0'}) {
             put_u32(malformed, offset + 4, 4);
             break;
         }
@@ -1496,7 +1484,9 @@ void sbc_billboard_captures_base_then_submits_identity_local_matrix() {
     PORTEMON_CHECK(draws.value().size() == 1);
     PORTEMON_CHECK(draws.value()[0].billboard);
     PORTEMON_CHECK(draws.value()[0].base_transform.has_value());
-    PORTEMON_CHECK(draws.value()[0].base_transform->at(12) == nodes.value()[0].translation[0]);
+    const auto& draw = draws.value()[0];
+    if (draw.base_transform)
+        PORTEMON_CHECK(draw.base_transform->at(12) == nodes.value()[0].translation[0]);
     PORTEMON_CHECK(draws.value()[0].matrix[0] == 1.0F);
     PORTEMON_CHECK(draws.value()[0].matrix[12] == 0.0F);
 }
@@ -1774,7 +1764,7 @@ void texture_decode_resolves_named_palette_and_emits_rgba8_pixels() {
         return;
     PORTEMON_CHECK(decoded.value().width == 8);
     PORTEMON_CHECK(decoded.value().height == 8);
-    PORTEMON_CHECK(decoded.value().rgba.size() == 8U * 8U * 4U);
+    PORTEMON_CHECK(decoded.value().rgba.size() == static_cast<std::size_t>(8U * 8U * 4U));
     PORTEMON_CHECK(decoded.value().rgba[0] == std::byte{255});
     PORTEMON_CHECK(decoded.value().rgba[1] == std::byte{0});
     PORTEMON_CHECK(decoded.value().rgba[2] == std::byte{0});
@@ -1816,9 +1806,12 @@ void texture_decode_replays_compressed_4x4_palette_controls() {
     PORTEMON_CHECK(decoded.value().rgba[15] == std::byte{0});
     PORTEMON_CHECK(decoded.value().has_zero_alpha);
     PORTEMON_CHECK(decoded.value().has_opaque_alpha);
-    PORTEMON_CHECK(decoded.value().rgba[(4U * 8U + 2U) * 4U + 1U] == std::byte{255});
-    PORTEMON_CHECK(decoded.value().rgba[(4U * 8U + 6U) * 4U] == std::byte{96});
-    PORTEMON_CHECK(decoded.value().rgba[(4U * 8U + 7U) * 4U] == std::byte{159});
+    PORTEMON_CHECK(decoded.value().rgba[static_cast<std::size_t>((4U * 8U + 2U) * 4U + 1U)] ==
+                   std::byte{255});
+    PORTEMON_CHECK(decoded.value().rgba[static_cast<std::size_t>((4U * 8U + 6U) * 4U)] ==
+                   std::byte{96});
+    PORTEMON_CHECK(decoded.value().rgba[static_cast<std::size_t>((4U * 8U + 7U) * 4U)] ==
+                   std::byte{159});
 }
 
 void texture_decode_covers_remaining_texture_decoder_formats() {
@@ -1936,12 +1929,12 @@ void model_material_names_resolve_to_the_named_texture_and_palette() {
         return;
     PORTEMON_CHECK(resolved.value().size() == 1);
     PORTEMON_CHECK(resolved.value()[0].has_value());
-    if (resolved.value()[0]) {
-        PORTEMON_CHECK(resolved.value()[0]->width == 8);
-        PORTEMON_CHECK(resolved.value()[0]->height == 8);
-        PORTEMON_CHECK(resolved.value()[0]->rgba.size() == 256);
-        const auto bank =
-            producer::model::encode_texture_bank("tex0", "pal0", *resolved.value()[0]);
+    const auto& texture = resolved.value()[0];
+    if (texture) {
+        PORTEMON_CHECK(texture->width == 8);
+        PORTEMON_CHECK(texture->height == 8);
+        PORTEMON_CHECK(texture->rgba.size() == 256);
+        const auto bank = producer::model::encode_texture_bank("tex0", "pal0", *texture);
         PORTEMON_CHECK(bank);
         if (bank) {
             PORTEMON_CHECK(bank.value().bytes.substr(0, 4) == "G4TX");
@@ -2074,8 +2067,8 @@ void static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds() {
                                               std::nullopt,
                                               std::nullopt,
                                               {}};
-    const auto texture =
-        nitro::g3d::DecodedTexture{8, 4, std::vector<std::byte>(8U * 4U * 4U), false, false, true};
+    const auto texture = nitro::g3d::DecodedTexture{
+        8, 4, std::vector<std::byte>(static_cast<std::size_t>(8U * 4U * 4U)), false, false, true};
     const std::array<std::optional<nitro::g3d::DecodedTexture>, 1> textures{texture};
     nitro::g3d::EvaluatedDraw draw{};
     draw.node_index = 0;
@@ -2291,8 +2284,6 @@ void terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone() {
     PORTEMON_CHECK(left.indices.size() == 3U && right.indices.size() == 3U);
 }
 
-} // namespace
-
 void building_door_clip_roles_cover_master_clip_names() {
     const auto role = [](std::string_view name) {
         const auto found = producer::model::building_clip_role(name);
@@ -2465,6 +2456,8 @@ void pattern_variants_resolve_from_the_bound_pack_and_missing_is_an_error() {
         ".g4tx", bad_clips);
     PORTEMON_CHECK(!rejected);
 }
+
+} // namespace
 
 void nitro_g3d_tests() {
     container_preserves_order_and_unknown_sections();

@@ -1,5 +1,6 @@
 // Synthetic Nitro G2D source projections grounded in ResourceCatalog.
 #include "runtime/src/nitro/g2d.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>

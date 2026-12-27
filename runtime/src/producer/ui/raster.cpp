@@ -227,13 +227,15 @@ Result<Image> crop(const Image& image, const Rect& rect) {
     if (rect.width == 0U || rect.height == 0U || rect.x > image.width || rect.y > image.height ||
         rect.width > image.width - rect.x || rect.height > image.height - rect.y)
         return Result<Image>::failure(invalid("crop escapes its source image"));
-    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(rect.width) * rect.height * 4U);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(rect.width) *
+                                     static_cast<std::size_t>(rect.height) * 4U);
     for (std::uint32_t row = 0; row < rect.height; ++row) {
         const std::size_t source =
             (static_cast<std::size_t>(rect.y + row) * image.width + rect.x) * 4U;
         const std::size_t destination = static_cast<std::size_t>(row) * rect.width * 4U;
         std::copy(image.pixels.begin() + static_cast<std::ptrdiff_t>(source),
-                  image.pixels.begin() + static_cast<std::ptrdiff_t>(source + rect.width * 4U),
+                  image.pixels.begin() + static_cast<std::ptrdiff_t>(
+                                             source + static_cast<std::size_t>(rect.width) * 4U),
                   pixels.begin() + static_cast<std::ptrdiff_t>(destination));
     }
     return Result<Image>::success(Image{rect.width, rect.height, std::move(pixels)});
@@ -339,7 +341,9 @@ Result<PackedImage> pack(std::uint32_t width, std::span<const Image> images) {
             const std::size_t destination =
                 (static_cast<std::size_t>(frame.y + row) * width + frame.x) * 4U;
             std::copy(image.pixels.begin() + static_cast<std::ptrdiff_t>(source),
-                      image.pixels.begin() + static_cast<std::ptrdiff_t>(source + image.width * 4U),
+                      image.pixels.begin() +
+                          static_cast<std::ptrdiff_t>(source +
+                                                      static_cast<std::size_t>(image.width) * 4U),
                       canvas.pixels.begin() + static_cast<std::ptrdiff_t>(destination));
         }
     }
@@ -380,9 +384,10 @@ Result<Rect> union_opaque_bounds(std::span<const Image> images) {
         auto bounds = opaque_bounds(image);
         if (!bounds)
             return Result<Rect>::failure(bounds.error());
-        if (!bounds.value())
+        const std::optional<Rect>& rect_value = bounds.value();
+        if (!rect_value)
             continue;
-        const Rect& rect = *bounds.value();
+        const Rect& rect = *rect_value;
         if (!combined) {
             combined = rect;
             continue;

@@ -18,7 +18,6 @@ void push_g2d_cell_metadata(lua_State* state, const producer::G2dCellResult& cel
     set_field(state, result, "originY", static_cast<std::int64_t>(cell.origin_y));
     if (!cell.bytes_sha1.empty())
         set_field(state, result, "bytesSha1", cell.bytes_sha1);
-    return;
 }
 void push_g2d_cell_bank_metadata(lua_State* state, const producer::G2dCellBankResult& bank) {
     lua_createtable(state, 0, 1);
@@ -35,7 +34,6 @@ void push_g2d_cell_bank_metadata(lua_State* state, const producer::G2dCellBankRe
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "cells");
-    return;
 }
 void push_g2d_archive_scan_metadata(lua_State* state, const producer::G2dArchiveScanResult& scan) {
     lua_createtable(state, 0, 1);
@@ -50,7 +48,6 @@ void push_g2d_archive_scan_metadata(lua_State* state, const producer::G2dArchive
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "members");
-    return;
 }
 void push_g2d_tiles_metadata(lua_State* state, const producer::G2dTilesResult& tiles) {
     lua_createtable(state, 0, 3);
@@ -64,7 +61,6 @@ void push_g2d_tiles_metadata(lua_State* state, const producer::G2dTilesResult& t
     }
     if (!tiles.pixels_sha1.empty())
         set_field(state, result, "pixelsSha1", tiles.pixels_sha1);
-    return;
 }
 void push_g2d_animation_metadata(lua_State* state, const producer::G2dAnimationResult& animation) {
     lua_createtable(state, 0, 3);
@@ -106,7 +102,6 @@ void push_g2d_animation_metadata(lua_State* state, const producer::G2dAnimationR
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "frames");
-    return;
 }
 void push_g2d_animation_bank_metadata(lua_State* state,
                                       const producer::G2dAnimationBankResult& bank) {
@@ -154,8 +149,68 @@ void push_g2d_animation_bank_metadata(lua_State* state,
         lua_rawseti(state, -2, lua_array_index(sequence_index));
     }
     lua_setfield(state, result, "sequences");
-    return;
 }
+namespace {
+
+void push_picture_sample(lua_State* state, const producer::PictureTrackSampleResult& sample) {
+    lua_createtable(state, 0, 9);
+    const int sample_table = lua_gettop(state);
+    set_field(state, sample_table, "durationTicks",
+              static_cast<std::int64_t>(sample.duration_ticks));
+    set_field(state, sample_table, "frameIndex", static_cast<std::int64_t>(sample.frame_index));
+    set_field(state, sample_table, "offsetX", static_cast<std::int64_t>(sample.offset_x));
+    set_field(state, sample_table, "offsetY", static_cast<std::int64_t>(sample.offset_y));
+    set_field(state, sample_table, "scaleX", static_cast<double>(sample.scale_x));
+    set_field(state, sample_table, "scaleY", static_cast<double>(sample.scale_y));
+    set_field(state, sample_table, "rotationTurns", static_cast<double>(sample.rotation_turns));
+    set_field(state, sample_table, "visible", static_cast<bool>(sample.visible ? 1 : 0));
+    if (sample.has_blend) {
+        lua_createtable(state, 0, 2);
+        lua_createtable(state, 0, 3);
+        set_field(state, -1, "r", static_cast<std::int64_t>(sample.blend.r));
+        set_field(state, -1, "g", static_cast<std::int64_t>(sample.blend.g));
+        set_field(state, -1, "b", static_cast<std::int64_t>(sample.blend.b));
+        lua_setfield(state, -2, "target");
+        set_field(state, -1, "coefficient", static_cast<std::int64_t>(sample.blend.coefficient));
+        lua_setfield(state, sample_table, "paletteBlend");
+    }
+}
+
+void push_picture_script(lua_State* state, int track_table, const char* field_name,
+                         const producer::PictureScriptResult& script, bool has_headers) {
+    lua_createtable(state, 0, 2);
+    const int script_table = lua_gettop(state);
+    set_field(state, script_table, "cryDelay", static_cast<std::int64_t>(script.cry_delay));
+    lua_createtable(state, lua_array_length(script.steps.size()), 0);
+    for (std::size_t step_index = 0; step_index < script.steps.size(); ++step_index) {
+        const auto& step = script.steps[step_index];
+        lua_createtable(state, 0, 3);
+        const int step_table = lua_gettop(state);
+        set_field(state, step_table, "next", static_cast<std::int64_t>(step.next));
+        set_field(state, step_table, "duration", static_cast<std::int64_t>(step.duration));
+        set_field(state, step_table, "xOffset", static_cast<std::int64_t>(step.x_offset));
+        if (has_headers) {
+            set_field(state, step_table, "auxiliary", static_cast<std::int64_t>(step.auxiliary));
+        }
+        lua_rawseti(state, -2, lua_array_index(step_index));
+    }
+    lua_setfield(state, script_table, "steps");
+    lua_setfield(state, track_table, field_name);
+}
+
+void push_picture_header(lua_State* state, int track_table, const char* field_name,
+                         const producer::PictureHeaderResult& header) {
+    lua_createtable(state, 0, 4);
+    const int header_table = lua_gettop(state);
+    set_field(state, header_table, "programId", static_cast<std::int64_t>(header.program_id));
+    set_field(state, header_table, "delay", static_cast<std::int64_t>(header.delay));
+    set_field(state, header_table, "cryDelay", static_cast<std::int64_t>(header.cry_delay));
+    set_field(state, header_table, "totalTicks", static_cast<std::int64_t>(header.total_ticks));
+    lua_setfield(state, track_table, field_name);
+}
+
+} // namespace
+
 void push_picture_tracks_metadata(lua_State* state, const producer::PictureTracksResult& tracks) {
     lua_createtable(state, 0, 4);
     const int result = lua_gettop(state);
@@ -187,81 +242,20 @@ void push_picture_tracks_metadata(lua_State* state, const producer::PictureTrack
         set_field(state, track_table, "loopFrom", static_cast<std::int64_t>(track.loop_from));
         set_field(state, track_table, "programId", static_cast<std::int64_t>(track.program_id));
         if (track.has_script) {
-            const auto push_script = [&state, &track](const char* field_name,
-                                                      const producer::PictureScriptResult& script) {
-                lua_createtable(state, 0, 2);
-                const int script_table = lua_gettop(state);
-                set_field(state, script_table, "cryDelay",
-                          static_cast<std::int64_t>(script.cry_delay));
-                lua_createtable(state, lua_array_length(script.steps.size()), 0);
-                for (std::size_t step_index = 0; step_index < script.steps.size(); ++step_index) {
-                    const auto& step = script.steps[step_index];
-                    lua_createtable(state, 0, 3);
-                    const int step_table = lua_gettop(state);
-                    set_field(state, step_table, "next", static_cast<std::int64_t>(step.next));
-                    set_field(state, step_table, "duration",
-                              static_cast<std::int64_t>(step.duration));
-                    set_field(state, step_table, "xOffset",
-                              static_cast<std::int64_t>(step.x_offset));
-                    if (track.has_headers) {
-                        set_field(state, step_table, "auxiliary",
-                                  static_cast<std::int64_t>(step.auxiliary));
-                    }
-                    lua_rawseti(state, -2, lua_array_index(step_index));
-                }
-                lua_setfield(state, script_table, "steps");
-                lua_setfield(state, -2, field_name);
-            };
-            push_script("frontScript", track.front_script);
-            push_script("backScript", track.back_script);
+            push_picture_script(state, track_table, "frontScript", track.front_script,
+                                track.has_headers);
+            push_picture_script(state, track_table, "backScript", track.back_script,
+                                track.has_headers);
         }
         if (track.has_headers) {
-            const auto push_header = [&state,
-                                      track_table](const char* field_name,
-                                                   const producer::PictureHeaderResult& header) {
-                lua_createtable(state, 0, 4);
-                const int header_table = lua_gettop(state);
-                set_field(state, header_table, "programId",
-                          static_cast<std::int64_t>(header.program_id));
-                set_field(state, header_table, "delay", static_cast<std::int64_t>(header.delay));
-                set_field(state, header_table, "cryDelay",
-                          static_cast<std::int64_t>(header.cry_delay));
-                set_field(state, header_table, "totalTicks",
-                          static_cast<std::int64_t>(header.total_ticks));
-                lua_setfield(state, track_table, field_name);
-            };
-            push_header("frontHeader", track.front_header);
-            push_header("backHeader", track.back_header);
+            push_picture_header(state, track_table, "frontHeader", track.front_header);
+            push_picture_header(state, track_table, "backHeader", track.back_header);
             set_field(state, track_table, "shadowSize",
                       static_cast<std::int64_t>(track.shadow_size));
         }
         lua_createtable(state, lua_array_length(track.samples.size()), 0);
         for (std::size_t sample_index = 0; sample_index < track.samples.size(); ++sample_index) {
-            const producer::PictureTrackSampleResult& sample = track.samples[sample_index];
-            lua_createtable(state, 0, 9);
-            const int sample_table = lua_gettop(state);
-            set_field(state, sample_table, "durationTicks",
-                      static_cast<std::int64_t>(sample.duration_ticks));
-            set_field(state, sample_table, "frameIndex",
-                      static_cast<std::int64_t>(sample.frame_index));
-            set_field(state, sample_table, "offsetX", static_cast<std::int64_t>(sample.offset_x));
-            set_field(state, sample_table, "offsetY", static_cast<std::int64_t>(sample.offset_y));
-            set_field(state, sample_table, "scaleX", static_cast<double>(sample.scale_x));
-            set_field(state, sample_table, "scaleY", static_cast<double>(sample.scale_y));
-            set_field(state, sample_table, "rotationTurns",
-                      static_cast<double>(sample.rotation_turns));
-            set_field(state, sample_table, "visible", static_cast<bool>(sample.visible ? 1 : 0));
-            if (sample.has_blend) {
-                lua_createtable(state, 0, 2);
-                lua_createtable(state, 0, 3);
-                set_field(state, -1, "r", static_cast<std::int64_t>(sample.blend.r));
-                set_field(state, -1, "g", static_cast<std::int64_t>(sample.blend.g));
-                set_field(state, -1, "b", static_cast<std::int64_t>(sample.blend.b));
-                lua_setfield(state, -2, "target");
-                set_field(state, -1, "coefficient",
-                          static_cast<std::int64_t>(sample.blend.coefficient));
-                lua_setfield(state, sample_table, "paletteBlend");
-            }
+            push_picture_sample(state, track.samples[sample_index]);
             lua_rawseti(state, -2, lua_array_index(sample_index));
         }
         lua_setfield(state, track_table, "samples");
@@ -283,34 +277,7 @@ void push_picture_tracks_metadata(lua_State* state, const producer::PictureTrack
             const int samples_table = lua_gettop(state);
             for (std::size_t sample_index = 0; sample_index < program.samples.size();
                  ++sample_index) {
-                const producer::PictureTrackSampleResult& sample = program.samples[sample_index];
-                lua_createtable(state, 0, 9);
-                const int sample_table = lua_gettop(state);
-                set_field(state, sample_table, "durationTicks",
-                          static_cast<std::int64_t>(sample.duration_ticks));
-                set_field(state, sample_table, "frameIndex",
-                          static_cast<std::int64_t>(sample.frame_index));
-                set_field(state, sample_table, "offsetX",
-                          static_cast<std::int64_t>(sample.offset_x));
-                set_field(state, sample_table, "offsetY",
-                          static_cast<std::int64_t>(sample.offset_y));
-                set_field(state, sample_table, "scaleX", static_cast<double>(sample.scale_x));
-                set_field(state, sample_table, "scaleY", static_cast<double>(sample.scale_y));
-                set_field(state, sample_table, "rotationTurns",
-                          static_cast<double>(sample.rotation_turns));
-                set_field(state, sample_table, "visible",
-                          static_cast<bool>(sample.visible ? 1 : 0));
-                if (sample.has_blend) {
-                    lua_createtable(state, 0, 2);
-                    lua_createtable(state, 0, 3);
-                    set_field(state, -1, "r", static_cast<std::int64_t>(sample.blend.r));
-                    set_field(state, -1, "g", static_cast<std::int64_t>(sample.blend.g));
-                    set_field(state, -1, "b", static_cast<std::int64_t>(sample.blend.b));
-                    lua_setfield(state, -2, "target");
-                    set_field(state, -1, "coefficient",
-                              static_cast<std::int64_t>(sample.blend.coefficient));
-                    lua_setfield(state, sample_table, "paletteBlend");
-                }
+                push_picture_sample(state, program.samples[sample_index]);
                 lua_rawseti(state, samples_table, lua_array_index(sample_index));
             }
             lua_setfield(state, program_table, "samples");
@@ -318,7 +285,6 @@ void push_picture_tracks_metadata(lua_State* state, const producer::PictureTrack
         }
         lua_setfield(state, result, "headerPrograms");
     }
-    return;
 }
 void push_resdat_validate_metadata(lua_State* state, const producer::ResdatValidateResult& resdat) {
     lua_createtable(state, 0, 2);
@@ -331,7 +297,6 @@ void push_resdat_validate_metadata(lua_State* state, const producer::ResdatValid
     lua_setfield(state, result, "listRecordCounts");
     set_field(state, result, "headerRecordCount",
               static_cast<std::int64_t>(resdat.header_record_count));
-    return;
 }
 void push_g2d_palette_metadata(lua_State* state, const producer::G2dPaletteResult& palette) {
     lua_createtable(state, 0, 1);
@@ -349,7 +314,6 @@ void push_g2d_palette_metadata(lua_State* state, const producer::G2dPaletteResul
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "entries");
-    return;
 }
 void push_g2d_animation_metadata_metadata(
     lua_State* state, const producer::G2dAnimationMetadataResult& animation_metadata) {
@@ -405,7 +369,6 @@ void push_g2d_animation_metadata_metadata(
         lua_rawseti(state, -2, lua_array_index(sequence_index));
     }
     lua_setfield(state, result, "sequences");
-    return;
 }
 void push_g2d_screen_metadata(lua_State* state, const producer::G2dScreenResult& screen) {
     lua_createtable(state, 0, 4);
@@ -443,7 +406,6 @@ void push_g2d_screen_metadata(lua_State* state, const producer::G2dScreenResult&
         }
         lua_setfield(state, result, "frames");
     }
-    return;
 }
 
 void push_g2d_screen_renders_metadata(lua_State* state,
@@ -568,7 +530,6 @@ void push_g2d_resdat_frames_metadata(lua_State* state, const producer::ResdatFra
         set_field(state, -1, "decodedSha1", resdat.absolute_palette->decoded_sha1);
         lua_setfield(state, result, "absolutePalette");
     }
-    return;
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

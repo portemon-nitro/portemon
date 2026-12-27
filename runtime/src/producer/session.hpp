@@ -8,9 +8,11 @@
 #include "runtime/src/producer/profile.hpp"
 #include "runtime/src/producer/scheduler.hpp"
 #include "runtime/src/rom/source.hpp"
+#include "runtime/src/storage/snapshot.hpp"
 #include "runtime/src/storage/store.hpp"
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -43,7 +45,11 @@ struct SourceOfferResult final {
     std::string state;
     std::optional<Error> failure;
     [[nodiscard]] explicit operator bool() const noexcept { return state != "rejected"; }
-    [[nodiscard]] const Error& error() const& { return failure.value(); }
+    [[nodiscard]] Error error() const& {
+        assert(failure.has_value());
+        return failure.value_or(
+            Error{ErrorCode::terminal, "source offer rejected without a failure"});
+    }
 };
 
 struct MilestoneStatus final {
@@ -154,6 +160,33 @@ struct SessionStatistics final {
 struct BarrierStatus final {
     std::string state = "pending";
     std::optional<Error> error;
+};
+
+// Staged incremental scope accounting, built before the scopes are
+// installed under the session lock: group indices follow the
+// milestone order with the complete group last, and remaining counts
+// exclude roots already committed at seal time.
+struct ScopeTrackerBuild final {
+    std::map<JobRef, std::vector<std::size_t>> root_groups;
+    std::vector<std::size_t> remaining;
+    std::vector<char> failed;
+};
+
+// Snapshot hydration decoded and prepared outside the session lock:
+// decode_hydration produces the outcome, prepare_hydration derives
+// the scope views from a candidate, and apply_hydration publishes
+// both under the lock.
+struct HydrationOutcome final {
+    std::optional<storage::HydratedCandidate> candidate;
+    std::optional<Error> failure;
+    bool omitted_facts = false;
+};
+
+struct PreparedHydration final {
+    std::vector<MilestoneStatus> statuses;
+    std::shared_ptr<const ScopePlan> scopes;
+    std::shared_ptr<const std::string> first_play;
+    std::optional<ScopeTrackerBuild> tracker;
 };
 
 enum class SnapshotState : std::uint8_t { clean, dirty, writing, failed, closed };
@@ -275,10 +308,33 @@ class Session final : public std::enable_shared_from_this<Session> {
     void launch_source_check() noexcept;
     // Verify + index a fully read boot source, publishing under mutex_.
     void finish_source_bytes(storage::ImmutableBuffer bytes) noexcept;
-    void process_open_read(OpenReadCompletion completion) noexcept;
-    void process_read_range(ReadRangeCompletion completion) noexcept;
-    void process_close_read(const CloseReadCompletion& completion) noexcept;
-    void close_source() noexcept;
+    void process_read_fully(ReadFullyCompletion completion) noexcept;
+    void process_read_owned(const ReadOwnedCompletion& completion) noexcept;
+    void apply_hydration(HydrationOutcome outcome, PreparedHydration prepared,
+                         bool pending_source_charged, IoToken token) noexcept;
+    void process_write_owned(WriteOwnedCompletion completion) noexcept;
+    void process_rotate_owned(RotateOwnedCompletion completion) noexcept;
+    // Request-admission phases, each called with mutex_ held by
+    // request(). collect builds the canonical definition map,
+    // validate checks roots/deps/families/selectors, resolve orders
+    // the new definitions, and the remaining helpers derive the
+    // scheduled set, promotion closure, and initial observation.
+    [[nodiscard]] Result<std::map<JobRef, JobDefinition>>
+    collect_request_definitions(const RequestPlan& plan);
+    [[nodiscard]] Result<std::monostate>
+    validate_request_definitions(const RequestPlan& plan,
+                                 const std::map<JobRef, JobDefinition>& definitions) const;
+    [[nodiscard]] Result<std::monostate>
+    resolve_request_order(const std::map<JobRef, JobDefinition>& definitions) const;
+    void build_scheduled_jobs(const std::map<JobRef, JobDefinition>& definitions, Urgency urgency,
+                              std::vector<ScheduledJob>& scheduled,
+                              std::vector<JobRef>& scheduled_refs) const;
+    [[nodiscard]] std::vector<JobRef>
+    request_promotion(const RequestPlan& plan,
+                      const std::map<JobRef, JobDefinition>& definitions) const;
+    [[nodiscard]] Observation
+    initial_request_observation(const RequestPlan& plan,
+                                const std::map<JobRef, JobDefinition>& definitions) const;
     void submit_remove_stage(const std::string& stage_path) noexcept;
     void submit_snapshot_cut(storage::SnapshotCut cut,
                              const std::shared_ptr<const ScopePlan>& scopes,
@@ -328,15 +384,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::optional<IoToken> source_token_;
     std::optional<IoToken> write_token_;
     std::optional<IoToken> rotate_token_;
-    std::optional<IoToken> close_token_;
-    std::optional<ReadLease> source_lease_;
-    std::optional<OperationOwner> source_owner_;
-    std::optional<storage::BufferBuilder> source_builder_;
     std::optional<rom::SourceOwner> pending_verified_source_;
     std::optional<rom::SourceOwner> pending_offered_source_;
     std::optional<std::string> source_zip_entry_;
-    std::size_t source_read_offset_ = 0;
-    std::size_t source_read_length_ = 0;
     EpochPermit snapshot_permit_;
     // Set at retirement: queued executor jobs check it and settle
     // cancelled instead of running discarded work.

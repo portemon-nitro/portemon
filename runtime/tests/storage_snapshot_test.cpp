@@ -4,6 +4,7 @@
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/storage/snapshot.hpp"
 #include "runtime/src/storage/snapshot_result.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -148,7 +149,7 @@ void fix_index_crc(std::string& index) {
         index[index.size() - 4 + digit] = static_cast<char>((crc >> (digit * 8U)) & 0xffU);
 }
 
-storage::ImmutableBuffer build_archive(std::vector<ZipEntry> entries) {
+storage::ImmutableBuffer build_archive(const std::vector<ZipEntry>& entries) {
     std::vector<std::byte> archive;
     std::vector<codec::ZipMember> members;
     std::vector<std::uint32_t> offsets;
@@ -170,8 +171,11 @@ storage::ImmutableBuffer build_archive(std::vector<ZipEntry> entries) {
     archive.insert(archive.end(), central.begin(), central.end());
     codec::append_zip_end_record(archive, static_cast<std::uint16_t>(members.size()),
                                  static_cast<std::uint32_t>(central.size()), central_offset);
-    return buffer_from(
-        std::string_view(reinterpret_cast<const char*>(archive.data()), archive.size()));
+    std::string text;
+    text.reserve(archive.size());
+    for (const std::byte byte : archive)
+        text.push_back(static_cast<char>(std::to_integer<unsigned char>(byte)));
+    return buffer_from(text);
 }
 
 // Rebuilds the whole archive from a valid one with one member mutated
@@ -180,7 +184,7 @@ template <typename Mutate>
 storage::ImmutableBuffer rebuilt_archive(const storage::ImmutableBuffer& source, Mutate&& mutate) {
     auto entries = parse_zip_entries(archive_string(source));
     mutate(entries);
-    return build_archive(std::move(entries));
+    return build_archive(entries);
 }
 
 void expect_hydrate_error(storage::ImmutableBuffer archive,
@@ -335,8 +339,6 @@ class SnapshotHost final : public producer::HostIo {
     std::vector<Pending> requests_;
 };
 
-} // namespace
-
 void bundle_definition_snapshot_tests() {
     const std::string digest(64, 'b');
     const auto make_cut = [&digest] {
@@ -400,7 +402,7 @@ void bundle_definition_snapshot_tests() {
                          identity, "snapshot index is truncated");
 }
 
-void raster_result_snapshot_tests() {
+void raster_compose_snapshot_tests() {
     const auto make_compose_cut = [] {
         storage::SnapshotCut cut;
         cut.identity.version_id = "raster-version";
@@ -454,6 +456,9 @@ void raster_result_snapshot_tests() {
                                              fix_index_crc(index);
                                          }),
                          identity, "snapshot identity does not match");
+}
+
+void raster_pack_snapshot_tests() {
     const auto make_pack_cut = [] {
         storage::SnapshotCut cut;
         cut.identity.version_id = "raster-version";
@@ -477,6 +482,7 @@ void raster_result_snapshot_tests() {
                                        producer::RasterPackFrameResult{0U, 2U, 2U, 2U}}}}});
         return cut;
     };
+    const auto identity = make_pack_cut().identity;
     {
         auto pack_archive = archive_from(make_pack_cut());
         PORTEMON_CHECK(pack_archive != nullptr);
@@ -505,6 +511,9 @@ void raster_result_snapshot_tests() {
             }
         }
     }
+}
+
+void raster_metrics_snapshot_tests() {
     const auto make_metrics_cut = [] {
         storage::SnapshotCut cut;
         cut.identity.version_id = "raster-version";
@@ -524,6 +533,7 @@ void raster_result_snapshot_tests() {
                                       {{10, 20, 30}, {40, 50, 60}}}}});
         return cut;
     };
+    const auto identity = make_metrics_cut().identity;
     auto metrics_archive = archive_from(make_metrics_cut());
     PORTEMON_CHECK(metrics_archive != nullptr);
     std::string metrics_manifest;
@@ -564,77 +574,86 @@ void raster_result_snapshot_tests() {
                          identity, "snapshot identity does not match");
 }
 
-void g2d_extension_result_snapshot_tests() {
-    const auto identity_cut = [] {
-        storage::SnapshotCut cut;
-        cut.identity.version_id = "g2d-version";
-        cut.identity.rom_sha1 = "g2d-rom";
-        cut.identity.asset_revision = "g2d-assets";
-        cut.identity.script_api = "g2d-script";
-        cut.identity.producer_id = "p:g2d";
-        cut.identity.generation_id = "g:g2d";
-        cut.revision = 3;
-        return cut;
-    };
-    const auto round_trip = [&](const producer::JobRef& job, const std::vector<std::string>& files,
-                                producer::OperationResult result, auto verify) {
-        auto cut = identity_cut();
-        for (const std::string& file : files)
-            cut.entries.push_back(storage::StoreEntry{file, stored("pixels")});
-        cut.facts.push_back(storage::ArtifactFact{job, {}, files, std::move(result)});
-        const auto identity = cut.identity;
-        auto archive = archive_from(cut);
-        PORTEMON_CHECK(archive != nullptr);
-        if (archive == nullptr)
-            return;
-        const std::string manifest = index_text(archive);
-        PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
-        auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
-        PORTEMON_CHECK(hydrated);
-        if (hydrated) {
-            const auto* fact = hydrated.value().store.lookup(job);
-            PORTEMON_CHECK(fact != nullptr);
-            if (fact != nullptr) {
-                auto decoded_fact = fact->result();
-                PORTEMON_CHECK(decoded_fact);
-                if (decoded_fact)
-                    verify(*decoded_fact.value());
-            }
+void raster_result_snapshot_tests() {
+    raster_compose_snapshot_tests();
+    raster_pack_snapshot_tests();
+    raster_metrics_snapshot_tests();
+}
+
+storage::SnapshotCut g2d_identity_cut() {
+    storage::SnapshotCut cut;
+    cut.identity.version_id = "g2d-version";
+    cut.identity.rom_sha1 = "g2d-rom";
+    cut.identity.asset_revision = "g2d-assets";
+    cut.identity.script_api = "g2d-script";
+    cut.identity.producer_id = "p:g2d";
+    cut.identity.generation_id = "g:g2d";
+    cut.revision = 3;
+    return cut;
+}
+
+template <typename Verify>
+void g2d_round_trip(const producer::JobRef& job, const std::vector<std::string>& files,
+                    const producer::OperationResult& result, Verify verify) {
+    auto cut = g2d_identity_cut();
+    for (const std::string& file : files)
+        cut.entries.push_back(storage::StoreEntry{file, stored("pixels")});
+    cut.facts.push_back(storage::ArtifactFact{job, {}, files, result});
+    const auto identity = cut.identity;
+    auto archive = archive_from(cut);
+    PORTEMON_CHECK(archive != nullptr);
+    if (archive == nullptr)
+        return;
+    const std::string manifest = index_text(archive);
+    PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
+    auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
+    PORTEMON_CHECK(hydrated);
+    if (hydrated) {
+        const auto* fact = hydrated.value().store.lookup(job);
+        PORTEMON_CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            auto decoded_fact = fact->result();
+            PORTEMON_CHECK(decoded_fact);
+            if (decoded_fact)
+                verify(*decoded_fact.value());
         }
-    };
-    round_trip(producer::JobRef{"fixture.cell", ""}, {"assets/generated/g2d/cell.g4im"},
-               producer::OperationResult{
-                   producer::G2dCellResult{"assets/generated/g2d/cell.g4im", 8, 8, -8, 4}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dCellResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->width == 8 &&
-                                  decoded->origin_x == -8 && decoded->origin_y == 4);
-               });
-    round_trip(producer::JobRef{"fixture.tiles", ""}, {"assets/generated/g2d/tiles.g4im"},
-               producer::OperationResult{
-                   producer::G2dTilesResult{"assets/generated/g2d/tiles.g4im", 16, 24}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dTilesResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->height == 24);
-               });
-    round_trip(producer::JobRef{"fixture.animation", ""},
-               {"assets/generated/g2d/frames/0.g4im", "assets/generated/g2d/frames/1.g4im"},
-               producer::OperationResult{producer::G2dAnimationResult{
-                   "forward_loop",
-                   1,
-                   {{"assets/generated/g2d/frames/1.g4im", 1, 8, 8, -2, 0, 5, true},
-                    {"assets/generated/g2d/frames/0.g4im", 0, 8, 8, 0, 0, 3, false}}}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dAnimationResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->play_mode == "forward_loop" &&
-                                  decoded->loop_start_frame_idx == 1 &&
-                                  decoded->frames.size() == 2 && decoded->frames[0].frame_id == 1 &&
-                                  decoded->frames[0].origin_x == -2 &&
-                                  decoded->frames[0].empty_cell && !decoded->frames[1].empty_cell);
-               });
+    }
+}
+
+void g2d_extension_round_trip_tests_a() {
+    g2d_round_trip(producer::JobRef{"fixture.cell", ""}, {"assets/generated/g2d/cell.g4im"},
+                   producer::OperationResult{
+                       producer::G2dCellResult{"assets/generated/g2d/cell.g4im", 8, 8, -8, 4}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded = std::get_if<producer::G2dCellResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->width == 8 &&
+                                      decoded->origin_x == -8 && decoded->origin_y == 4);
+                   });
+    g2d_round_trip(producer::JobRef{"fixture.tiles", ""}, {"assets/generated/g2d/tiles.g4im"},
+                   producer::OperationResult{
+                       producer::G2dTilesResult{"assets/generated/g2d/tiles.g4im", 16, 24}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded = std::get_if<producer::G2dTilesResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->height == 24);
+                   });
+    g2d_round_trip(producer::JobRef{"fixture.animation", ""},
+                   {"assets/generated/g2d/frames/0.g4im", "assets/generated/g2d/frames/1.g4im"},
+                   producer::OperationResult{producer::G2dAnimationResult{
+                       "forward_loop",
+                       1,
+                       {{"assets/generated/g2d/frames/1.g4im", 1, 8, 8, -2, 0, 5, true},
+                        {"assets/generated/g2d/frames/0.g4im", 0, 8, 8, 0, 0, 3, false}}}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded = std::get_if<producer::G2dAnimationResult>(&result);
+                       PORTEMON_CHECK(
+                           decoded != nullptr && decoded->play_mode == "forward_loop" &&
+                           decoded->loop_start_frame_idx == 1 && decoded->frames.size() == 2 &&
+                           decoded->frames[0].frame_id == 1 && decoded->frames[0].origin_x == -2 &&
+                           decoded->frames[0].empty_cell && !decoded->frames[1].empty_cell);
+                   });
     // A blank empty-cell frame (0x0, no path or hashes) is a shape
     // producer validation commits; the snapshot must round-trip it.
-    round_trip(
+    g2d_round_trip(
         producer::JobRef{"fixture.animation-blank", ""}, {"assets/generated/g2d/frames/0.g4im"},
         producer::OperationResult{producer::G2dAnimationResult{
             "forward",
@@ -648,77 +667,84 @@ void g2d_extension_result_snapshot_tests() {
                            decoded->frames[1].height == 0 && decoded->frames[1].path.empty() &&
                            decoded->frames[1].duration == 4 && !decoded->frames[0].empty_cell);
         });
-    round_trip(producer::JobRef{"fixture.palette", ""}, {},
-               producer::OperationResult{
-                   producer::G2dPaletteResult{{{1, 17, 0, 0, 255, 255}, {0, 1, 255, 0, 0, 255}}}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dPaletteResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->entries.size() == 2 &&
-                                  decoded->entries[0].index == 17 && decoded->entries[0].b == 255);
-               });
-    round_trip(producer::JobRef{"fixture.messages", ""}, {},
-               producer::OperationResult{producer::MessageEntriesResult{
-                   {{0, "A", {0x41, 0xffff, 1}}, {2, "B\n", {0x42, 0xffff, 2, 0xffff, 1}}}}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::MessageEntriesResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->entries.size() == 2 &&
-                                  decoded->entries[1].tokens.size() == 5);
-               });
-    round_trip(producer::JobRef{"fixture.animation-metadata", ""}, {},
-               producer::OperationResult{producer::G2dAnimationMetadataResult{
-                   {{0,
-                     "forward_loop",
-                     1,
-                     {{0, 0, 3, -2, 3, "none", 1, 1, 0, {}},
-                      {1, 1, -4, 5, 5, "translate", 1, 1, 0, {}}}}}}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dAnimationMetadataResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->sequences.size() == 1 &&
-                                  decoded->sequences[0].frames.size() == 2 &&
-                                  decoded->sequences[0].frames[1].cell == 1 &&
-                                  decoded->sequences[0].frames[1].translate_x == -4 &&
-                                  decoded->sequences[0].frames[1].element == "translate" &&
-                                  decoded->sequences[0].frames[0].scale_x == 1.0);
-               });
+    g2d_round_trip(producer::JobRef{"fixture.palette", ""}, {},
+                   producer::OperationResult{producer::G2dPaletteResult{
+                       {{1, 17, 0, 0, 255, 255}, {0, 1, 255, 0, 0, 255}}}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded = std::get_if<producer::G2dPaletteResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->entries.size() == 2 &&
+                                      decoded->entries[0].index == 17 &&
+                                      decoded->entries[0].b == 255);
+                   });
+    g2d_round_trip(producer::JobRef{"fixture.messages", ""}, {},
+                   producer::OperationResult{producer::MessageEntriesResult{
+                       {{0, "A", {0x41, 0xffff, 1}}, {2, "B\n", {0x42, 0xffff, 2, 0xffff, 1}}}}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded = std::get_if<producer::MessageEntriesResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->entries.size() == 2 &&
+                                      decoded->entries[1].tokens.size() == 5);
+                   });
+    g2d_round_trip(producer::JobRef{"fixture.animation-metadata", ""}, {},
+                   producer::OperationResult{producer::G2dAnimationMetadataResult{
+                       {{0,
+                         "forward_loop",
+                         1,
+                         {{0, 0, 3, -2, 3, "none", 1, 1, 0, {}},
+                          {1, 1, -4, 5, 5, "translate", 1, 1, 0, {}}}}}}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded =
+                           std::get_if<producer::G2dAnimationMetadataResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->sequences.size() == 1 &&
+                                      decoded->sequences[0].frames.size() == 2 &&
+                                      decoded->sequences[0].frames[1].cell == 1 &&
+                                      decoded->sequences[0].frames[1].translate_x == -4 &&
+                                      decoded->sequences[0].frames[1].element == "translate" &&
+                                      decoded->sequences[0].frames[0].scale_x == 1.0);
+                   });
     // Source animation frames may carry duration zero; producer
     // validation commits them, so the snapshot must round-trip them.
-    round_trip(producer::JobRef{"fixture.animation-metadata-zero-duration", ""}, {},
-               producer::OperationResult{producer::G2dAnimationMetadataResult{
-                   {{0,
-                     "forward",
-                     0,
-                     {{0, 0, 3, -2, 0, "none", 1, 1, 0, {}},
-                      {1, 1, -4, 5, 5, "translate", 1, 1, 0, {}}}}}}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::G2dAnimationMetadataResult>(&result);
-                   PORTEMON_CHECK(decoded != nullptr && decoded->sequences.size() == 1 &&
-                                  decoded->sequences[0].frames.size() == 2 &&
-                                  decoded->sequences[0].frames[0].duration == 0 &&
-                                  decoded->sequences[0].frames[1].duration == 5);
-               });
-    round_trip(producer::JobRef{"fixture.resdat-frames", ""},
-               {"assets/generated/resdat/3-1.g4im", "assets/generated/resdat/first.g4im"},
-               producer::OperationResult{
-                   producer::ResdatFramesResult{{220, 8, false, std::string(40, 'a')},
-                                                {220, 7, false, std::string(40, 'b')},
-                                                {220, 9, true, std::string(40, 'c')},
-                                                {220, 10, false, std::string(40, 'd')},
-                                                {{3,
-                                                  "forward",
-                                                  0,
-                                                  {{"assets/generated/resdat/3-1.g4im", 3, 0, 0, 2,
-                                                    "translate", 1, 1, 0, 4, -3, 8, 8, -2, 5}}}},
-                                                "assets/generated/resdat/first.g4im"}},
-               [](const producer::OperationResult& result) {
-                   const auto* decoded = std::get_if<producer::ResdatFramesResult>(&result);
-                   PORTEMON_CHECK(
-                       decoded != nullptr && decoded->character.file_id == 8U &&
-                       decoded->cell.compressed && decoded->sequences.size() == 1 &&
-                       decoded->sequences[0].frames[0].path == "assets/generated/resdat/3-1.g4im" &&
-                       decoded->sequences[0].frames[0].element == "translate" &&
-                       decoded->sequences[0].frames[0].origin_y == 5 &&
-                       decoded->first_frame_path == "assets/generated/resdat/first.g4im");
-               });
+    g2d_round_trip(producer::JobRef{"fixture.animation-metadata-zero-duration", ""}, {},
+                   producer::OperationResult{producer::G2dAnimationMetadataResult{
+                       {{0,
+                         "forward",
+                         0,
+                         {{0, 0, 3, -2, 0, "none", 1, 1, 0, {}},
+                          {1, 1, -4, 5, 5, "translate", 1, 1, 0, {}}}}}}},
+                   [](const producer::OperationResult& result) {
+                       const auto* decoded =
+                           std::get_if<producer::G2dAnimationMetadataResult>(&result);
+                       PORTEMON_CHECK(decoded != nullptr && decoded->sequences.size() == 1 &&
+                                      decoded->sequences[0].frames.size() == 2 &&
+                                      decoded->sequences[0].frames[0].duration == 0 &&
+                                      decoded->sequences[0].frames[1].duration == 5);
+                   });
+    g2d_round_trip(
+        producer::JobRef{"fixture.resdat-frames", ""},
+        {"assets/generated/resdat/3-1.g4im", "assets/generated/resdat/first.g4im"},
+        producer::OperationResult{
+            producer::ResdatFramesResult{{220, 8, false, std::string(40, 'a')},
+                                         {220, 7, false, std::string(40, 'b')},
+                                         {220, 9, true, std::string(40, 'c')},
+                                         {220, 10, false, std::string(40, 'd')},
+                                         {{3,
+                                           "forward",
+                                           0,
+                                           {{"assets/generated/resdat/3-1.g4im", 3, 0, 0, 2,
+                                             "translate", 1, 1, 0, 4, -3, 8, 8, -2, 5}}}},
+                                         "assets/generated/resdat/first.g4im"}},
+        [](const producer::OperationResult& result) {
+            const auto* decoded = std::get_if<producer::ResdatFramesResult>(&result);
+            PORTEMON_CHECK(decoded != nullptr && decoded->character.file_id == 8U &&
+                           decoded->cell.compressed && decoded->sequences.size() == 1 &&
+                           decoded->sequences[0].frames[0].path ==
+                               "assets/generated/resdat/3-1.g4im" &&
+                           decoded->sequences[0].frames[0].element == "translate" &&
+                           decoded->sequences[0].frames[0].origin_y == 5 &&
+                           decoded->first_frame_path == "assets/generated/resdat/first.g4im");
+        });
+}
+
+void g2d_extension_round_trip_tests_b() {
     {
         auto descriptor_table = std::make_shared<producer::LiteralValue::Table>();
         descriptor_table->entries.push_back({producer::LiteralKey{std::string("key")},
@@ -739,88 +765,93 @@ void g2d_extension_result_snapshot_tests() {
         model_result.model_name = "fixture-model";
         model_result.geometry_paths = {"assets/generated/model-bank/ab.g4gx"};
         model_result.texture_paths = {"assets/generated/texture-bank/cd.g4tx"};
-        round_trip(producer::JobRef{"fixture.g3d-model", ""},
-                   {"assets/generated/model-bank/ab.g4gx", "assets/generated/texture-bank/cd.g4tx"},
-                   producer::OperationResult{std::move(model_result)},
-                   [](const producer::OperationResult& result) {
-                       const auto* decoded = std::get_if<producer::G3dModelResult>(&result);
-                       PORTEMON_CHECK(decoded != nullptr && decoded->geometry_paths.size() == 1 &&
-                                      decoded->texture_paths.size() == 1);
-                       if (decoded == nullptr)
-                           return;
-                       const auto* table = std::get_if<producer::LiteralValue::TableOwner>(
-                           &decoded->descriptor.value);
-                       PORTEMON_CHECK(table != nullptr && *table != nullptr &&
-                                      (*table)->entries.size() == 2);
-                   });
+        g2d_round_trip(
+            producer::JobRef{"fixture.g3d-model", ""},
+            {"assets/generated/model-bank/ab.g4gx", "assets/generated/texture-bank/cd.g4tx"},
+            producer::OperationResult{std::move(model_result)},
+            [](const producer::OperationResult& result) {
+                const auto* decoded = std::get_if<producer::G3dModelResult>(&result);
+                PORTEMON_CHECK(decoded != nullptr && decoded->geometry_paths.size() == 1 &&
+                               decoded->texture_paths.size() == 1);
+                if (decoded == nullptr)
+                    return;
+                const auto* table =
+                    std::get_if<producer::LiteralValue::TableOwner>(&decoded->descriptor.value);
+                PORTEMON_CHECK(table != nullptr && *table != nullptr &&
+                               (*table)->entries.size() == 2);
+            });
     }
 }
 
-void extended_result_snapshot_tests() {
-    const auto identity_cut = [] {
-        storage::SnapshotCut cut;
-        cut.identity.version_id = "extended-version";
-        cut.identity.rom_sha1 = "extended-rom";
-        cut.identity.asset_revision = "extended-assets";
-        cut.identity.script_api = "extended-script";
-        cut.identity.producer_id = "p:extended";
-        cut.identity.generation_id = "g:extended";
-        cut.revision = 5;
-        return cut;
-    };
-    // One valid round-trip per variant; damaged-archive rejection
-    // coverage lives in storage_snapshot_tests below.
-    const auto variant_round_trip = [&](const producer::JobRef& job,
-                                        const std::vector<std::string>& files,
-                                        producer::OperationResult result) {
-        auto cut = identity_cut();
-        for (const std::string& file : files)
-            cut.entries.push_back(storage::StoreEntry{file, stored("bytes")});
-        const producer::OperationResult expected = result;
-        cut.facts.push_back(storage::ArtifactFact{job, {}, files, std::move(result)});
-        const auto identity = cut.identity;
-        auto archive = archive_from(cut);
-        PORTEMON_CHECK(archive != nullptr);
-        if (archive == nullptr)
-            return;
-        const std::string manifest = index_text(archive);
-        PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
-        auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
-        PORTEMON_CHECK(hydrated);
-        if (hydrated) {
-            const auto* fact = hydrated.value().store.lookup(job);
-            PORTEMON_CHECK(fact != nullptr);
-            if (fact != nullptr) {
-                auto restored = fact->result();
-                PORTEMON_CHECK(restored);
-                if (restored)
-                    PORTEMON_CHECK(*restored.value() == expected);
-            }
+void g2d_extension_result_snapshot_tests() {
+    g2d_extension_round_trip_tests_a();
+    g2d_extension_round_trip_tests_b();
+}
+
+storage::SnapshotCut extended_identity_cut() {
+    storage::SnapshotCut cut;
+    cut.identity.version_id = "extended-version";
+    cut.identity.rom_sha1 = "extended-rom";
+    cut.identity.asset_revision = "extended-assets";
+    cut.identity.script_api = "extended-script";
+    cut.identity.producer_id = "p:extended";
+    cut.identity.generation_id = "g:extended";
+    cut.revision = 5;
+    return cut;
+}
+
+void extended_variant_round_trip(const producer::JobRef& job, const std::vector<std::string>& files,
+                                 const producer::OperationResult& result) {
+    auto cut = extended_identity_cut();
+    for (const std::string& file : files)
+        cut.entries.push_back(storage::StoreEntry{file, stored("bytes")});
+    const producer::OperationResult& expected = result;
+    cut.facts.push_back(storage::ArtifactFact{job, {}, files, result});
+    const auto identity = cut.identity;
+    auto archive = archive_from(cut);
+    PORTEMON_CHECK(archive != nullptr);
+    if (archive == nullptr)
+        return;
+    const std::string manifest = index_text(archive);
+    PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
+    auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
+    PORTEMON_CHECK(hydrated);
+    if (hydrated) {
+        const auto* fact = hydrated.value().store.lookup(job);
+        PORTEMON_CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            auto restored = fact->result();
+            PORTEMON_CHECK(restored);
+            if (restored)
+                PORTEMON_CHECK(*restored.value() == expected);
         }
-    };
+    }
+}
+
+void extended_variant_round_trip_tests_a() {
     const std::string sha1_a(40, 'a');
     const std::string sha1_b(40, 'b');
-    variant_round_trip(
+    extended_variant_round_trip(
         producer::JobRef{"fixture.audio-catalog", ""}, {},
         producer::OperationResult{producer::AudioCatalogResult{"fixture-audio-catalog"}});
-    variant_round_trip(
+    extended_variant_round_trip(
         producer::JobRef{"fixture.audio-summary", ""}, {},
         producer::OperationResult{producer::AudioSummaryResult{"fixture-audio-summary", {1U, 2U}}});
     {
         producer::BattleEffectResult result;
         result.effect_key = "fixture-effect";
         result.paths = {"assets/generated/battle/effect.bin"};
-        variant_round_trip(producer::JobRef{"fixture.battle-effect", ""},
-                           {"assets/generated/battle/effect.bin"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.battle-effect", ""},
+                                    {"assets/generated/battle/effect.bin"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::BattleSceneResult result;
         result.scene_key = "fixture-scene";
         result.paths = {"assets/generated/battle/scene.bin"};
-        variant_round_trip(producer::JobRef{"fixture.battle-scene", ""},
-                           {"assets/generated/battle/scene.bin"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.battle-scene", ""},
+                                    {"assets/generated/battle/scene.bin"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::BuildingModelResult result;
@@ -833,12 +864,13 @@ void extended_result_snapshot_tests() {
         selection.source_hashes = {{0U, sha1_a}, {1U, sha1_a}, {2U, sha1_a}};
         result.selections = {std::move(selection)};
         result.geometry_paths = {"assets/generated/building/model.g4gx"};
-        variant_round_trip(producer::JobRef{"fixture.building-model", ""},
-                           {"assets/generated/building/model.g4gx"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.building-model", ""},
+                                    {"assets/generated/building/model.g4gx"},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(producer::JobRef{"fixture.actor-loader-visuals", ""}, {},
-                       producer::OperationResult{producer::FieldActorLoaderVisualsResult{}});
+    extended_variant_round_trip(
+        producer::JobRef{"fixture.actor-loader-visuals", ""}, {},
+        producer::OperationResult{producer::FieldActorLoaderVisualsResult{}});
     {
         producer::FieldActorVisualsResult result;
         producer::FieldActorArchiveFact archive;
@@ -853,8 +885,8 @@ void extended_result_snapshot_tests() {
         result.follower_params = archive;
         result.overlay_span_sha1 = sha1_a;
         result.effect_flags_sha1 = sha1_a;
-        variant_round_trip(producer::JobRef{"fixture.actor-visuals", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.actor-visuals", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::FieldCellResult result;
@@ -872,11 +904,11 @@ void extended_result_snapshot_tests() {
         result.terrain = {"g4-terrain-surfaces-v1", "data/generated/field/cells/11/3/terrain.lua"};
         result.terrain_animations.texture_srt = false;
         result.calibration = {1.0, 1.0, 0.0625};
-        variant_round_trip(producer::JobRef{"fixture.field-cell", ""},
-                           {"data/generated/field/cells/11/3/cell.lua",
-                            "data/generated/field/cells/11/3/collision.g4collision",
-                            "data/generated/field/cells/11/3/terrain.lua"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.field-cell", ""},
+                                    {"data/generated/field/cells/11/3/cell.lua",
+                                     "data/generated/field/cells/11/3/collision.g4collision",
+                                     "data/generated/field/cells/11/3/terrain.lua"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::FieldFontResult result;
@@ -902,23 +934,29 @@ void extended_result_snapshot_tests() {
         second.code = 2U;
         result.glyphs = {first, second};
         result.palette.assign(16, producer::FieldFontPaletteResult{});
-        variant_round_trip(producer::JobRef{"fixture.field-font", ""},
-                           {"assets/generated/font/atlas.g4im", "assets/generated/font/mask.g4im",
-                            "assets/generated/font/focus.g4im"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.field-font", ""},
+                                    {"assets/generated/font/atlas.g4im",
+                                     "assets/generated/font/mask.g4im",
+                                     "assets/generated/font/focus.g4im"},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(producer::JobRef{"fixture.follower-catalog", ""}, {},
-                       producer::OperationResult{producer::FollowerInteractionsCatalogResult{}});
-    variant_round_trip(producer::JobRef{"fixture.animation-bank", ""}, {},
-                       producer::OperationResult{producer::G2dAnimationBankResult{}});
+}
+
+void extended_variant_round_trip_tests_b() {
+    const std::string sha1_a(40, 'a');
+    extended_variant_round_trip(
+        producer::JobRef{"fixture.follower-catalog", ""}, {},
+        producer::OperationResult{producer::FollowerInteractionsCatalogResult{}});
+    extended_variant_round_trip(producer::JobRef{"fixture.animation-bank", ""}, {},
+                                producer::OperationResult{producer::G2dAnimationBankResult{}});
     {
         producer::G2dArchiveScanResult result;
         producer::G2dArchiveScanMemberResult member;
         member.id = 0U;
         member.kind = "character";
         result.members = {member};
-        variant_round_trip(producer::JobRef{"fixture.archive-scan", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.archive-scan", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::G2dCatalogResourcesResult result;
@@ -928,8 +966,8 @@ void extended_result_snapshot_tests() {
         entry.content_identity = "fixture";
         entry.format = "fixture";
         result.resources = {entry};
-        variant_round_trip(producer::JobRef{"fixture.catalog-resources", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.catalog-resources", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::G2dCellBankResult result;
@@ -938,9 +976,9 @@ void extended_result_snapshot_tests() {
         cell.width = 8U;
         cell.height = 8U;
         result.cells = {cell};
-        variant_round_trip(producer::JobRef{"fixture.cell-bank", ""},
-                           {"assets/generated/g2d/bank-cell.g4im"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.cell-bank", ""},
+                                    {"assets/generated/g2d/bank-cell.g4im"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::G2dScreenResult result;
@@ -948,7 +986,7 @@ void extended_result_snapshot_tests() {
         result.width = 8U;
         result.height = 8U;
         result.indices_path = "assets/generated/g2d/screen-indices.g4im";
-        variant_round_trip(
+        extended_variant_round_trip(
             producer::JobRef{"fixture.screen", ""},
             {"assets/generated/g2d/screen.g4im", "assets/generated/g2d/screen-indices.g4im"},
             producer::OperationResult{std::move(result)});
@@ -961,9 +999,9 @@ void extended_result_snapshot_tests() {
         entry.width = 8U;
         entry.height = 8U;
         result.renders = {entry};
-        variant_round_trip(producer::JobRef{"fixture.screen-renders", ""},
-                           {"assets/generated/g2d/render.g4im"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.screen-renders", ""},
+                                    {"assets/generated/g2d/render.g4im"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::RasterIndexedHighlightsResult result;
@@ -981,9 +1019,9 @@ void extended_result_snapshot_tests() {
         mask.height = 1U;
         mask.rows = {"0"};
         result.hit_masks = {mask};
-        variant_round_trip(producer::JobRef{"fixture.indexed-highlights", ""},
-                           {"assets/generated/highlight.g4im"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.indexed-highlights", ""},
+                                    {"assets/generated/highlight.g4im"},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::MonCatalogResult result;
@@ -996,28 +1034,34 @@ void extended_result_snapshot_tests() {
         species.gender_ratio = 0U;
         species.form_ids = {0U};
         result.species = {species};
-        variant_round_trip(
+        extended_variant_round_trip(
             producer::JobRef{"fixture.mon-catalog", ""},
             {"data/generated/mon/catalog.complete", "data/generated/mon/catalog.lua"},
             producer::OperationResult{std::move(result)});
     }
+}
+
+void extended_variant_round_trip_tests_c() {
+    const std::string sha1_a(40, 'a');
+    const std::string sha1_b(40, 'b');
     {
         producer::MonFootprintAtlasResult result;
         result.path = "assets/generated/mon/footprints.g4im";
         result.width = 8U;
         result.height = 8U;
-        variant_round_trip(producer::JobRef{"fixture.mon-footprints", ""},
-                           {"assets/generated/mon/footprints.g4im"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.mon-footprints", ""},
+                                    {"assets/generated/mon/footprints.g4im"},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(producer::JobRef{"fixture.mon-icon-visual", ""}, {},
-                       producer::OperationResult{producer::MonIconVisualResult{1U, 0U, {}}});
+    extended_variant_round_trip(
+        producer::JobRef{"fixture.mon-icon-visual", ""}, {},
+        producer::OperationResult{producer::MonIconVisualResult{1U, 0U, {}}});
     {
         producer::MonIndexedPortraitResult result;
         result.frames = {std::string(6400, 'x'), std::string(6400, 'y')};
         result.palette.assign(16, producer::MonIndexedPortraitColorResult{});
-        variant_round_trip(producer::JobRef{"fixture.mon-indexed-portrait", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.mon-indexed-portrait", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::MonLayoutResult result;
@@ -1042,27 +1086,29 @@ void extended_result_snapshot_tests() {
         result.page_plans = {icon_plan, portrait_plan};
         result.icon_page_markers = {"icon"};
         result.portrait_page_markers = {"portrait"};
-        variant_round_trip(producer::JobRef{"fixture.mon-layout", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.mon-layout", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(
+    extended_variant_round_trip(
         producer::JobRef{"fixture.mon-page-pack", ""}, {},
         producer::OperationResult{producer::MonPagePackResult{0U, 256U, 128U, false, 0U}});
-    variant_round_trip(producer::JobRef{"fixture.mon-portrait-visual", ""}, {},
-                       producer::OperationResult{producer::MonPortraitVisualResult{0U, 0U, 0U}});
-    variant_round_trip(producer::JobRef{"fixture.overlay-words", ""}, {},
-                       producer::OperationResult{producer::OverlayWordsResult{{1U, 2U, 3U}}});
+    extended_variant_round_trip(
+        producer::JobRef{"fixture.mon-portrait-visual", ""}, {},
+        producer::OperationResult{producer::MonPortraitVisualResult{0U, 0U, 0U}});
+    extended_variant_round_trip(
+        producer::JobRef{"fixture.overlay-words", ""}, {},
+        producer::OperationResult{producer::OverlayWordsResult{{1U, 2U, 3U}}});
     {
         producer::PatternModelResult result;
         result.geometry_paths = {"assets/generated/pattern/model.g4gx"};
         result.model_sha1 = sha1_a;
         result.clip_frame_count = 1U;
-        variant_round_trip(producer::JobRef{"fixture.pattern-model", ""},
-                           {"assets/generated/pattern/model.g4gx"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.pattern-model", ""},
+                                    {"assets/generated/pattern/model.g4gx"},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(producer::JobRef{"fixture.phonebook", ""}, {},
-                       producer::OperationResult{producer::PhonebookResult{}});
+    extended_variant_round_trip(producer::JobRef{"fixture.phonebook", ""}, {},
+                                producer::OperationResult{producer::PhonebookResult{}});
     {
         producer::PictureTracksResult result;
         result.metadata_sha1 = sha1_a;
@@ -1071,8 +1117,8 @@ void extended_result_snapshot_tests() {
         track.terminal = true;
         track.samples = {producer::PictureTrackSampleResult{}};
         result.tracks = {track};
-        variant_round_trip(producer::JobRef{"fixture.picture-tracks", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.picture-tracks", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::PokedexResult result;
@@ -1087,19 +1133,24 @@ void extended_result_snapshot_tests() {
         kanto.width = 1U;
         kanto.height = 1U;
         result.region_bounds = {johto, kanto};
-        variant_round_trip(producer::JobRef{"fixture.pokedex", ""},
-                           {"data/generated/pokedex/bounds.lua", "data/generated/pokedex/order.lua",
-                            "data/generated/pokedex/text.lua"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.pokedex", ""},
+                                    {"data/generated/pokedex/bounds.lua",
+                                     "data/generated/pokedex/order.lua",
+                                     "data/generated/pokedex/text.lua"},
+                                    producer::OperationResult{std::move(result)});
     }
-    variant_round_trip(producer::JobRef{"fixture.pokemon-care", ""}, {},
-                       producer::OperationResult{producer::PokemonCareCatalogResult{}});
+}
+
+void extended_variant_round_trip_tests_d() {
+    const std::string sha1_a(40, 'a');
+    extended_variant_round_trip(producer::JobRef{"fixture.pokemon-care", ""}, {},
+                                producer::OperationResult{producer::PokemonCareCatalogResult{}});
     {
         producer::ResdatValidateResult result;
         result.list_record_counts = {1U};
         result.header_record_count = 1U;
-        variant_round_trip(producer::JobRef{"fixture.resdat-validate", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.resdat-validate", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         constexpr std::string_view key = "0123456789abcdef0123456789abcdef01234567";
@@ -1127,9 +1178,9 @@ void extended_result_snapshot_tests() {
             1U,
             1U,
             {}};
-        variant_round_trip(producer::JobRef{"fixture.script-member", ""}, {},
-                           producer::OperationResult{member_result});
-        variant_round_trip(
+        extended_variant_round_trip(producer::JobRef{"fixture.script-member", ""}, {},
+                                    producer::OperationResult{member_result});
+        extended_variant_round_trip(
             producer::JobRef{"fixture.script-summary", ""},
             {"data/generated/script/active/coverage.md", "data/generated/script/active/index.lua"},
             producer::OperationResult{
@@ -1140,8 +1191,8 @@ void extended_result_snapshot_tests() {
         inventory.script_generation_key = key;
         inventory.script_marker = marker;
         inventory.script_member_schema = "g4-script-member-v2";
-        variant_round_trip(producer::JobRef{"fixture.source-inventory", ""}, {},
-                           producer::OperationResult{std::move(inventory)});
+        extended_variant_round_trip(producer::JobRef{"fixture.source-inventory", ""}, {},
+                                    producer::OperationResult{std::move(inventory)});
     }
     {
         producer::SourceFactsResult result;
@@ -1149,24 +1200,31 @@ void extended_result_snapshot_tests() {
         fact.role = "fixture-role";
         fact.sha1 = sha1_a;
         result.facts = {fact};
-        variant_round_trip(producer::JobRef{"fixture.source-facts", ""}, {},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.source-facts", ""}, {},
+                                    producer::OperationResult{std::move(result)});
     }
     {
         producer::SplParticlesResult result;
         result.texture_paths = {"assets/generated/spl/texture.g4tx"};
         result.texture_sha1s = {sha1_a};
-        variant_round_trip(producer::JobRef{"fixture.spl-particles", ""},
-                           {"assets/generated/spl/texture.g4tx"},
-                           producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.spl-particles", ""},
+                                    {"assets/generated/spl/texture.g4tx"},
+                                    producer::OperationResult{std::move(result)});
     }
 }
 
-void storage_snapshot_tests() {
-    raster_result_snapshot_tests();
-    g2d_extension_result_snapshot_tests();
-    bundle_definition_snapshot_tests();
-    extended_result_snapshot_tests();
+void extended_result_snapshot_tests() {
+    extended_variant_round_trip_tests_a();
+    extended_variant_round_trip_tests_b();
+    extended_variant_round_trip_tests_c();
+    extended_variant_round_trip_tests_d();
+}
+
+} // namespace
+
+namespace {
+
+void snapshot_freeze_tests() {
     storage::GenerationStore store;
     auto initial =
         store.commit(artifact("fixture.before-cut", "data/generated/before.bin", "before"));
@@ -1182,7 +1240,9 @@ void storage_snapshot_tests() {
         PORTEMON_CHECK(frozen->entries.size() == 1);
         PORTEMON_CHECK(frozen->facts.size() == 1);
     }
+}
 
+void snapshot_write_tests() {
     storage::SnapshotCut cut;
     cut.revision = 17;
     cut.entries.push_back(storage::StoreEntry{"data/generated/captured.bin", stored("captured")});
@@ -1224,38 +1284,9 @@ void storage_snapshot_tests() {
     if (!rejected) {
         PORTEMON_CHECK(rejected.error().code != ErrorCode::terminal);
     }
+}
 
-    storage::SnapshotCut identity_cut;
-    identity_cut.identity.version_id = "synthetic-version";
-    identity_cut.identity.rom_sha1 = "synthetic-rom";
-    identity_cut.identity.asset_revision = "synthetic-assets";
-    identity_cut.identity.script_api = "synthetic-script";
-    identity_cut.identity.producer_id = "p:synthetic";
-    identity_cut.identity.generation_id = "g:synthetic";
-    identity_cut.revision = 29;
-    identity_cut.entries.push_back(
-        storage::StoreEntry{"data/generated/round-trip.bin", stored("round-trip bytes")});
-    identity_cut.facts.push_back(storage::ArtifactFact{
-        producer::JobRef{"fixture.round-trip", ""}, {}, {"data/generated/round-trip.bin"}, {}});
-    auto identity_archive = archive_from(identity_cut);
-    PORTEMON_CHECK(identity_archive != nullptr);
-    const auto zip_mutation_source = archive_from(identity_cut);
-    const std::string identity_manifest = index_text(identity_archive);
-    PORTEMON_CHECK(identity_manifest.rfind("PCIX", 0) == 0);
-    PORTEMON_CHECK(identity_manifest.find("synthetic-version") != std::string::npos);
-    PORTEMON_CHECK(archive_string(identity_archive).find("results.bin") != std::string::npos);
-    const std::weak_ptr<const storage::BufferAllocation> identity_archive_owner = identity_archive;
-    auto hydrated = storage::hydrate_candidate(std::move(identity_archive), identity_cut.identity);
-    PORTEMON_CHECK(hydrated);
-    if (hydrated) {
-        PORTEMON_CHECK(hydrated.value().revision == 29);
-        const auto* entry = hydrated.value().store.resolve_asset("data/generated/round-trip.bin");
-        PORTEMON_CHECK(entry != nullptr);
-        PORTEMON_CHECK(hydrated.value().store.lookup(producer::JobRef{"fixture.round-trip", ""}) !=
-                       nullptr);
-        PORTEMON_CHECK(identity_archive_owner.expired());
-    }
-
+void snapshot_field_cell_tests(const storage::SnapshotCut& identity_cut) {
     storage::SnapshotCut field_cell_cut;
     field_cell_cut.identity = identity_cut.identity;
     field_cell_cut.revision = 31;
@@ -1334,7 +1365,9 @@ void storage_snapshot_tests() {
             PORTEMON_CHECK(projection != nullptr && *projection == field_cell);
         }
     }
+}
 
+void snapshot_script_tests(const storage::SnapshotCut& identity_cut) {
     const auto make_script_snapshot = [&identity_cut](bool mismatched_summary_digest) {
         storage::SnapshotCut script_cut;
         script_cut.identity = identity_cut.identity;
@@ -1453,7 +1486,9 @@ void storage_snapshot_tests() {
             PORTEMON_CHECK(result != nullptr && result->generation_key == std::string(40, 'b'));
         }
     }
+}
 
+void snapshot_audio_summary_tests(const storage::SnapshotCut& identity_cut) {
     const auto check_audio_summary_round_trip = [&identity_cut](
                                                     std::string selector,
                                                     std::vector<std::uint32_t> bank_ids) {
@@ -1531,7 +1566,9 @@ void storage_snapshot_tests() {
     };
     check_audio_summary_round_trip("selected", {17U});
     check_audio_summary_round_trip("empty", {});
+}
 
+void snapshot_layout_and_dependency_tests(const storage::SnapshotCut& identity_cut) {
     {
         storage::SnapshotCut layout_cut;
         layout_cut.identity = identity_cut.identity;
@@ -1629,7 +1666,10 @@ void storage_snapshot_tests() {
         PORTEMON_CHECK(dependency_candidate.value().store.lookup(
                            producer::JobRef{"fixture.z", ""}) != nullptr);
     }
+}
 
+void snapshot_zip_mutation_tests(const storage::SnapshotCut& identity_cut,
+                                 const storage::ImmutableBuffer& zip_mutation_source) {
     // Damaged archives are rebuilt from the valid archive with correct
     // ZIP and index CRCs (except where the CRC itself is the damage), so
     // each rejection comes from the validator the case names.
@@ -1711,10 +1751,12 @@ void storage_snapshot_tests() {
                             entries.push_back(ZipEntry{"extra.bin", "extra", 0, 5, std::nullopt});
                         }),
         identity_cut.identity, "snapshot has unlisted members");
+}
 
+void snapshot_staging_tests(const storage::SnapshotCut& identity_cut) {
     auto staging_state = std::make_shared<storage::GenerationStore::State>();
     constexpr std::size_t staging_count = 128;
-    constexpr std::size_t staging_path_length = 16 * 1024;
+    constexpr std::size_t staging_path_length = static_cast<std::size_t>(16 * 1024);
     std::uint64_t minimum_staging_bytes = 0;
     for (std::size_t index = 0; index < staging_count; ++index) {
         const std::string suffix = std::to_string(index);
@@ -1796,7 +1838,10 @@ void storage_snapshot_tests() {
     expect_hydrate_error(std::move(foreign_archive), foreign_identity,
                          "snapshot identity does not match");
     PORTEMON_CHECK(foreign_archive_owner.expired());
+}
 
+void snapshot_damaged_archive_tests(const storage::SnapshotCut& identity_cut,
+                                    const storage::ImmutableBuffer& zip_mutation_source) {
     auto damaged_archive = buffer_from("PK\x03\x04 truncated synthetic candidate");
     const std::weak_ptr<const storage::BufferAllocation> damaged_archive_owner = damaged_archive;
     auto damaged = storage::hydrate_candidate(std::move(damaged_archive), identity_cut.identity);
@@ -1848,7 +1893,9 @@ void storage_snapshot_tests() {
             PORTEMON_CHECK(!truncated);
         }
     }
+}
 
+void snapshot_corrupt_result_tests(const storage::SnapshotCut& identity_cut) {
     auto null_result_archive = archive_from(identity_cut);
     auto corrupt_result_archive =
         rebuilt_archive(null_result_archive, [](std::vector<ZipEntry>& entries) {
@@ -1863,6 +1910,56 @@ void storage_snapshot_tests() {
     expect_hydrate_error(std::move(corrupt_result_archive), identity_cut.identity,
                          "snapshot result block checksum is invalid");
     PORTEMON_CHECK(corrupt_result_owner.expired());
+}
+
+} // namespace
+
+void storage_snapshot_tests() {
+    raster_result_snapshot_tests();
+    g2d_extension_result_snapshot_tests();
+    bundle_definition_snapshot_tests();
+    extended_result_snapshot_tests();
+    snapshot_freeze_tests();
+    snapshot_write_tests();
+    storage::SnapshotCut identity_cut;
+    identity_cut.identity.version_id = "synthetic-version";
+    identity_cut.identity.rom_sha1 = "synthetic-rom";
+    identity_cut.identity.asset_revision = "synthetic-assets";
+    identity_cut.identity.script_api = "synthetic-script";
+    identity_cut.identity.producer_id = "p:synthetic";
+    identity_cut.identity.generation_id = "g:synthetic";
+    identity_cut.revision = 29;
+    identity_cut.entries.push_back(
+        storage::StoreEntry{"data/generated/round-trip.bin", stored("round-trip bytes")});
+    identity_cut.facts.push_back(storage::ArtifactFact{
+        producer::JobRef{"fixture.round-trip", ""}, {}, {"data/generated/round-trip.bin"}, {}});
+    auto identity_archive = archive_from(identity_cut);
+    PORTEMON_CHECK(identity_archive != nullptr);
+    const auto zip_mutation_source = archive_from(identity_cut);
+    const std::string identity_manifest = index_text(identity_archive);
+    PORTEMON_CHECK(identity_manifest.rfind("PCIX", 0) == 0);
+    PORTEMON_CHECK(identity_manifest.find("synthetic-version") != std::string::npos);
+    PORTEMON_CHECK(archive_string(identity_archive).find("results.bin") != std::string::npos);
+    const std::weak_ptr<const storage::BufferAllocation> identity_archive_owner = identity_archive;
+    auto hydrated = storage::hydrate_candidate(std::move(identity_archive), identity_cut.identity);
+    PORTEMON_CHECK(hydrated);
+    if (hydrated) {
+        PORTEMON_CHECK(hydrated.value().revision == 29);
+        const auto* entry = hydrated.value().store.resolve_asset("data/generated/round-trip.bin");
+        PORTEMON_CHECK(entry != nullptr);
+        PORTEMON_CHECK(hydrated.value().store.lookup(producer::JobRef{"fixture.round-trip", ""}) !=
+                       nullptr);
+        PORTEMON_CHECK(identity_archive_owner.expired());
+    }
+
+    snapshot_field_cell_tests(identity_cut);
+    snapshot_script_tests(identity_cut);
+    snapshot_audio_summary_tests(identity_cut);
+    snapshot_layout_and_dependency_tests(identity_cut);
+    snapshot_zip_mutation_tests(identity_cut, zip_mutation_source);
+    snapshot_staging_tests(identity_cut);
+    snapshot_damaged_archive_tests(identity_cut, zip_mutation_source);
+    snapshot_corrupt_result_tests(identity_cut);
 }
 
 void storage_blob_tests() {

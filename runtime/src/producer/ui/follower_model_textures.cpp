@@ -179,14 +179,18 @@ render_sequence(std::span<const std::byte> character, std::span<const std::byte>
             continue;
         }
         auto rendered =
-            g2d::render_animation_frame(character, palette, bank.cells, sequence, frame_id,
-                                        accounting, std::nullopt, std::nullopt, std::nullopt);
+            g2d::render_animation_frame_image(character, palette, bank.cells, sequence, frame_id,
+                                              std::nullopt, std::nullopt, std::nullopt);
         if (!rendered)
             return Result<FollowerModelTextureSequenceResult>::failure(rendered.error());
-        const auto logical = rendered.value().sprite.image;
-        auto dimensions = raster::decode_g4im(logical->bytes());
-        if (!dimensions)
-            return Result<FollowerModelTextureSequenceResult>::failure(dimensions.error());
+        const raster::Image& dimensions = rendered.value().sprite.image;
+        auto encoded = raster::encode_g4im(dimensions);
+        if (!encoded)
+            return Result<FollowerModelTextureSequenceResult>::failure(encoded.error());
+        auto logical_buffer = make_buffer(encoded.value(), accounting);
+        if (!logical_buffer)
+            return Result<FollowerModelTextureSequenceResult>::failure(logical_buffer.error());
+        const auto& logical = logical_buffer.value();
         const std::string sha1 = codec::sha1_hex(logical->bytes());
         std::string path = frames_output.directory + sha1 + frames_output.suffix;
         if (!valid_generated_file_path(path))
@@ -207,8 +211,8 @@ render_sequence(std::span<const std::byte> character, std::span<const std::byte>
             outputs.push_back(PreparedOutput{path, std::move(blob).value()});
         }
         frame_result.path = path;
-        frame_result.width = dimensions.value().width;
-        frame_result.height = dimensions.value().height;
+        frame_result.width = dimensions.width;
+        frame_result.height = dimensions.height;
         frame_result.origin_x = rendered.value().sprite.offset_x;
         frame_result.origin_y = rendered.value().sprite.offset_y;
         frame_result.bytes_sha1 = sha1;
@@ -292,32 +296,6 @@ Result<Operation> decode_follower_model_textures(const InputValue& sources,
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 
-bool valid_follower_model_textures_configuration(
-    const FollowerModelTexturesOperation& configuration) {
-    if (!valid_rom_file_path(configuration.models_path) ||
-        !valid_rom_file_path(configuration.params_path) || configuration.entries.empty() ||
-        configuration.entries.size() > 1024U ||
-        !valid_sha1_file_output(configuration.frames_output) ||
-        !valid_raster_source(configuration.ow_small_cells) ||
-        !valid_raster_source(configuration.ow_small_anim) ||
-        !valid_raster_source(configuration.ow_large_cells) ||
-        !valid_raster_source(configuration.ow_large_anim) ||
-        !valid_raster_source(configuration.icon_small_cells) ||
-        !valid_raster_source(configuration.icon_small_anim) ||
-        !valid_raster_source(configuration.icon_large_cells) ||
-        !valid_raster_source(configuration.icon_large_anim))
-        return false;
-    std::set<std::string> seen_entries;
-    for (const FollowerModelTextureSelection& entry : configuration.entries) {
-        if (entry.key.empty() || entry.species == 0U || entry.species > 1024U ||
-            entry.form > 1024U || (entry.gender != "male" && entry.gender != "female") ||
-            !seen_entries.insert(entry.key + "/" + std::to_string(entry.form) + "/" + entry.gender)
-                 .second)
-            return false;
-    }
-    return true;
-}
-
 Result<std::monostate>
 validate_follower_model_textures_result(const FollowerModelTexturesOperation& operation,
                                         const OperationResult& result) {
@@ -390,12 +368,18 @@ validate_follower_model_textures_result_paths(const OperationResult& result,
     return Result<std::monostate>::success();
 }
 
-Result<PreparedArtifact>
-execute_follower_model_textures(const FollowerModelTexturesOperation& operation,
-                                OperationExecutionContext context) {
-    if (context.source_owner == nullptr)
-        return Result<PreparedArtifact>::failure(
-            invalid("follower model textures requires a verified ROM"));
+namespace {
+
+struct FollowerSpriteBanks final {
+    SpriteBank ow_small;
+    SpriteBank ow_large;
+    SpriteBank icon_small;
+    SpriteBank icon_large;
+};
+
+Result<FollowerSpriteBanks>
+decode_follower_sprite_banks(const FollowerModelTexturesOperation& operation,
+                             const OperationExecutionContext& context) {
     const auto resolve = [&context](const RasterSourceInput& source) {
         return resolve_raster_source(source, context.source_owner, context.accounting);
     };
@@ -409,95 +393,125 @@ execute_follower_model_textures(const FollowerModelTexturesOperation& operation,
     auto icon_large_anim = resolve(operation.icon_large_anim);
     if (!ow_small_cells || !ow_small_anim || !ow_large_cells || !ow_large_anim ||
         !icon_small_cells || !icon_small_anim || !icon_large_cells || !icon_large_anim)
-        return Result<PreparedArtifact>::failure(!ow_small_cells     ? ow_small_cells.error()
-                                                 : !ow_small_anim    ? ow_small_anim.error()
-                                                 : !ow_large_cells   ? ow_large_cells.error()
-                                                 : !ow_large_anim    ? ow_large_anim.error()
-                                                 : !icon_small_cells ? icon_small_cells.error()
-                                                 : !icon_small_anim  ? icon_small_anim.error()
-                                                 : !icon_large_cells ? icon_large_cells.error()
-                                                                     : icon_large_anim.error());
+        return Result<FollowerSpriteBanks>::failure(!ow_small_cells     ? ow_small_cells.error()
+                                                    : !ow_small_anim    ? ow_small_anim.error()
+                                                    : !ow_large_cells   ? ow_large_cells.error()
+                                                    : !ow_large_anim    ? ow_large_anim.error()
+                                                    : !icon_small_cells ? icon_small_cells.error()
+                                                    : !icon_small_anim  ? icon_small_anim.error()
+                                                    : !icon_large_cells ? icon_large_cells.error()
+                                                                        : icon_large_anim.error());
     auto ow_small = decode_sprite_bank(ow_small_cells.value(), ow_small_anim.value());
     auto ow_large = decode_sprite_bank(ow_large_cells.value(), ow_large_anim.value());
     auto icon_small = decode_sprite_bank(icon_small_cells.value(), icon_small_anim.value());
     auto icon_large = decode_sprite_bank(icon_large_cells.value(), icon_large_anim.value());
     if (!ow_small || !ow_large || !icon_small || !icon_large)
-        return Result<PreparedArtifact>::failure(!ow_small     ? ow_small.error()
-                                                 : !ow_large   ? ow_large.error()
-                                                 : !icon_small ? icon_small.error()
-                                                               : icon_large.error());
+        return Result<FollowerSpriteBanks>::failure(!ow_small     ? ow_small.error()
+                                                    : !ow_large   ? ow_large.error()
+                                                    : !icon_small ? icon_small.error()
+                                                                  : icon_large.error());
+    return Result<FollowerSpriteBanks>::success(
+        FollowerSpriteBanks{std::move(ow_small).value(), std::move(ow_large).value(),
+                            std::move(icon_small).value(), std::move(icon_large).value()});
+}
+
+Result<std::monostate> append_follower_entry(
+    const FollowerModelTextureSelection& selection, const FollowerModelTexturesOperation& operation,
+    const OperationExecutionContext& context, const FollowerSpriteBanks& banks,
+    std::map<std::uint32_t, DecodedFollowerTexture>& textures_by_member,
+    std::map<std::string, storage::ImmutableBuffer>& published,
+    std::vector<PreparedOutput>& outputs, std::vector<FollowerModelTextureEntryResult>& entries) {
+    auto params = rom::read_narc_member(context.source_owner, operation.params_path,
+                                        selection.param_member, context.accounting);
+    if (!params)
+        return Result<std::monostate>::failure(params.error());
+    const bool large = params.value()->bytes().size() >= 2U &&
+                       std::to_integer<unsigned>(params.value()->bytes()[1]) != 0U;
+    auto cached = textures_by_member.find(selection.model_member);
+    if (cached == textures_by_member.end()) {
+        auto model = rom::read_narc_member(context.source_owner, operation.models_path,
+                                           selection.model_member, context.accounting);
+        if (!model)
+            return Result<std::monostate>::failure(model.error());
+        auto decoded = decode_follower_texture(model.value()->bytes());
+        if (!decoded)
+            return Result<std::monostate>::failure(decoded.error());
+        cached =
+            textures_by_member.emplace(selection.model_member, std::move(decoded).value()).first;
+    }
+    const DecodedFollowerTexture& texture = cached->second;
+    FollowerModelTextureEntryResult entry;
+    entry.key = selection.key;
+    entry.species = selection.species;
+    entry.form = selection.form;
+    entry.gender = selection.gender;
+    entry.large = large;
+    const SpriteBank& ow_bank = large ? banks.ow_large : banks.ow_small;
+    const SpriteBank& icon_bank = large ? banks.icon_large : banks.icon_small;
+    // Icon textures for Krabby/Kingler rotate six frames sideways;
+    // the overworld banks keep the model's own frame order.
+    std::vector<std::byte> icon_tiles = texture.tiles;
+    if (selection.species == 98U || selection.species == 99U) {
+        const std::size_t tile_size = large ? 2048U : 512U;
+        if (icon_tiles.size() < 8U * tile_size)
+            return Result<std::monostate>::failure(
+                invalid("sideways follower texture carries eight frames"));
+        std::rotate(icon_tiles.begin(),
+                    icon_tiles.begin() + static_cast<std::ptrdiff_t>(6U * tile_size),
+                    icon_tiles.end());
+    }
+    const std::vector<std::byte> ow_character = synthetic_ncgr(texture.tiles);
+    const std::vector<std::byte> icon_character = synthetic_ncgr(icon_tiles);
+    for (std::size_t bank_index = 0; bank_index < 2U; ++bank_index) {
+        const std::vector<std::byte> palette = synthetic_nclr(texture.banks[bank_index]);
+        std::vector<FollowerModelTextureSequenceResult> ow_sequences;
+        for (std::uint32_t sequence_id = 0; sequence_id < 4U; ++sequence_id) {
+            auto sequence =
+                render_sequence(ow_character, palette, ow_bank, sequence_id,
+                                operation.frames_output, published, outputs, context.accounting);
+            if (!sequence)
+                return Result<std::monostate>::failure(sequence.error());
+            ow_sequences.push_back(std::move(sequence).value());
+        }
+        auto icon_sequence =
+            render_sequence(icon_character, palette, icon_bank, 0U, operation.frames_output,
+                            published, outputs, context.accounting);
+        if (!icon_sequence)
+            return Result<std::monostate>::failure(icon_sequence.error());
+        if (bank_index == 0U) {
+            entry.ow_normal = std::move(ow_sequences);
+            entry.icon_normal = std::move(icon_sequence).value();
+        } else {
+            entry.ow_shiny = std::move(ow_sequences);
+            entry.icon_shiny = std::move(icon_sequence).value();
+        }
+    }
+    entries.push_back(std::move(entry));
+    return Result<std::monostate>::success();
+}
+
+} // namespace
+
+Result<PreparedArtifact>
+execute_follower_model_textures(const FollowerModelTexturesOperation& operation,
+                                OperationExecutionContext context) {
+    if (context.source_owner == nullptr)
+        return Result<PreparedArtifact>::failure(
+            invalid("follower model textures requires a verified ROM"));
+    auto banks = decode_follower_sprite_banks(operation, context);
+    if (!banks)
+        return Result<PreparedArtifact>::failure(banks.error());
     std::vector<PreparedOutput> outputs;
     std::map<std::string, storage::ImmutableBuffer> published;
     std::map<std::uint32_t, DecodedFollowerTexture> textures_by_member;
     FollowerModelTexturesResult result;
     result.entries.reserve(operation.entries.size());
     for (const FollowerModelTextureSelection& selection : operation.entries) {
-        auto params = rom::read_narc_member(context.source_owner, operation.params_path,
-                                            selection.param_member, context.accounting);
-        if (!params)
-            return Result<PreparedArtifact>::failure(params.error());
-        const bool large = params.value()->bytes().size() >= 2U &&
-                           std::to_integer<unsigned>(params.value()->bytes()[1]) != 0U;
-        auto cached = textures_by_member.find(selection.model_member);
-        if (cached == textures_by_member.end()) {
-            auto model = rom::read_narc_member(context.source_owner, operation.models_path,
-                                               selection.model_member, context.accounting);
-            if (!model)
-                return Result<PreparedArtifact>::failure(model.error());
-            auto decoded = decode_follower_texture(model.value()->bytes());
-            if (!decoded)
-                return Result<PreparedArtifact>::failure(decoded.error());
-            cached = textures_by_member.emplace(selection.model_member, std::move(decoded).value())
-                         .first;
-        }
-        const DecodedFollowerTexture& texture = cached->second;
-        FollowerModelTextureEntryResult entry;
-        entry.key = selection.key;
-        entry.species = selection.species;
-        entry.form = selection.form;
-        entry.gender = selection.gender;
-        entry.large = large;
-        const SpriteBank& ow_bank = large ? ow_large.value() : ow_small.value();
-        const SpriteBank& icon_bank = large ? icon_large.value() : icon_small.value();
-        // Icon textures for Krabby/Kingler rotate six frames sideways;
-        // the overworld banks keep the model's own frame order.
-        std::vector<std::byte> icon_tiles = texture.tiles;
-        if (selection.species == 98U || selection.species == 99U) {
-            const std::size_t tile_size = large ? 2048U : 512U;
-            if (icon_tiles.size() < 8U * tile_size)
-                return Result<PreparedArtifact>::failure(
-                    invalid("sideways follower texture carries eight frames"));
-            std::rotate(icon_tiles.begin(),
-                        icon_tiles.begin() + static_cast<std::ptrdiff_t>(6U * tile_size),
-                        icon_tiles.end());
-        }
-        const std::vector<std::byte> ow_character = synthetic_ncgr(texture.tiles);
-        const std::vector<std::byte> icon_character = synthetic_ncgr(icon_tiles);
-        for (std::size_t bank_index = 0; bank_index < 2U; ++bank_index) {
-            const std::vector<std::byte> palette = synthetic_nclr(texture.banks[bank_index]);
-            std::vector<FollowerModelTextureSequenceResult> ow_sequences;
-            for (std::uint32_t sequence_id = 0; sequence_id < 4U; ++sequence_id) {
-                auto sequence = render_sequence(ow_character, palette, ow_bank, sequence_id,
-                                                operation.frames_output, published, outputs,
-                                                context.accounting);
-                if (!sequence)
-                    return Result<PreparedArtifact>::failure(sequence.error());
-                ow_sequences.push_back(std::move(sequence).value());
-            }
-            auto icon_sequence =
-                render_sequence(icon_character, palette, icon_bank, 0U, operation.frames_output,
-                                published, outputs, context.accounting);
-            if (!icon_sequence)
-                return Result<PreparedArtifact>::failure(icon_sequence.error());
-            if (bank_index == 0U) {
-                entry.ow_normal = std::move(ow_sequences);
-                entry.icon_normal = std::move(icon_sequence).value();
-            } else {
-                entry.ow_shiny = std::move(ow_sequences);
-                entry.icon_shiny = std::move(icon_sequence).value();
-            }
-        }
-        result.entries.push_back(std::move(entry));
+        if (auto step =
+                append_follower_entry(selection, operation, context, banks.value(),
+                                      textures_by_member, published, outputs, result.entries);
+            !step)
+            return Result<PreparedArtifact>::failure(step.error());
     }
     OperationResult operation_result{std::move(result)};
     auto valid_result = validate_follower_model_textures_result(operation, operation_result);

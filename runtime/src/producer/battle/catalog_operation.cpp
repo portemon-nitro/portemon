@@ -225,7 +225,12 @@ Result<Operation> decode_g2d_catalog_resource(const InputValue& sources,
         return Result<Operation>::failure(invalid("catalog-resource inputs are invalid"));
     G2dCatalogResourceOperation operation;
     auto archive = decode_raster_source(*field(sources.as_table(), "archive"));
-    if (!archive || !archive.value().rom_source || archive.value().rom_source->member_id)
+    if (!archive)
+        return Result<Operation>::failure(invalid("catalog-resource archive source is invalid"));
+    const auto& archive_value = archive.value();
+    if (!archive_value.rom_source)
+        return Result<Operation>::failure(invalid("catalog-resource archive source is invalid"));
+    if (archive_value.rom_source->member_id)
         return Result<Operation>::failure(invalid("catalog-resource archive source is invalid"));
     operation.resource = std::move(archive).value();
     std::vector<const InputValue*> selection_values;
@@ -311,176 +316,220 @@ validate_g2d_catalog_resource_result(const G2dCatalogResourceOperation& catalog_
     return Result<std::monostate>::success();
 }
 
+namespace {
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_palette(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    auto palette = nitro::g2d::decode_nclr(bytes);
+    if (!palette)
+        return Result<DecodedCatalog>::failure(palette.error());
+    std::vector<Literal> colors;
+    for (const nitro::g2d::RgbColor& color : palette.value().colors)
+        colors.push_back(
+            literal_record({{"r", literal_number(static_cast<std::uint8_t>(color.r))},
+                            {"g", literal_number(static_cast<std::uint8_t>(color.g))},
+                            {"b", literal_number(static_cast<std::uint8_t>(color.b))}}));
+    decoded =
+        DecodedCatalog{"nitro-palette-rgb888-v1",
+                       literal_record({{"colorCount", literal_number(static_cast<std::uint32_t>(
+                                                          palette.value().colors.size()))}}),
+                       literal_record({{"colors", literal_array(std::move(colors))}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_texture(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    auto characters = nitro::g2d::decode_ncgr(bytes);
+    if (!characters)
+        return Result<DecodedCatalog>::failure(characters.error());
+    const std::uint32_t tile_bytes = characters.value().depth == 3U ? 32U : 64U;
+    std::string tiles(
+        static_cast<const char*>(static_cast<const void*>(characters.value().tiles.data())),
+        characters.value().tiles.size());
+    decoded = DecodedCatalog{
+        characters.value().depth == 3U ? "nitro-char-4bpp-v1" : "nitro-char-8bpp-v1",
+        literal_record(
+            {{"depth", literal_number(characters.value().depth)},
+             {"tileCount", literal_number(static_cast<std::uint32_t>(tiles.size() / tile_bytes))}}),
+        literal_record({{"depth", literal_number(characters.value().depth)},
+                        {"tiles", literal_string(std::move(tiles))}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog> decode_catalog_map(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    auto screen = nitro::g2d::decode_nscr(bytes);
+    if (!screen)
+        return Result<DecodedCatalog>::failure(screen.error());
+    std::vector<Literal> entries;
+    for (const nitro::g2d::NscrEntry& entry : screen.value().entries)
+        entries.push_back(literal_record({{"tile", literal_number(entry.tile)},
+                                          {"flipH", literal_boolean(entry.flip_h)},
+                                          {"flipV", literal_boolean(entry.flip_v)},
+                                          {"palette", literal_number(entry.palette)}}));
+    decoded =
+        DecodedCatalog{"nitro-bg-map-v1",
+                       literal_record({{"width", literal_number(screen.value().width)},
+                                       {"height", literal_number(screen.value().height)},
+                                       {"entryCount", literal_number(static_cast<std::uint32_t>(
+                                                          screen.value().entries.size()))}}),
+                       literal_record({{"width", literal_number(screen.value().width)},
+                                       {"height", literal_number(screen.value().height)},
+                                       {"entries", literal_array(std::move(entries))},
+                                       {"colorMode", literal_number(screen.value().color_mode)}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_cell(const std::span<const std::byte> bytes,
+                    const std::optional<std::uint32_t>& normalize_depth) {
+    DecodedCatalog decoded;
+    auto cells = g2d::decode_cell_bank(bytes);
+    if (!cells)
+        return Result<DecodedCatalog>::failure(cells.error());
+    if (normalize_depth) {
+        auto normalized = normalize_catalog_cells(cells.value(), *normalize_depth);
+        if (!normalized)
+            return Result<DecodedCatalog>::failure(normalized.error());
+    }
+    decoded = DecodedCatalog{"nitro-obj-cells-v1", catalog_cell_bounds_geometry(cells.value()),
+                             literal_record({{"cells", catalog_cell_table(cells.value())}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_animation(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    auto bank = g2d::decode_animation_bank(bytes);
+    if (!bank)
+        return Result<DecodedCatalog>::failure(bank.error());
+    std::vector<Literal> anims;
+    std::uint64_t frame_count = 0;
+    for (const g2d::AnimationSequence& animation : bank.value()) {
+        frame_count += animation.frames.size();
+        std::vector<Literal> frames;
+        frames.reserve(animation.frames.size());
+        for (const g2d::AnimationFrame& frame : animation.frames)
+            frames.push_back(literal_record({{"cell", literal_number(frame.cell)},
+                                             {"duration", literal_number(frame.duration)},
+                                             {"element", literal_string(frame.element)},
+                                             {"translateX", literal_number(frame.translate_x)},
+                                             {"translateY", literal_number(frame.translate_y)},
+                                             {"scaleX", literal_number(frame.scale_x)},
+                                             {"scaleY", literal_number(frame.scale_y)},
+                                             {"rotation", literal_number(frame.rotation)}}));
+        anims.push_back(literal_record(
+            {{"frames", literal_array(std::move(frames))},
+             {"animationType", literal_number(animation.animation_type)},
+             {"cellType", literal_number(animation.cell_type)},
+             {"playMode", literal_string(animation.play_mode)},
+             {"loopStartFrameIdx", literal_number(animation.loop_start_frame_idx)}}));
+    }
+    decoded = DecodedCatalog{
+        "nitro-obj-animation-v1",
+        literal_record(
+            {{"animationCount", literal_number(static_cast<std::uint32_t>(bank.value().size()))},
+             {"frameCount", literal_number(static_cast<double>(frame_count))},
+             {"durationUnit", literal_string("native-frame")}}),
+        literal_record({{"anims", literal_array(std::move(anims))}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_particle(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    auto compiled = particle::compile_embedded(bytes);
+    if (!compiled)
+        return Result<DecodedCatalog>::failure(compiled.error());
+    const auto table_size = [](const Literal& value) {
+        const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
+        return table != nullptr && *table != nullptr
+                   ? static_cast<std::uint32_t>((*table)->entries.size())
+                   : 0U;
+    };
+    decoded = DecodedCatalog{
+        "spl-emitter-set-v1",
+        literal_record({{"emitterCount", literal_number(table_size(compiled.value().emitters))},
+                        {"textureCount", literal_number(table_size(compiled.value().textures))}}),
+        literal_record({{"emitters", std::move(compiled.value().emitters)},
+                        {"textures", std::move(compiled.value().textures)}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_trainer_offsets(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    if (bytes.size() % 2U != 0U)
+        return Result<DecodedCatalog>::failure(
+            invalid("catalog trainer offsets have an invalid record width"));
+    std::vector<Literal> offsets;
+    for (std::size_t at = 0; at + 1U < bytes.size(); at += 2U) {
+        const std::uint32_t value = std::to_integer<unsigned>(bytes[at]) |
+                                    (std::to_integer<unsigned>(bytes[at + 1U]) << 8U);
+        offsets.push_back(literal_number(value));
+    }
+    const std::uint32_t count = static_cast<std::uint32_t>(offsets.size());
+    decoded = DecodedCatalog{
+        "hgss-trainer-message-offsets-v1", literal_record({{"recordCount", literal_number(count)}}),
+        literal_record({{"format", literal_string("HGSS_TRAINER_MESSAGE_OFFSETS")},
+                        {"offsets", literal_array(std::move(offsets))}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+[[nodiscard]] Result<DecodedCatalog>
+decode_catalog_trainer_pairs(const std::span<const std::byte> bytes) {
+    DecodedCatalog decoded;
+    if (bytes.size() % 4U != 0U)
+        return Result<DecodedCatalog>::failure(
+            invalid("catalog trainer pairs have an invalid record width"));
+    std::vector<Literal> records;
+    for (std::size_t at = 0; at + 3U < bytes.size(); at += 4U) {
+        const auto word = [&bytes](std::size_t offset) {
+            return std::to_integer<unsigned>(bytes[offset]) |
+                   (std::to_integer<unsigned>(bytes[offset + 1U]) << 8U);
+        };
+        records.push_back(literal_record({{"trainerIndex", literal_number(word(at))},
+                                          {"messageKind", literal_number(word(at + 2U))}}));
+    }
+    const std::uint32_t count = static_cast<std::uint32_t>(records.size());
+    decoded = DecodedCatalog{
+        "hgss-trainer-message-pairs-v1", literal_record({{"recordCount", literal_number(count)}}),
+        literal_record({{"format", literal_string("HGSS_TRAINER_MESSAGE_PAIRS")},
+                        {"records", literal_array(std::move(records))}})};
+    return Result<DecodedCatalog>::success(std::move(decoded));
+}
+
+} // namespace
+
+namespace {
+
 [[nodiscard]] Result<DecodedCatalog>
 decode_catalog_member(G2dCatalogKind kind, const std::span<const std::byte> bytes,
                       const std::optional<std::uint32_t>& normalize_depth) {
-    DecodedCatalog decoded;
     switch (kind) {
-    case G2dCatalogKind::palette: {
-        auto palette = nitro::g2d::decode_nclr(bytes);
-        if (!palette)
-            return Result<DecodedCatalog>::failure(palette.error());
-        std::vector<Literal> colors;
-        for (const nitro::g2d::RgbColor& color : palette.value().colors)
-            colors.push_back(
-                literal_record({{"r", literal_number(static_cast<std::uint8_t>(color.r))},
-                                {"g", literal_number(static_cast<std::uint8_t>(color.g))},
-                                {"b", literal_number(static_cast<std::uint8_t>(color.b))}}));
-        decoded =
-            DecodedCatalog{"nitro-palette-rgb888-v1",
-                           literal_record({{"colorCount", literal_number(static_cast<std::uint32_t>(
-                                                              palette.value().colors.size()))}}),
-                           literal_record({{"colors", literal_array(std::move(colors))}})};
-        break;
+    case G2dCatalogKind::palette:
+        return decode_catalog_palette(bytes);
+    case G2dCatalogKind::texture:
+        return decode_catalog_texture(bytes);
+    case G2dCatalogKind::map:
+        return decode_catalog_map(bytes);
+    case G2dCatalogKind::cell:
+        return decode_catalog_cell(bytes, normalize_depth);
+    case G2dCatalogKind::animation:
+        return decode_catalog_animation(bytes);
+    case G2dCatalogKind::particle:
+        return decode_catalog_particle(bytes);
+    case G2dCatalogKind::trainer_offsets:
+        return decode_catalog_trainer_offsets(bytes);
+    case G2dCatalogKind::trainer_pairs:
+        return decode_catalog_trainer_pairs(bytes);
     }
-    case G2dCatalogKind::texture: {
-        auto characters = nitro::g2d::decode_ncgr(bytes);
-        if (!characters)
-            return Result<DecodedCatalog>::failure(characters.error());
-        const std::uint32_t tile_bytes = characters.value().depth == 3U ? 32U : 64U;
-        std::string tiles(
-            static_cast<const char*>(static_cast<const void*>(characters.value().tiles.data())),
-            characters.value().tiles.size());
-        decoded = DecodedCatalog{
-            characters.value().depth == 3U ? "nitro-char-4bpp-v1" : "nitro-char-8bpp-v1",
-            literal_record({{"depth", literal_number(characters.value().depth)},
-                            {"tileCount", literal_number(static_cast<std::uint32_t>(tiles.size() /
-                                                                                    tile_bytes))}}),
-            literal_record({{"depth", literal_number(characters.value().depth)},
-                            {"tiles", literal_string(std::move(tiles))}})};
-        break;
-    }
-    case G2dCatalogKind::map: {
-        auto screen = nitro::g2d::decode_nscr(bytes);
-        if (!screen)
-            return Result<DecodedCatalog>::failure(screen.error());
-        std::vector<Literal> entries;
-        for (const nitro::g2d::NscrEntry& entry : screen.value().entries)
-            entries.push_back(literal_record({{"tile", literal_number(entry.tile)},
-                                              {"flipH", literal_boolean(entry.flip_h)},
-                                              {"flipV", literal_boolean(entry.flip_v)},
-                                              {"palette", literal_number(entry.palette)}}));
-        decoded = DecodedCatalog{
-            "nitro-bg-map-v1",
-            literal_record({{"width", literal_number(screen.value().width)},
-                            {"height", literal_number(screen.value().height)},
-                            {"entryCount", literal_number(static_cast<std::uint32_t>(
-                                               screen.value().entries.size()))}}),
-            literal_record({{"width", literal_number(screen.value().width)},
-                            {"height", literal_number(screen.value().height)},
-                            {"entries", literal_array(std::move(entries))},
-                            {"colorMode", literal_number(screen.value().color_mode)}})};
-        break;
-    }
-    case G2dCatalogKind::cell: {
-        auto cells = g2d::decode_cell_bank(bytes);
-        if (!cells)
-            return Result<DecodedCatalog>::failure(cells.error());
-        if (normalize_depth) {
-            auto normalized = normalize_catalog_cells(cells.value(), *normalize_depth);
-            if (!normalized)
-                return Result<DecodedCatalog>::failure(normalized.error());
-        }
-        decoded = DecodedCatalog{"nitro-obj-cells-v1", catalog_cell_bounds_geometry(cells.value()),
-                                 literal_record({{"cells", catalog_cell_table(cells.value())}})};
-        break;
-    }
-    case G2dCatalogKind::animation: {
-        auto bank = g2d::decode_animation_bank(bytes);
-        if (!bank)
-            return Result<DecodedCatalog>::failure(bank.error());
-        std::vector<Literal> anims;
-        std::uint64_t frame_count = 0;
-        for (const g2d::AnimationSequence& animation : bank.value()) {
-            frame_count += animation.frames.size();
-            std::vector<Literal> frames;
-            frames.reserve(animation.frames.size());
-            for (const g2d::AnimationFrame& frame : animation.frames)
-                frames.push_back(literal_record({{"cell", literal_number(frame.cell)},
-                                                 {"duration", literal_number(frame.duration)},
-                                                 {"element", literal_string(frame.element)},
-                                                 {"translateX", literal_number(frame.translate_x)},
-                                                 {"translateY", literal_number(frame.translate_y)},
-                                                 {"scaleX", literal_number(frame.scale_x)},
-                                                 {"scaleY", literal_number(frame.scale_y)},
-                                                 {"rotation", literal_number(frame.rotation)}}));
-            anims.push_back(literal_record(
-                {{"frames", literal_array(std::move(frames))},
-                 {"animationType", literal_number(animation.animation_type)},
-                 {"cellType", literal_number(animation.cell_type)},
-                 {"playMode", literal_string(animation.play_mode)},
-                 {"loopStartFrameIdx", literal_number(animation.loop_start_frame_idx)}}));
-        }
-        decoded = DecodedCatalog{
-            "nitro-obj-animation-v1",
-            literal_record({{"animationCount",
-                             literal_number(static_cast<std::uint32_t>(bank.value().size()))},
-                            {"frameCount", literal_number(static_cast<double>(frame_count))},
-                            {"durationUnit", literal_string("native-frame")}}),
-            literal_record({{"anims", literal_array(std::move(anims))}})};
-        break;
-    }
-    case G2dCatalogKind::particle: {
-        auto compiled = particle::compile_embedded(bytes);
-        if (!compiled)
-            return Result<DecodedCatalog>::failure(compiled.error());
-        const auto table_size = [](const Literal& value) {
-            const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
-            return table != nullptr && *table != nullptr
-                       ? static_cast<std::uint32_t>((*table)->entries.size())
-                       : 0U;
-        };
-        decoded = DecodedCatalog{
-            "spl-emitter-set-v1",
-            literal_record(
-                {{"emitterCount", literal_number(table_size(compiled.value().emitters))},
-                 {"textureCount", literal_number(table_size(compiled.value().textures))}}),
-            literal_record({{"emitters", std::move(compiled.value().emitters)},
-                            {"textures", std::move(compiled.value().textures)}})};
-        break;
-    }
-    case G2dCatalogKind::trainer_offsets: {
-        if (bytes.size() % 2U != 0U)
-            return Result<DecodedCatalog>::failure(
-                invalid("catalog trainer offsets have an invalid record width"));
-        std::vector<Literal> offsets;
-        for (std::size_t at = 0; at + 1U < bytes.size(); at += 2U) {
-            const std::uint32_t value = std::to_integer<unsigned>(bytes[at]) |
-                                        (std::to_integer<unsigned>(bytes[at + 1U]) << 8U);
-            offsets.push_back(literal_number(value));
-        }
-        const std::uint32_t count = static_cast<std::uint32_t>(offsets.size());
-        decoded = DecodedCatalog{
-            "hgss-trainer-message-offsets-v1",
-            literal_record({{"recordCount", literal_number(count)}}),
-            literal_record({{"format", literal_string("HGSS_TRAINER_MESSAGE_OFFSETS")},
-                            {"offsets", literal_array(std::move(offsets))}})};
-        break;
-    }
-    case G2dCatalogKind::trainer_pairs: {
-        if (bytes.size() % 4U != 0U)
-            return Result<DecodedCatalog>::failure(
-                invalid("catalog trainer pairs have an invalid record width"));
-        std::vector<Literal> records;
-        for (std::size_t at = 0; at + 3U < bytes.size(); at += 4U) {
-            const auto word = [&bytes](std::size_t offset) {
-                return std::to_integer<unsigned>(bytes[offset]) |
-                       (std::to_integer<unsigned>(bytes[offset + 1U]) << 8U);
-            };
-            records.push_back(literal_record({{"trainerIndex", literal_number(word(at))},
-                                              {"messageKind", literal_number(word(at + 2U))}}));
-        }
-        const std::uint32_t count = static_cast<std::uint32_t>(records.size());
-        decoded =
-            DecodedCatalog{"hgss-trainer-message-pairs-v1",
-                           literal_record({{"recordCount", literal_number(count)}}),
-                           literal_record({{"format", literal_string("HGSS_TRAINER_MESSAGE_PAIRS")},
-                                           {"records", literal_array(std::move(records))}})};
-        break;
-    }
-    }
-    return Result<DecodedCatalog>::success(std::move(decoded));
+    return Result<DecodedCatalog>::success(DecodedCatalog{});
 }
+
+} // namespace
 
 Result<PreparedArtifact>
 execute_g2d_catalog_resource(const G2dCatalogResourceOperation& catalog_operation,
@@ -554,9 +603,6 @@ execute_g2d_catalog_resource(const G2dCatalogResourceOperation& catalog_operatio
         }
     }
     OperationResult operation_result{std::move(multi_result)};
-    auto valid_result = validate_operation_result(context.operation, operation_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     auto valid_paths = validate_operation_result_paths(operation_result, published_paths);
     if (!valid_paths)
         return Result<PreparedArtifact>::failure(valid_paths.error());

@@ -68,11 +68,4 @@ execute_field_cell(const FieldCellOperation& field_cell_operation,
 [[nodiscard]] Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
                                                    OperationExecutionContext context);
 
-[[nodiscard]] bool
-valid_field_cell_index_configuration(const FieldCellIndexOperation& configuration);
-[[nodiscard]] bool valid_world_catalog_configuration(const WorldCatalogOperation& configuration);
-[[nodiscard]] bool valid_field_cell_configuration(const FieldCellOperation&);
-[[nodiscard]] bool valid_map_configuration(const MapOperation& configuration);
-[[nodiscard]] bool valid_map_data_configuration(const MapDataOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail

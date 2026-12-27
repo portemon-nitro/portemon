@@ -43,9 +43,9 @@ Result<GlyphFontMember> decode_glyph_member(std::span<const std::byte> bytes) {
         glyph_count > 0x1000U || tile_columns == 0U || tile_columns > 2U || tile_rows == 0U ||
         tile_rows > 2U)
         return Result<GlyphFontMember>::failure(invalid("font glyph header fields are invalid"));
-    const std::uint64_t glyph_size = 16U * tile_columns * tile_rows;
-    const std::uint64_t tiles_end =
-        static_cast<std::uint64_t>(header_size) + glyph_size * glyph_count;
+    const std::uint64_t glyph_size = std::uint64_t{16U} * tile_columns * tile_rows;
+    const std::uint64_t tiles_end = static_cast<std::uint64_t>(header_size) +
+                                    glyph_size * static_cast<std::uint64_t>(glyph_count);
     const std::uint64_t widths_end = static_cast<std::uint64_t>(width_start) + glyph_count;
     if (tiles_end > width_start || widths_end > bytes.size())
         return Result<GlyphFontMember>::failure(
@@ -72,11 +72,14 @@ Result<GlyphFontMember> decode_glyph_member(std::span<const std::byte> bytes) {
             const std::uint32_t tile_y = (tile / tile_columns) * 8U;
             const std::size_t tile_start = glyph_start + static_cast<std::size_t>(tile) * 16U;
             for (std::uint32_t row = 0; row < 8U; ++row) {
-                const auto left = std::to_integer<std::uint8_t>(bytes[tile_start + row * 2U + 1U]);
-                const auto right = std::to_integer<std::uint8_t>(bytes[tile_start + row * 2U]);
+                const auto left = std::to_integer<std::uint8_t>(
+                    bytes[tile_start + static_cast<std::size_t>(row) * 2U + 1U]);
+                const auto right = std::to_integer<std::uint8_t>(
+                    bytes[tile_start + static_cast<std::size_t>(row) * 2U]);
                 for (std::uint32_t pixel = 0; pixel < 4U; ++pixel) {
                     const std::size_t y = tile_y + row;
-                    result.pixels[glyph_pixel_start + y * width + tile_x + pixel] =
+                    result.pixels[glyph_pixel_start + static_cast<std::size_t>(y) * width + tile_x +
+                                  pixel] =
                         static_cast<std::uint8_t>((left >> (6U - pixel * 2U)) & 3U);
                     result.pixels[glyph_pixel_start + y * width + tile_x + 4U + pixel] =
                         static_cast<std::uint8_t>((right >> (6U - pixel * 2U)) & 3U);
@@ -85,6 +88,98 @@ Result<GlyphFontMember> decode_glyph_member(std::span<const std::byte> bytes) {
         }
     }
     return Result<GlyphFontMember>::success(std::move(result));
+}
+
+static void set_font_pixel(RgbaImage& image, std::uint32_t x, std::uint32_t y, std::uint8_t red,
+                           std::uint8_t green, std::uint8_t blue, std::uint8_t alpha) {
+    const std::size_t offset = (static_cast<std::size_t>(y) * image.width + x) * 4U;
+    image.pixels[offset] = static_cast<std::byte>(red);
+    image.pixels[offset + 1U] = static_cast<std::byte>(green);
+    image.pixels[offset + 2U] = static_cast<std::byte>(blue);
+    image.pixels[offset + 3U] = static_cast<std::byte>(alpha);
+}
+
+static void stamp_glyph_atlas(FontProjection& result, const GlyphFontMember& font,
+                              const FontParameters& parameters, std::uint32_t glyphs_per_row,
+                              std::uint32_t color_variant_count, std::uint32_t base_height) {
+    for (std::uint32_t glyph_index = 0; glyph_index < font.glyph_count; ++glyph_index) {
+        const std::uint32_t origin_x = (glyph_index % glyphs_per_row) * 16U;
+        const std::uint32_t origin_y = (glyph_index / glyphs_per_row) * 16U;
+        const std::size_t source = static_cast<std::size_t>(glyph_index) * 256U;
+        for (std::uint32_t y = 0; y < 16U; ++y) {
+            for (std::uint32_t x = 0; x < 16U; ++x) {
+                const std::uint8_t value =
+                    font.pixels[source + static_cast<std::size_t>(y) * 16U + x];
+                if (value == 1U || value == 2U || value == 3U) {
+                    set_font_pixel(result.mask_atlas, origin_x + x, origin_y + y,
+                                   value == 1U ? 255U : 0U, value == 2U ? 255U : 0U,
+                                   value == 3U ? 255U : 0U, 255U);
+                }
+                if (value == 1U || value == 2U) {
+                    const std::uint32_t slot = value == 1U ? parameters.foreground_palette_index
+                                                           : parameters.shadow_palette_index;
+                    for (std::uint32_t variant = 0; variant < color_variant_count; ++variant) {
+                        const auto& variant_color = result.palette[variant * 2U + slot];
+                        set_font_pixel(result.atlas, origin_x + x,
+                                       origin_y + variant * base_height + y,
+                                       static_cast<std::uint8_t>(variant_color.r),
+                                       static_cast<std::uint8_t>(variant_color.g),
+                                       static_cast<std::uint8_t>(variant_color.b), 255U);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static Result<std::monostate> build_font_charmap(FontProjection& result,
+                                                 const std::vector<GlyphMapping>& source_charmap) {
+    std::map<std::string, std::uint32_t> text_to_code;
+    for (const GlyphMapping& mapping : source_charmap) {
+        std::size_t leading_bytes = 0;
+        for (const char character : mapping.text) {
+            const auto byte = static_cast<unsigned char>(character);
+            if (byte < 0x80U || byte >= 0xc0U)
+                ++leading_bytes;
+        }
+        if (leading_bytes == 1U && !text_to_code.emplace(mapping.text, mapping.code).second)
+            return Result<std::monostate>::failure(
+                invalid("field-font charmap repeats a single character"));
+    }
+    for (const auto& [text, code] : text_to_code)
+        result.charmap.emplace_back(text, code);
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> static stamp_focus_indicators(
+    FontProjection& result, const nitro::g2d::NcgrCharacter& focus, std::uint32_t focus_count,
+    std::uint32_t focus_frame_width, std::uint32_t focus_frame_height,
+    std::uint64_t tiles_per_frame, const std::vector<std::uint32_t>& focus_palette_slots) {
+    for (std::uint32_t frame = 0; frame < focus_count; ++frame) {
+        for (std::uint32_t y = 0; y < focus_frame_height; ++y) {
+            for (std::uint32_t x = 0; x < focus_frame_width; ++x) {
+                const std::uint32_t tile = static_cast<std::uint32_t>(
+                    static_cast<std::uint64_t>(frame) * tiles_per_frame +
+                    static_cast<std::uint64_t>(y / 8U) * (focus_frame_width / 8U) + x / 8U);
+                const std::size_t offset = static_cast<std::size_t>(tile) * 32U +
+                                           static_cast<std::size_t>(y % 8U) * 4U + (x % 8U) / 2U;
+                const std::uint8_t packed = std::to_integer<std::uint8_t>(focus.tiles[offset]);
+                const std::uint32_t value = (x % 2U == 0U) ? packed & 15U : packed >> 4U;
+                if (value == 0U)
+                    continue;
+                const auto slot =
+                    std::find(focus_palette_slots.begin(), focus_palette_slots.end(), value);
+                if (slot == focus_palette_slots.end())
+                    return Result<std::monostate>::failure(
+                        invalid("field-font focus member uses an unsupported palette slot"));
+                const std::uint32_t column =
+                    static_cast<std::uint32_t>(slot - focus_palette_slots.begin());
+                set_font_pixel(result.focus_indicators, column * focus_frame_width + x,
+                               frame * focus_frame_height + y, 255U, 255U, 255U, 255U);
+            }
+        }
+    }
+    return Result<std::monostate>::success();
 }
 
 Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::byte> glyph_member,
@@ -148,14 +243,15 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
     const std::uint32_t base_height = rows * 16U;
     const std::uint64_t atlas_height_wide =
         static_cast<std::uint64_t>(base_height) * color_variant_count;
-    const std::uint64_t atlas_bytes =
-        static_cast<std::uint64_t>(atlas_width) * atlas_height_wide * 4U;
-    const std::uint64_t mask_bytes = static_cast<std::uint64_t>(atlas_width) * base_height * 4U;
+    const std::uint64_t atlas_bytes = static_cast<std::uint64_t>(atlas_width) *
+                                      static_cast<std::uint64_t>(atlas_height_wide) * 4U;
+    const std::uint64_t mask_bytes =
+        static_cast<std::uint64_t>(atlas_width) * static_cast<std::uint64_t>(base_height) * 4U;
     const std::uint64_t focus_width = static_cast<std::uint64_t>(focus_frame_width) *
                                       static_cast<std::uint64_t>(focus_palette_slots.size());
     const std::uint64_t focus_height = static_cast<std::uint64_t>(focus_frame_height) * focus_count;
     const std::uint64_t focus_bytes = focus_width * focus_height * 4U;
-    constexpr std::uint64_t maximum_image_bytes = 64U * 1024U * 1024U;
+    constexpr std::uint64_t maximum_image_bytes = std::uint64_t{64U} * 1024U * 1024U;
     if (atlas_bytes > maximum_image_bytes || mask_bytes > maximum_image_bytes ||
         focus_bytes > maximum_image_bytes)
         return Result<FontProjection>::failure(
@@ -182,56 +278,10 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
                                static_cast<std::uint32_t>(focus_height),
                                std::vector<std::byte>(static_cast<std::size_t>(focus_bytes))};
 
-    const auto set_pixel = [](RgbaImage& image, std::uint32_t x, std::uint32_t y, std::uint8_t red,
-                              std::uint8_t green, std::uint8_t blue, std::uint8_t alpha) {
-        const std::size_t offset = (static_cast<std::size_t>(y) * image.width + x) * 4U;
-        image.pixels[offset] = static_cast<std::byte>(red);
-        image.pixels[offset + 1U] = static_cast<std::byte>(green);
-        image.pixels[offset + 2U] = static_cast<std::byte>(blue);
-        image.pixels[offset + 3U] = static_cast<std::byte>(alpha);
-    };
-    for (std::uint32_t glyph_index = 0; glyph_index < font.value().glyph_count; ++glyph_index) {
-        const std::uint32_t origin_x = (glyph_index % glyphs_per_row) * 16U;
-        const std::uint32_t origin_y = (glyph_index / glyphs_per_row) * 16U;
-        const std::size_t source = static_cast<std::size_t>(glyph_index) * 256U;
-        for (std::uint32_t y = 0; y < 16U; ++y) {
-            for (std::uint32_t x = 0; x < 16U; ++x) {
-                const std::uint8_t value = font.value().pixels[source + y * 16U + x];
-                if (value == 1U || value == 2U || value == 3U) {
-                    set_pixel(result.mask_atlas, origin_x + x, origin_y + y,
-                              value == 1U ? 255U : 0U, value == 2U ? 255U : 0U,
-                              value == 3U ? 255U : 0U, 255U);
-                }
-                if (value == 1U || value == 2U) {
-                    const std::uint32_t slot = value == 1U ? parameters.foreground_palette_index
-                                                           : parameters.shadow_palette_index;
-                    for (std::uint32_t variant = 0; variant < color_variant_count; ++variant) {
-                        const auto& variant_color = result.palette[variant * 2U + slot];
-                        set_pixel(result.atlas, origin_x + x, origin_y + variant * base_height + y,
-                                  static_cast<std::uint8_t>(variant_color.r),
-                                  static_cast<std::uint8_t>(variant_color.g),
-                                  static_cast<std::uint8_t>(variant_color.b), 255U);
-                    }
-                }
-            }
-        }
-    }
-
-    std::map<std::string, std::uint32_t> text_to_code;
-    for (const GlyphMapping& mapping : source_charmap) {
-        std::size_t leading_bytes = 0;
-        for (const char character : mapping.text) {
-            const auto byte = static_cast<unsigned char>(character);
-            if (byte < 0x80U || byte >= 0xc0U)
-                ++leading_bytes;
-        }
-        if (leading_bytes == 1U && !text_to_code.emplace(mapping.text, mapping.code).second)
-            return Result<FontProjection>::failure(
-                invalid("field-font charmap repeats a single character"));
-    }
-    for (const auto& [text, code] : text_to_code)
-        result.charmap.emplace_back(text, code);
-
+    stamp_glyph_atlas(result, font.value(), parameters, glyphs_per_row, color_variant_count,
+                      base_height);
+    if (auto built = build_font_charmap(result, source_charmap); !built)
+        return Result<FontProjection>::failure(built.error());
     const auto glyph_advance = [&font](std::uint32_t glyph_index) -> std::optional<std::uint32_t> {
         std::uint32_t width_index = glyph_index;
         if (glyph_index >= font.value().glyph_count)
@@ -251,31 +301,11 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
         add_glyph(code, code - 1U);
     add_glyph(0U, 427U);
 
-    for (std::uint32_t frame = 0; frame < focus_count; ++frame) {
-        for (std::uint32_t y = 0; y < focus_frame_height; ++y) {
-            for (std::uint32_t x = 0; x < focus_frame_width; ++x) {
-                const std::uint32_t tile =
-                    static_cast<std::uint32_t>(static_cast<std::uint64_t>(frame) * tiles_per_frame +
-                                               (y / 8U) * (focus_frame_width / 8U) + x / 8U);
-                const std::size_t offset =
-                    static_cast<std::size_t>(tile) * 32U + (y % 8U) * 4U + (x % 8U) / 2U;
-                const std::uint8_t packed =
-                    std::to_integer<std::uint8_t>(focus.value().tiles[offset]);
-                const std::uint32_t value = (x % 2U == 0U) ? packed & 15U : packed >> 4U;
-                if (value == 0U)
-                    continue;
-                const auto slot =
-                    std::find(focus_palette_slots.begin(), focus_palette_slots.end(), value);
-                if (slot == focus_palette_slots.end())
-                    return Result<FontProjection>::failure(
-                        invalid("field-font focus member uses an unsupported palette slot"));
-                const std::uint32_t column =
-                    static_cast<std::uint32_t>(slot - focus_palette_slots.begin());
-                set_pixel(result.focus_indicators, column * focus_frame_width + x,
-                          frame * focus_frame_height + y, 255U, 255U, 255U, 255U);
-            }
-        }
-    }
+    if (auto stamped =
+            stamp_focus_indicators(result, focus.value(), focus_count, focus_frame_width,
+                                   focus_frame_height, tiles_per_frame, focus_palette_slots);
+        !stamped)
+        return Result<FontProjection>::failure(stamped.error());
     return Result<FontProjection>::success(std::move(result));
 }
 

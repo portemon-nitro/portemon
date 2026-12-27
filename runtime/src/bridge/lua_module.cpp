@@ -46,6 +46,7 @@ extern "C" void portemon_capture_invocation_thread() {
         }
     } catch (...) {
         // A failed capture leaves the host unavailable; no C++ exception crosses LÖVE's C API.
+        invocation_thread_captured = false;
     }
 }
 

@@ -27,6 +27,8 @@ struct RuntimeDataHolder final {
     }
     RuntimeDataHolder(const RuntimeDataHolder&) = delete;
     RuntimeDataHolder& operator=(const RuntimeDataHolder&) = delete;
+    RuntimeDataHolder(RuntimeDataHolder&&) = delete;
+    RuntimeDataHolder& operator=(RuntimeDataHolder&&) = delete;
 
     void push(lua_State* state) {
         love::luax_pushtype(state, value);

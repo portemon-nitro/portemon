@@ -15,7 +15,6 @@ void push_mon_footprint_atlas_metadata(lua_State* state,
     set_field(state, result, "path", atlas.path);
     set_field(state, result, "width", static_cast<std::int64_t>(atlas.width));
     set_field(state, result, "height", static_cast<std::int64_t>(atlas.height));
-    return;
 }
 void push_phonebook_metadata(lua_State* state, const producer::PhonebookResult& phonebook) {
     lua_createtable(state, 0, 1);
@@ -47,7 +46,6 @@ void push_phonebook_metadata(lua_State* state, const producer::PhonebookResult& 
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "records");
-    return;
 }
 void push_message_entries_metadata(lua_State* state,
                                    const producer::MessageEntriesResult& messages) {
@@ -78,7 +76,6 @@ void push_message_entries_metadata(lua_State* state,
         set_field(state, result, "bankEntryCount",
                   static_cast<std::int64_t>(messages.bank_entry_count));
     }
-    return;
 }
 void push_overlay_words_metadata(lua_State* state, const producer::OverlayWordsResult& overlay) {
     lua_createtable(state, 0, 1);
@@ -89,7 +86,6 @@ void push_overlay_words_metadata(lua_State* state, const producer::OverlayWordsR
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "words");
-    return;
 }
 void push_field_font_metadata(lua_State* state, const producer::FieldFontResult& font) {
     lua_createtable(state, 0, 24);
@@ -153,7 +149,6 @@ void push_field_font_metadata(lua_State* state, const producer::FieldFontResult&
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "palette");
-    return;
 }
 void push_pokedex_metadata(lua_State* state, const producer::PokedexResult& pokedex) {
     lua_createtable(state, 0, 5);
@@ -191,7 +186,6 @@ void push_pokedex_metadata(lua_State* state, const producer::PokedexResult& poke
     lua_setfield(state, result, "backYOffset");
     push_literal_value(state, pokedex.text_bindings);
     lua_setfield(state, result, "textBindings");
-    return;
 }
 void push_source_facts_metadata(lua_State* state, const producer::SourceFactsResult& facts) {
     lua_createtable(state, 0, 1);
@@ -220,7 +214,6 @@ void push_source_facts_metadata(lua_State* state, const producer::SourceFactsRes
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "facts");
-    return;
 }
 void push_follower_model_textures_metadata(lua_State* state,
                                            const producer::FollowerModelTexturesResult& textures) {
@@ -279,7 +272,6 @@ void push_follower_model_textures_metadata(lua_State* state,
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "entries");
-    return;
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

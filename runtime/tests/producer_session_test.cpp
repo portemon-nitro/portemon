@@ -7,6 +7,7 @@
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/src/storage/snapshot.hpp"
 #include "runtime/src/storage/store.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -27,7 +28,7 @@
 
 namespace portemon::runtime::producer {
 
-storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes) {
+static storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes) {
     auto created = storage::BufferBuilder::create(bytes.size());
     PORTEMON_CHECK(created);
     if (!created)
@@ -217,20 +218,14 @@ class FailedSourceReadHostIo final : public producer::HostIo {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
-            if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
-                completions_.emplace_back(producer::OpenReadCompletion{
-                    token, open->owner, Result<producer::ReadLease>::success({9, 8})});
-            } else if (const auto* read = std::get_if<producer::ReadIntoBuilder>(&request)) {
-                completions_.emplace_back(producer::ReadIntoBuilderCompletion{
-                    token, read->owner,
-                    Result<storage::BufferBuilder>::failure(
-                        Error{ErrorCode::io, "synthetic range read failed"})});
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+            if (const auto* read = std::get_if<producer::ReadFully>(&request)) {
+                // The real host closes its internal read lease before
+                // delivering the failure, so the close is counted here.
                 ++close_count_;
-                completions_.emplace_back(
-                    producer::CloseReadCompletion{token, close->owner,
-                                                  Result<std::monostate>::failure(Error{
-                                                      ErrorCode::io, "synthetic close failed"})});
+                completions_.emplace_back(producer::ReadFullyCompletion{
+                    token, read->owner,
+                    Result<storage::ImmutableBuffer>::failure(
+                        Error{ErrorCode::io, "synthetic range read failed"})});
             } else {
                 return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected source-read command"});
@@ -263,7 +258,7 @@ class FailedSourceReadHostIo final : public producer::HostIo {
     std::size_t close_count_ = 0;
 };
 
-class HeldOpenReadHostIo final : public producer::HostIo {
+class HeldReadFullyHostIo final : public producer::HostIo {
   public:
     void set_completion_notifier(std::function<void()> notifier) override {
         std::lock_guard lock(mutex_);
@@ -274,20 +269,13 @@ class HeldOpenReadHostIo final : public producer::HostIo {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
-            if (auto* open = std::get_if<producer::OpenRead>(&request)) {
-                pending_open_ = std::pair{token, open->owner};
+            if (auto* read = std::get_if<producer::ReadFully>(&request)) {
+                pending_readfully_ = std::pair{token, read->owner};
                 changed_.notify_all();
                 return Result<std::monostate>::success();
             }
-            if (auto* close = std::get_if<producer::CloseRead>(&request)) {
-                ++close_count_;
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
-                notify = notifier_;
-            } else {
-                return Result<std::monostate>::failure(
-                    Error{ErrorCode::io, "unexpected held source request"});
-            }
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::io, "unexpected held source request"});
         }
         if (notify)
             notify();
@@ -309,19 +297,23 @@ class HeldOpenReadHostIo final : public producer::HostIo {
     void cancel(producer::IoToken) override {}
     Result<std::monostate> close() override { return Result<std::monostate>::success(); }
 
-    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_open() {
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_read_fully() {
         std::unique_lock lock(mutex_);
         changed_.wait_for(lock, std::chrono::seconds(1),
-                          [this] { return pending_open_.has_value(); });
-        return std::exchange(pending_open_, std::nullopt);
+                          [this] { return pending_readfully_.has_value(); });
+        return std::exchange(pending_readfully_, std::nullopt);
     }
 
-    void complete_open(producer::IoToken token, producer::OperationOwner owner) {
+    void complete_read_fully(producer::IoToken token, producer::OperationOwner owner) {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
-            completions_.emplace_back(producer::OpenReadCompletion{
-                token, owner, Result<producer::ReadLease>::success({7, 4})});
+            // The real host closes its internal read lease before
+            // delivering the completed buffer.
+            ++close_count_;
+            const auto bytes = source_buffer(std::as_bytes(std::span("aaaa", std::size_t{4})));
+            completions_.emplace_back(producer::ReadFullyCompletion{
+                token, owner, Result<storage::ImmutableBuffer>::success(bytes)});
             notify = notifier_;
         }
         if (notify)
@@ -336,20 +328,17 @@ class HeldOpenReadHostIo final : public producer::HostIo {
   private:
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_readfully_;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
     std::size_t close_count_ = 0;
 };
 
-// Holds OpenRead / ReadRange completions until the test releases
-// them, so a retired session's physical drain can be observed after
-// every public handle to it has been dropped.
+// Holds the ReadFully completion until the test releases it, so a
+// retired session's physical drain can be observed after every
+// public handle to it has been dropped.
 class HeldSourceReadHostIo final : public producer::HostIo {
   public:
-    HeldSourceReadHostIo(bool hold_open, bool hold_range)
-        : hold_open_(hold_open), hold_range_(hold_range) {}
-
     void set_completion_notifier(std::function<void()> notifier) override {
         std::lock_guard lock(mutex_);
         notifier_ = std::move(notifier);
@@ -365,28 +354,10 @@ class HeldSourceReadHostIo final : public producer::HostIo {
                     Result<storage::ImmutableBuffer>::failure(
                         Error{ErrorCode::not_found, "synthetic snapshot is missing"})});
                 notify = notifier_;
-            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
-                if (hold_open_) {
-                    pending_open_ = std::pair{token, open->owner};
-                    changed_.notify_all();
-                    return Result<std::monostate>::success();
-                }
-                completions_.emplace_back(producer::OpenReadCompletion{
-                    token, open->owner, Result<producer::ReadLease>::success({7, 4})});
-                notify = notifier_;
-            } else if (const auto* range = std::get_if<producer::ReadRange>(&request)) {
-                if (hold_range_) {
-                    pending_range_ = std::pair{token, *range};
-                    changed_.notify_all();
-                    return Result<std::monostate>::success();
-                }
-                complete_range_locked(token, *range);
-                notify = notifier_;
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
-                ++close_count_;
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
-                notify = notifier_;
+            } else if (const auto* fully = std::get_if<producer::ReadFully>(&request)) {
+                pending_readfully_ = std::pair{token, fully->owner};
+                changed_.notify_all();
+                return Result<std::monostate>::success();
             } else {
                 return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected held source read request"});
@@ -412,41 +383,24 @@ class HeldSourceReadHostIo final : public producer::HostIo {
     void cancel(producer::IoToken) override {}
     Result<std::monostate> close() override { return Result<std::monostate>::success(); }
 
-    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_open() {
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_read_fully() {
         std::unique_lock lock(mutex_);
         changed_.wait_for(lock, std::chrono::seconds(5),
-                          [this] { return pending_open_.has_value(); });
-        return std::exchange(pending_open_, std::nullopt);
+                          [this] { return pending_readfully_.has_value(); });
+        return std::exchange(pending_readfully_, std::nullopt);
     }
 
-    std::optional<std::pair<producer::IoToken, producer::ReadRange>> wait_for_range() {
-        std::unique_lock lock(mutex_);
-        changed_.wait_for(lock, std::chrono::seconds(5),
-                          [this] { return pending_range_.has_value(); });
-        return pending_range_;
-    }
-
-    void complete_open(producer::IoToken token, producer::OperationOwner owner) {
+    void complete_read_fully(producer::IoToken token, producer::OperationOwner owner) {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
-            completions_.emplace_back(producer::OpenReadCompletion{
-                token, owner, Result<producer::ReadLease>::success({7, 4})});
-            notify = notifier_;
-        }
-        if (notify)
-            notify();
-    }
-
-    void complete_range() {
-        std::function<void()> notify;
-        {
-            std::lock_guard lock(mutex_);
-            if (!pending_range_)
-                return;
-            const auto [token, request] = *pending_range_;
-            pending_range_.reset();
-            complete_range_locked(token, request);
+            pending_readfully_.reset();
+            // The real host closes its internal read lease before
+            // delivering the completed buffer.
+            ++close_count_;
+            const auto bytes = source_buffer(std::as_bytes(std::span("aaaa", std::size_t{4})));
+            completions_.emplace_back(producer::ReadFullyCompletion{
+                token, owner, Result<storage::ImmutableBuffer>::success(bytes)});
             notify = notifier_;
         }
         if (notify)
@@ -459,30 +413,21 @@ class HeldSourceReadHostIo final : public producer::HostIo {
     }
 
   private:
-    void complete_range_locked(producer::IoToken token, const producer::ReadRange& range) {
-        const std::vector<std::byte> bytes(range.length, std::byte{'a'});
-        completions_.emplace_back(producer::ReadRangeCompletion{
-            token, range.owner, Result<storage::ImmutableBuffer>::success(source_buffer(bytes))});
-    }
-
-    const bool hold_open_;
-    const bool hold_range_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
-    std::optional<std::pair<producer::IoToken, producer::ReadRange>> pending_range_;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_readfully_;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
     std::size_t close_count_ = 0;
 };
 
-// Delivers the OpenRead completion to the coordinator, then holds
+// Delivers the ReadFully completion to the coordinator, then holds
 // the submit return until the test releases it: the completion is
 // necessarily dispatched (and buffered as early) before the token
 // can be installed, exactly the retirement race under test.
-class EarlyOpenReadHostIo final : public producer::HostIo {
+class EarlyReadFullyHostIo final : public producer::HostIo {
   public:
-    explicit EarlyOpenReadHostIo(bool open_succeeds) : open_succeeds_(open_succeeds) {}
+    explicit EarlyReadFullyHostIo(bool read_succeeds) : read_succeeds_(read_succeeds) {}
 
     void set_completion_notifier(std::function<void()> notifier) override {
         std::lock_guard lock(mutex_);
@@ -500,26 +445,26 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
                     Result<storage::ImmutableBuffer>::failure(
                         Error{ErrorCode::not_found, "synthetic snapshot is missing"})});
                 notify = notifier_;
-            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
-                if (open_succeeds_) {
-                    completions_.emplace_back(producer::OpenReadCompletion{
-                        token, open->owner, Result<producer::ReadLease>::success({7, 4})});
+            } else if (const auto* fully = std::get_if<producer::ReadFully>(&request)) {
+                if (read_succeeds_) {
+                    // The real host closes its internal read lease
+                    // before delivering the completed buffer.
+                    ++close_count_;
+                    const auto bytes =
+                        source_buffer(std::as_bytes(std::span("aaaa", std::size_t{4})));
+                    completions_.emplace_back(producer::ReadFullyCompletion{
+                        token, fully->owner, Result<storage::ImmutableBuffer>::success(bytes)});
                 } else {
-                    completions_.emplace_back(
-                        producer::OpenReadCompletion{token, open->owner,
-                                                     Result<producer::ReadLease>::failure(Error{
-                                                         ErrorCode::io, "synthetic open failed"})});
+                    completions_.emplace_back(producer::ReadFullyCompletion{
+                        token, fully->owner,
+                        Result<storage::ImmutableBuffer>::failure(
+                            Error{ErrorCode::io, "synthetic open failed"})});
                 }
                 notify = notifier_;
                 hold_submit = true;
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
-                ++close_count_;
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
-                notify = notifier_;
             } else {
                 return Result<std::monostate>::failure(
-                    Error{ErrorCode::io, "unexpected early open read request"});
+                    Error{ErrorCode::io, "unexpected early read-fully request"});
             }
         }
         if (notify)
@@ -566,7 +511,7 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
     }
 
   private:
-    const bool open_succeeds_;
+    const bool read_succeeds_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<producer::IoCompletion> completions_;
@@ -590,7 +535,7 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
             if (const auto* write = std::get_if<producer::WriteOwned>(&request)) {
                 std::uint64_t size = 0;
                 for (;;) {
-                    auto next = write->stream->next(64U * 1024U);
+                    auto next = write->stream->next(static_cast<std::size_t>(64U * 1024U));
                     if (!next)
                         return Result<std::monostate>::failure(next.error());
                     size += next.value().bytes.size();
@@ -602,19 +547,14 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
                 completions_.emplace_back(producer::WriteOwnedCompletion{
                     token, write->owner,
                     Result<producer::ClosedStage>::success({write->relative_path, size})});
-            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
-                completions_.emplace_back(producer::OpenReadCompletion{
-                    token, open->owner,
-                    Result<producer::ReadLease>::success({21, last_stage_size_})});
-            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
-                std::string corrupt(read->length, 'x');
-                const auto bytes = source_buffer(std::as_bytes(std::span(corrupt)));
-                completions_.emplace_back(producer::ReadRangeCompletion{
-                    token, read->owner, Result<storage::ImmutableBuffer>::success(bytes)});
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+            } else if (const auto* fully = std::get_if<producer::ReadFully>(&request)) {
+                // The real host closes its internal read lease before
+                // delivering the (here corrupt) completed buffer.
                 ++close_count;
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
+                const std::string corrupt(last_stage_size_, 'x');
+                const auto bytes = source_buffer(std::as_bytes(std::span(corrupt)));
+                completions_.emplace_back(producer::ReadFullyCompletion{
+                    token, fully->owner, Result<storage::ImmutableBuffer>::success(bytes)});
             } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
                 ++remove_count;
                 removed_path = remove->relative_path;
@@ -673,7 +613,7 @@ class HeldManagedStageHostIo final : public producer::HostIo {
         if (auto* write = std::get_if<producer::WriteOwned>(&request)) {
             std::vector<std::byte> bytes;
             for (;;) {
-                auto next = write->stream->next(64U * 1024U);
+                auto next = write->stream->next(static_cast<std::size_t>(64U * 1024U));
                 if (!next)
                     return Result<std::monostate>::failure(next.error());
                 bytes.insert(bytes.end(), next.value().bytes.begin(), next.value().bytes.end());
@@ -695,38 +635,22 @@ class HeldManagedStageHostIo final : public producer::HostIo {
             }
         } else {
             std::lock_guard lock(mutex_);
-            if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
-                const auto* temporary = std::get_if<producer::OwnedTemporary>(&open->source);
-                requests_.push_back(temporary ? "open:" + temporary->relative_path
-                                              : "open:external");
+            if (const auto* fully = std::get_if<producer::ReadFully>(&request)) {
+                const auto* temporary = std::get_if<producer::OwnedTemporary>(&fully->source);
+                requests_.push_back(temporary ? "readfully:" + temporary->relative_path
+                                              : "readfully:external");
                 if (temporary == nullptr || temporary->relative_path != stage_path_) {
-                    completions_.emplace_back(producer::OpenReadCompletion{
-                        token, open->owner,
-                        Result<producer::ReadLease>::failure(
+                    completions_.emplace_back(producer::ReadFullyCompletion{
+                        token, fully->owner,
+                        Result<storage::ImmutableBuffer>::failure(
                             Error{ErrorCode::io, "synthetic external source unavailable"})});
+                    notify = notifier_;
+                } else if (hold_read_) {
+                    pending_read_ = std::pair{token, fully->owner};
                 } else {
-                    completions_.emplace_back(producer::OpenReadCompletion{
-                        token, open->owner,
-                        Result<producer::ReadLease>::success({77, stage_bytes_.size()})});
-                }
-                notify = notifier_;
-            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
-                requests_.push_back("read");
-                if (read->offset > stage_bytes_.size() ||
-                    read->length > stage_bytes_.size() - read->offset)
-                    return Result<std::monostate>::failure(
-                        Error{ErrorCode::io, "synthetic stage range is invalid"});
-                if (hold_read_) {
-                    pending_read_ = std::pair{token, *read};
-                } else {
-                    complete_read_locked(token, *read);
+                    complete_read_locked(token, fully->owner);
                     notify = notifier_;
                 }
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
-                requests_.push_back("close");
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
-                notify = notifier_;
             } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
                 requests_.push_back("remove:" + remove->relative_path);
                 pending_remove_ = std::pair{token, remove->owner};
@@ -769,22 +693,22 @@ class HeldManagedStageHostIo final : public producer::HostIo {
         return wait_for([this] { return pending_remove_.has_value(); });
     }
 
-    bool wait_for_read() const {
+    bool wait_for_read_fully() const {
         return wait_for([this] { return pending_read_.has_value(); });
     }
 
     void complete_write() { complete_pending(true); }
     void complete_remove() { complete_pending(false); }
 
-    void complete_read() {
+    void complete_read_fully() {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
             if (!pending_read_)
                 return;
-            const auto [token, request] = *pending_read_;
+            const auto [token, owner] = *pending_read_;
             pending_read_.reset();
-            complete_read_locked(token, request);
+            complete_read_locked(token, owner);
             notify = notifier_;
         }
         if (notify)
@@ -797,12 +721,10 @@ class HeldManagedStageHostIo final : public producer::HostIo {
     }
 
   private:
-    void complete_read_locked(producer::IoToken token, const producer::ReadRange& read) {
-        const auto begin = stage_bytes_.begin() + static_cast<std::ptrdiff_t>(read.offset);
-        const auto bytes =
-            std::span<const std::byte>(read.length == 0 ? nullptr : &*begin, read.length);
-        completions_.emplace_back(producer::ReadRangeCompletion{
-            token, read.owner, Result<storage::ImmutableBuffer>::success(source_buffer(bytes))});
+    void complete_read_locked(producer::IoToken token, producer::OperationOwner owner) {
+        const auto bytes = source_buffer(stage_bytes_);
+        completions_.emplace_back(producer::ReadFullyCompletion{
+            token, owner, Result<storage::ImmutableBuffer>::success(bytes)});
     }
 
     template <typename Predicate> bool wait_for(Predicate predicate) const {
@@ -845,7 +767,7 @@ class HeldManagedStageHostIo final : public producer::HostIo {
     std::string stage_path_;
     std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_write_;
     std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_remove_;
-    std::optional<std::pair<producer::IoToken, producer::ReadRange>> pending_read_;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_read_;
 };
 
 class RecordingHostIo final : public producer::HostIo {
@@ -1052,29 +974,11 @@ class HeldRequestHostIo final : public producer::HostIo {
             }));
     }
 
-    void complete_open(producer::IoToken token, producer::OperationOwner owner,
-                       Result<producer::ReadLease> result) {
+    void complete_read_fully(producer::IoToken token, producer::OperationOwner owner,
+                             storage::ImmutableBuffer bytes) {
         std::unique_lock lock(mutex_);
-        completions_.emplace_back(producer::OpenReadCompletion{token, owner, std::move(result)});
-        notify_locked();
-        changed_.notify_all();
-        changed_.wait(lock, [this] { return completions_.empty(); });
-    }
-
-    void complete_range(producer::IoToken token, producer::OperationOwner owner,
-                        storage::ImmutableBuffer bytes) {
-        std::unique_lock lock(mutex_);
-        completions_.emplace_back(producer::ReadRangeCompletion{
+        completions_.emplace_back(producer::ReadFullyCompletion{
             token, owner, Result<storage::ImmutableBuffer>::success(std::move(bytes))});
-        notify_locked();
-        changed_.notify_all();
-        changed_.wait(lock, [this] { return completions_.empty(); });
-    }
-
-    void complete_close_read(producer::IoToken token, producer::OperationOwner owner) {
-        std::unique_lock lock(mutex_);
-        completions_.emplace_back(
-            producer::CloseReadCompletion{token, owner, Result<std::monostate>::success()});
         notify_locked();
         changed_.notify_all();
         changed_.wait(lock, [this] { return completions_.empty(); });
@@ -1237,12 +1141,12 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                     token, write->owner,
                     Result<producer::ClosedStage>::success(
                         {write->relative_path, files_[write->relative_path].size()})});
-            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+            } else if (const auto* fully = std::get_if<producer::ReadFully>(&request)) {
                 const std::string* path = nullptr;
-                if (const auto* managed = std::get_if<producer::ManagedArchive>(&open->source))
+                if (const auto* managed = std::get_if<producer::ManagedArchive>(&fully->source))
                     path = &managed->relative_path;
                 else if (const auto* temporary =
-                             std::get_if<producer::OwnedTemporary>(&open->source))
+                             std::get_if<producer::OwnedTemporary>(&fully->source))
                     path = &temporary->relative_path;
                 if (path == nullptr)
                     return Result<std::monostate>::failure(
@@ -1251,21 +1155,12 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                 if (found == files_.end())
                     return Result<std::monostate>::failure(
                         Error{ErrorCode::io, "synthetic stage is missing"});
-                staged_bytes_ = found->second;
-                completions_.emplace_back(producer::OpenReadCompletion{
-                    token, open->owner,
-                    Result<producer::ReadLease>::success({31, staged_bytes_.size()})});
-            } else if (const auto* read = std::get_if<producer::ReadRange>(&request)) {
-                const auto range = std::span(staged_bytes_)
-                                       .subspan(static_cast<std::size_t>(read->offset),
-                                                static_cast<std::size_t>(read->length));
-                completions_.emplace_back(producer::ReadRangeCompletion{
-                    token, read->owner,
-                    Result<storage::ImmutableBuffer>::success(source_buffer(range))});
-            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                // The real host closes its internal read lease before
+                // delivering the completed buffer.
                 ++close_count_;
-                completions_.emplace_back(producer::CloseReadCompletion{
-                    token, close->owner, Result<std::monostate>::success()});
+                completions_.emplace_back(producer::ReadFullyCompletion{
+                    token, fully->owner,
+                    Result<storage::ImmutableBuffer>::success(source_buffer(found->second))});
             } else if (const auto* rotate = std::get_if<producer::RotateOwned>(&request)) {
                 ++rotate_count_;
                 // Real-host rules: revoked permit -> cancelled, unconfined
@@ -1339,7 +1234,6 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
     mutable std::mutex mutex_;
     std::function<void()> notifier_;
     std::map<std::string, std::vector<std::byte>> files_;
-    std::vector<std::byte> staged_bytes_;
     std::vector<producer::IoCompletion> completions_;
     std::vector<std::string> removed_paths_;
     std::size_t close_count_ = 0;
@@ -1683,15 +1577,15 @@ void set_loading_during_hydration_records_the_policy() {
     PORTEMON_CHECK(owner.shutdown());
 }
 
-void source_cancellation_keeps_admission_until_the_read_lease_closes() {
-    auto host = std::make_shared<HeldOpenReadHostIo>();
+void source_cancellation_keeps_admission_until_the_read_settles() {
+    auto host = std::make_shared<HeldReadFullyHostIo>();
     producer::Producer owner(host);
     auto ticket = owner.begin_source(producer::ExternalPath{"cancel.nds"}, {}, std::nullopt,
                                      "cancel.nds", "nds", std::nullopt);
     PORTEMON_CHECK(ticket);
     if (!ticket)
         return;
-    const auto open = host->wait_for_open();
+    const auto open = host->wait_for_read_fully();
     PORTEMON_CHECK(open.has_value());
     if (!open) {
         static_cast<void>(owner.shutdown());
@@ -1708,7 +1602,7 @@ void source_cancellation_keeps_admission_until_the_read_lease_closes() {
     PORTEMON_CHECK(!busy);
     PORTEMON_CHECK(busy.error().code == ErrorCode::source_busy);
 
-    host->complete_open(open->first, open->second);
+    host->complete_read_fully(open->first, open->second);
     eventually([&] { return !(ticket.value().status().state != "cancelled"); });
     PORTEMON_CHECK(ticket.value().status().state == "cancelled");
     PORTEMON_CHECK(host->close_count() == 1);
@@ -1770,14 +1664,14 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
         auto ticket = producer::ProducerTestAccess::verified_source_ticket(owner, source, 95);
         auto staged = ticket.stage_managed(paths);
         PORTEMON_CHECK(staged);
-        PORTEMON_CHECK(host->wait_for_read());
+        PORTEMON_CHECK(host->wait_for_read_fully());
         auto cancelled = ticket.cancel();
         PORTEMON_CHECK(cancelled);
-        host->complete_read();
+        host->complete_read_fully();
         PORTEMON_CHECK(host->wait_for_remove());
-        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{
-                                               "write:managed/rom.stage", "open:managed/rom.stage",
-                                               "read", "close", "remove:managed/rom.stage"}));
+        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{"write:managed/rom.stage",
+                                                                     "readfully:managed/rom.stage",
+                                                                     "remove:managed/rom.stage"}));
         auto busy = owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt,
                                        "second.nds", "nds", std::nullopt);
         PORTEMON_CHECK(!busy);
@@ -1822,9 +1716,9 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
         host->complete_remove();
         eventually([&] { return !(ticket.status().state != "cancelled"); });
         PORTEMON_CHECK(ticket.status().state == "cancelled");
-        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{
-                                               "write:managed/rom.stage", "open:managed/rom.stage",
-                                               "read", "close", "remove:managed/rom.stage"}));
+        PORTEMON_CHECK(host->requests() == (std::vector<std::string>{"write:managed/rom.stage",
+                                                                     "readfully:managed/rom.stage",
+                                                                     "remove:managed/rom.stage"}));
         auto admitted = owner.begin_source(producer::ExternalPath{"after.nds"}, {}, std::nullopt,
                                            "after.nds", "nds", std::nullopt);
         PORTEMON_CHECK(admitted);
@@ -1868,9 +1762,9 @@ void source_permit_waits_for_retired_physical_users() {
 
 // Dropping every public handle to a retired session must not abandon
 // its outstanding physical source I/O: the producer's settlement
-// owner keeps the shell until the held completion routes, the lease
-// closes, and only then does the source permit pass and the heavy
-// resident store disappear.
+// owner keeps the shell until the held completion routes, its
+// internal lease closes, and only then does the source permit pass
+// and the heavy resident store disappear.
 void retired_settlement_outlives_public_handles_tests() {
     const auto make_profile = [](const char* version) {
         producer::Profile profile;
@@ -1889,8 +1783,11 @@ void retired_settlement_outlives_public_handles_tests() {
     const auto settle_profile = [&make_profile]() {
         return std::pair{make_profile("settle-a"), make_profile("settle-b")};
     };
-    const auto run_case = [&settle_profile](bool hold_open) {
-        auto host = std::make_shared<HeldSourceReadHostIo>(hold_open, !hold_open);
+    // The single held ReadFully replaces the former held-open and
+    // held-range cases: both settled the retired shell only after
+    // the outstanding physical read completed and closed.
+    const auto run_case = [&settle_profile] {
+        auto host = std::make_shared<HeldSourceReadHostIo>();
         producer::Producer owner(host);
         auto [profile_a, profile_b] = settle_profile();
         producer::SourceBinding binding = producer::ExternalPathBinding{"settle-a.nds", false};
@@ -1918,14 +1815,9 @@ void retired_settlement_outlives_public_handles_tests() {
         }
         PORTEMON_CHECK(session_a->statistics().committed_jobs == 1);
         static_cast<void>(session_a->check_boot_source());
-        std::optional<std::pair<producer::IoToken, producer::OperationOwner>> open;
-        if (hold_open) {
-            open = host->wait_for_open();
-            PORTEMON_CHECK(open.has_value());
-        } else {
-            PORTEMON_CHECK(host->wait_for_range().has_value());
-        }
-        if (hold_open && !open) {
+        const auto read_fully = host->wait_for_read_fully();
+        PORTEMON_CHECK(read_fully.has_value());
+        if (!read_fully) {
             static_cast<void>(owner.shutdown());
             return;
         }
@@ -1944,17 +1836,15 @@ void retired_settlement_outlives_public_handles_tests() {
         PORTEMON_CHECK(!weak_a.expired());
         auto permit_ticket = producer::ProducerTestAccess::staged_ticket(owner);
         PORTEMON_CHECK(!owner.source_permit(permit_ticket, &barrier.value()));
-        if (hold_open)
-            host->complete_open(open->first, open->second);
-        else
-            host->complete_range();
+        host->complete_read_fully(read_fully->first, read_fully->second);
         eventually([&] { return !(host->close_count() != 1); });
         PORTEMON_CHECK(host->close_count() == 1);
         {
             auto settled = weak_a.lock();
             PORTEMON_CHECK(settled != nullptr);
             if (settled) {
-                // The fake host counts close at submit; settlement
+                // The fake host counts its internal lease close
+                // when the held completion is released; settlement
                 // lands later on the coordinator thread, so wait
                 // for the barrier itself before asserting on it.
                 eventually(
@@ -1969,20 +1859,19 @@ void retired_settlement_outlives_public_handles_tests() {
         PORTEMON_CHECK(weak_a.expired());
         static_cast<void>(owner.shutdown());
     };
-    run_case(true);
-    run_case(false);
+    run_case();
 }
 
-// The OpenRead completion can be dispatched before its token is
+// The ReadFully completion can be dispatched before its token is
 // installed. Retiring in that window must still drain the buffered
-// completion exactly once: a successful open closes its lease, a
-// failed open just settles, and the barrier reaches ready.
-void early_open_completion_retirement_tests() {
-    for (const bool open_succeeds : {true, false}) {
-        auto host = std::make_shared<EarlyOpenReadHostIo>(open_succeeds);
+// completion exactly once: a successful read closes its internal
+// lease, a failed read just settles, and the barrier reaches ready.
+void early_read_fully_completion_retirement_tests() {
+    for (const bool read_succeeds : {true, false}) {
+        auto host = std::make_shared<EarlyReadFullyHostIo>(read_succeeds);
         producer::Producer owner(host);
         producer::Profile profile;
-        profile.version_id = open_succeeds ? "early-open-ok" : "early-open-fail";
+        profile.version_id = read_succeeds ? "early-read-ok" : "early-read-fail";
         profile.rom_sha1 = std::string(40, 'a');
         profile.lua_digest = "d" + std::string(64, '9');
         profile.asset_contract = producer::AssetContract{
@@ -2018,7 +1907,7 @@ void early_open_completion_retirement_tests() {
         }
         eventually([&] { return !(session->barrier_status(barrier.value()).state != "ready"); });
         PORTEMON_CHECK(session->barrier_status(barrier.value()).state == "ready");
-        PORTEMON_CHECK(host->close_count() == (open_succeeds ? 1U : 0U));
+        PORTEMON_CHECK(host->close_count() == (read_succeeds ? 1U : 0U));
         static_cast<void>(owner.shutdown());
     }
 }
@@ -2164,10 +2053,6 @@ void scope_and_store_scaling_tests() {
     run_count(48);
 }
 
-} // namespace
-
-namespace {
-
 producer::SnapshotStatus await_snapshot_state(producer::Session& session,
                                               producer::SnapshotState expected) {
     auto status = session.snapshot_status();
@@ -2178,8 +2063,6 @@ producer::SnapshotStatus await_snapshot_state(producer::Session& session,
     PORTEMON_CHECK(status.state == expected);
     return status;
 }
-
-} // namespace
 
 void dependency_job_handoff_tests() {
     auto host = std::make_shared<RecordingHostIo>();
@@ -2237,11 +2120,13 @@ void dependency_job_handoff_tests() {
             PORTEMON_CHECK(observation.state == "ready");
             const auto lookup = session->lookup(child);
             PORTEMON_CHECK(lookup);
-            if (lookup && lookup.value().fact) {
-                PORTEMON_CHECK(lookup.value().fact->depends ==
-                               std::vector<producer::JobRef>{parent});
-                PORTEMON_CHECK(lookup.value().fact->paths ==
-                               std::vector<std::string>{"data/generated/dependency/child.bin"});
+            if (lookup) {
+                const auto& fact = lookup.value().fact;
+                if (fact) {
+                    PORTEMON_CHECK(fact->depends == std::vector<producer::JobRef>{parent});
+                    PORTEMON_CHECK(fact->paths ==
+                                   std::vector<std::string>{"data/generated/dependency/child.bin"});
+                }
             }
         }
     }
@@ -2320,8 +2205,11 @@ void dependency_order_snapshot_restore_tests() {
             await_ready(*session, root_ticket.value());
         const auto lookup = session->lookup(dep_root);
         PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
-        if (lookup && lookup.value().fact)
-            PORTEMON_CHECK(lookup.value().fact->depends == canonical_deps);
+        if (lookup) {
+            const auto& fact = lookup.value().fact;
+            if (fact)
+                PORTEMON_CHECK(fact->depends == canonical_deps);
+        }
         auto flushed = session->flush();
         PORTEMON_CHECK(flushed);
         if (!flushed) {
@@ -2367,8 +2255,11 @@ void dependency_order_snapshot_restore_tests() {
         PORTEMON_CHECK(status.durable_revision == revision);
         const auto lookup = session->lookup(dep_root);
         PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
-        if (lookup && lookup.value().fact)
-            PORTEMON_CHECK(lookup.value().fact->depends == canonical_deps);
+        if (lookup) {
+            const auto& fact = lookup.value().fact;
+            if (fact)
+                PORTEMON_CHECK(fact->depends == canonical_deps);
+        }
         PORTEMON_CHECK(producer.shutdown());
     }
 }
@@ -2646,52 +2537,10 @@ void mon_portrait_pack_restore_tests() {
     run_restore(std::move(mismatched), false);
 }
 
-void bundle_finalizer_session_tests() {
-    const producer::JobRef leaf{"bundle.leaf", ""};
-    const producer::JobRef root{"bundle.root", ""};
-    const auto manifest_literal = [](std::string_view text) {
-        auto table = std::make_shared<producer::LiteralValue::Table>();
-        table->entries.push_back({producer::LiteralKey{std::string("schema")},
-                                  producer::LiteralValue{std::string(text)}});
-        return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))};
-    };
-    const auto marker_buffer = [] {
-        return source_buffer(std::as_bytes(std::span("bundle-complete", 15)));
-    };
-    const auto make_finalize = [&](std::string_view text) {
-        producer::BundleFinalize finalize;
-        finalize.records.push_back(
-            producer::BundleRecord{"manifest", false, manifest_literal(text), {}});
-        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, marker_buffer()});
-        finalize.references = {"data/generated/bundle/leaf.bin"};
-        return finalize;
-    };
-    const auto bundle_profile = [] {
-        producer::Profile profile;
-        profile.version_id = "bundle-finalizer";
-        profile.rom_sha1 = std::string(40, 'd');
-        profile.lua_digest = "d" + std::string(64, '4');
-        profile.asset_contract = producer::AssetContract{
-            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
-        profile.families = {
-            producer::Family{
-                "bundle.leaf",
-                producer::EmitBytes{source_buffer(std::as_bytes(std::span("leaf-body", 9))),
-                                    producer::FileOutput{"data/generated/bundle/leaf.bin"}},
-                producer::JobSize::normal},
-            producer::Family{
-                "bundle.other",
-                producer::EmitBytes{source_buffer(std::as_bytes(std::span("other-body", 10))),
-                                    producer::FileOutput{"data/generated/bundle/other.bin"}},
-                producer::JobSize::normal},
-            producer::Family{
-                "bundle.root",
-                producer::EmitBundle{{{"complete", "data/generated/bundle/complete"},
-                                      {"manifest", "data/generated/bundle/manifest.lua"}}},
-                producer::JobSize::normal},
-        };
-        return profile;
-    };
+template <typename MakeFinalize, typename MarkerBuffer, typename BundleProfile>
+void bundle_finalizer_rejection_tests(const producer::JobRef& leaf, const producer::JobRef& root,
+                                      MakeFinalize make_finalize, MarkerBuffer marker_buffer,
+                                      BundleProfile bundle_profile) {
     {
         auto host = std::make_shared<RecordingHostIo>();
         producer::Producer producer(host);
@@ -2787,12 +2636,15 @@ void bundle_finalizer_session_tests() {
                                producer::bundle_definition_digest({leaf}, finalize));
             auto lookup = session->lookup(root);
             PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
-            if (lookup && lookup.value().fact) {
-                auto paths = lookup.value().fact->paths;
-                std::sort(paths.begin(), paths.end());
-                const std::vector<std::string> expected_paths{"data/generated/bundle/complete",
-                                                              "data/generated/bundle/manifest.lua"};
-                PORTEMON_CHECK(paths == expected_paths);
+            if (lookup) {
+                const auto& fact = lookup.value().fact;
+                if (fact) {
+                    auto paths = fact->paths;
+                    std::sort(paths.begin(), paths.end());
+                    const std::vector<std::string> expected_paths{
+                        "data/generated/bundle/complete", "data/generated/bundle/manifest.lua"};
+                    PORTEMON_CHECK(paths == expected_paths);
+                }
             }
             auto repeated = request_root(finalize);
             PORTEMON_CHECK(repeated);
@@ -2804,6 +2656,11 @@ void bundle_finalizer_session_tests() {
         }
         PORTEMON_CHECK(producer.shutdown());
     }
+}
+
+template <typename MakeFinalize, typename BundleProfile>
+void bundle_finalizer_restore_tests(const producer::JobRef& leaf, const producer::JobRef& root,
+                                    MakeFinalize make_finalize, BundleProfile bundle_profile) {
     {
         auto profile = bundle_profile();
         profile.version_id = "bundle-finalizer-restore";
@@ -2869,6 +2726,56 @@ void bundle_finalizer_session_tests() {
         }
         PORTEMON_CHECK(producer.shutdown());
     }
+}
+
+void bundle_finalizer_session_tests() {
+    const producer::JobRef leaf{"bundle.leaf", ""};
+    const producer::JobRef root{"bundle.root", ""};
+    const auto manifest_literal = [](std::string_view text) {
+        auto table = std::make_shared<producer::LiteralValue::Table>();
+        table->entries.push_back({producer::LiteralKey{std::string("schema")},
+                                  producer::LiteralValue{std::string(text)}});
+        return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))};
+    };
+    const auto marker_buffer = [] {
+        return source_buffer(std::as_bytes(std::span("bundle-complete", 15)));
+    };
+    const auto make_finalize = [&](std::string_view text) {
+        producer::BundleFinalize finalize;
+        finalize.records.push_back(
+            producer::BundleRecord{"manifest", false, manifest_literal(text), {}});
+        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, marker_buffer()});
+        finalize.references = {"data/generated/bundle/leaf.bin"};
+        return finalize;
+    };
+    const auto bundle_profile = [] {
+        producer::Profile profile;
+        profile.version_id = "bundle-finalizer";
+        profile.rom_sha1 = std::string(40, 'd');
+        profile.lua_digest = "d" + std::string(64, '4');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            producer::Family{
+                "bundle.leaf",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("leaf-body", 9))),
+                                    producer::FileOutput{"data/generated/bundle/leaf.bin"}},
+                producer::JobSize::normal},
+            producer::Family{
+                "bundle.other",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("other-body", 10))),
+                                    producer::FileOutput{"data/generated/bundle/other.bin"}},
+                producer::JobSize::normal},
+            producer::Family{
+                "bundle.root",
+                producer::EmitBundle{{{"complete", "data/generated/bundle/complete"},
+                                      {"manifest", "data/generated/bundle/manifest.lua"}}},
+                producer::JobSize::normal},
+        };
+        return profile;
+    };
+    bundle_finalizer_rejection_tests(leaf, root, make_finalize, marker_buffer, bundle_profile);
+    bundle_finalizer_restore_tests(leaf, root, make_finalize, bundle_profile);
 }
 
 void held_ticket_lifetime_tests() {
@@ -3165,29 +3072,11 @@ void snapshot_cursor_skips_empty_bodies() {
     PORTEMON_CHECK(ended);
 }
 
-void producer_session_tests() {
-    scheduler_failed_dependency_enqueues_failed();
-    snapshot_read_failure_blocks_flush();
-    snapshot_cursor_skips_empty_bodies();
-    held_ticket_lifetime_tests();
-    retired_store_release_tests();
-    large_layered_dag_admission_tests();
-    bundle_finalizer_session_tests();
-    dependency_job_handoff_tests();
-    dependency_order_snapshot_restore_tests();
-    field_cell_profile_restore_tests();
-    mon_page_pack_restore_tests();
-    mon_portrait_pack_restore_tests();
-    lookup_during_hydration_returns_not_ready();
-    set_loading_during_hydration_records_the_policy();
-    source_permit_waits_for_retired_physical_users();
-    retired_settlement_outlives_public_handles_tests();
-    early_open_completion_retirement_tests();
-    late_scope_root_against_failed_leaf_tests();
-    scope_and_store_scaling_tests();
-    source_cancellation_keeps_admission_until_the_read_lease_closes();
-    managed_stage_cancellation_waits_for_ordered_physical_cleanup();
+} // namespace
 
+namespace {
+
+void session_block_tests_a() {
     {
         auto host = std::make_shared<OptionalIconFailureHostIo>();
         producer::Producer owner(host);
@@ -3299,7 +3188,9 @@ void producer_session_tests() {
                            "ready");
         }
     }
+}
 
+void session_owner_retirement_tests() {
     auto host = std::make_shared<ControlledHostIo>();
     producer::Producer owner(host);
     std::size_t source_drops = 0;
@@ -3377,7 +3268,9 @@ void producer_session_tests() {
     PORTEMON_CHECK(issued_source_bytes->bytes().size() == 1);
     PORTEMON_CHECK(issued_source_bytes->bytes()[0] == std::byte{0x42});
     PORTEMON_CHECK(source_drops == 1);
+}
 
+void session_physical_task_tests() {
     std::size_t task_source_drops = 0;
     rom::SourceOwner task_source(
         new rom::VerifiedSource(source_bytes()),
@@ -3428,7 +3321,9 @@ void producer_session_tests() {
     }
     PORTEMON_CHECK(physical_scheduler.shutdown());
     PORTEMON_CHECK(task_source_drops == 1);
+}
 
+void session_composed_tests() {
     auto composed_host = std::make_shared<RecordingHostIo>();
     producer::Producer composed(composed_host);
     producer::Profile profile;
@@ -3484,9 +3379,10 @@ void producer_session_tests() {
         if (lookup) {
             PORTEMON_CHECK(lookup.value().state == "ready");
             PORTEMON_CHECK(lookup.value().fact.has_value());
-            if (lookup.value().fact) {
-                PORTEMON_CHECK(lookup.value().fact->depends.empty());
-                PORTEMON_CHECK(lookup.value().fact->paths ==
+            const auto& fact = lookup.value().fact;
+            if (fact) {
+                PORTEMON_CHECK(fact->depends.empty());
+                PORTEMON_CHECK(fact->paths ==
                                std::vector<std::string>{"data/generated/fixture.bin"});
             }
         }
@@ -3547,7 +3443,9 @@ void producer_session_tests() {
     PORTEMON_CHECK(shutdown);
     PORTEMON_CHECK(repeated_shutdown);
     PORTEMON_CHECK(composed_host->close_count == 1);
+}
 
+void session_source_offer_tests() {
     auto source_host = std::make_shared<HeldRequestHostIo>();
     producer::Producer source_producer(source_host);
     const std::string source_payload = binding_cartridge_bytes();
@@ -3571,24 +3469,11 @@ void producer_session_tests() {
         const auto& source_session = source_selected.value();
         await_hydrated(*source_session);
         PORTEMON_CHECK(source_session->check_boot_source().state == "checking");
-        auto open = source_host->wait_for_request<producer::OpenRead>(1);
-        PORTEMON_CHECK(open.has_value());
-        if (open) {
-            source_host->complete_open(open->first, open->second.owner,
-                                       Result<producer::ReadLease>::success(producer::ReadLease{
-                                           101, static_cast<std::uint64_t>(archive.size())}));
-            auto range = source_host->wait_for_request<producer::ReadRange>(1);
-            PORTEMON_CHECK(range.has_value());
-            if (range) {
-                PORTEMON_CHECK(range->second.offset == 0);
-                PORTEMON_CHECK(range->second.length == archive.size());
-                source_host->complete_range(range->first, range->second.owner,
-                                            source_buffer(archive));
-                auto close = source_host->wait_for_request<producer::CloseRead>(1);
-                PORTEMON_CHECK(close.has_value());
-                if (close)
-                    source_host->complete_close_read(close->first, close->second.owner);
-            }
+        auto read_fully = source_host->wait_for_request<producer::ReadFully>(1);
+        PORTEMON_CHECK(read_fully.has_value());
+        if (read_fully) {
+            source_host->complete_read_fully(read_fully->first, read_fully->second.owner,
+                                             source_buffer(archive));
         }
         eventually([&] { return !(source_session->status().source.state == "checking"); });
         PORTEMON_CHECK(source_session->status().source.state == "ready");
@@ -3599,7 +3484,9 @@ void producer_session_tests() {
         PORTEMON_CHECK(source_producer.shutdown());
     }
     PORTEMON_CHECK(source_host->close_count() == 1);
+}
 
+void session_controlled_flush_tests() {
     auto controlled_host = std::make_shared<HeldRequestHostIo>();
     producer::Producer controlled_producer(controlled_host);
     producer::Profile controlled_profile;
@@ -3629,7 +3516,7 @@ void producer_session_tests() {
 
     const producer::SourceStatus source_check = controlled_session->check_boot_source();
     PORTEMON_CHECK(source_check.state == "checking");
-    auto open_request = controlled_host->wait_for_request<producer::OpenRead>(1);
+    auto open_request = controlled_host->wait_for_request<producer::ReadFully>(1);
     PORTEMON_CHECK(open_request.has_value());
 
     const auto reads_before_flush = controlled_host->request_count<producer::ReadOwned>();
@@ -3717,15 +3604,9 @@ void producer_session_tests() {
                     const auto cancelled_requests = controlled_host->cancelled();
                     PORTEMON_CHECK(std::find(cancelled_requests.begin(), cancelled_requests.end(),
                                              open_request->first) != cancelled_requests.end());
-                    controlled_host->complete_open(
+                    controlled_host->complete_read_fully(
                         open_request->first, open_request->second.owner,
-                        Result<producer::ReadLease>::success(producer::ReadLease{9, 1}));
-                    auto close_read = controlled_host->wait_for_request<producer::CloseRead>(1);
-                    PORTEMON_CHECK(close_read.has_value());
-                    if (close_read) {
-                        controlled_host->complete_close_read(close_read->first,
-                                                             close_read->second.owner);
-                    }
+                        source_buffer(std::as_bytes(std::span("x", std::size_t{1}))));
                     auto close_status =
                         controlled_session->barrier_status(controlled_barrier.value());
                     eventually([&] {
@@ -3744,7 +3625,9 @@ void producer_session_tests() {
         }
     }
     PORTEMON_CHECK(controlled_host->request_count<producer::ReadOwned>() == reads_before_flush);
+}
 
+void session_restore_tests() {
     auto restore_host = std::make_shared<HeldRequestHostIo>();
     producer::Producer restore_producer(restore_host);
     producer::Profile restore = restore_profile();
@@ -3862,7 +3745,9 @@ void producer_session_tests() {
         }
     }
     PORTEMON_CHECK(restore_producer.shutdown());
+}
 
+void session_offered_host_tests() {
     auto offered_host = std::make_shared<HeldRequestHostIo>();
     producer::Producer offered_producer(offered_host);
     producer::Profile offered_profile = restore_profile();
@@ -3892,7 +3777,7 @@ void producer_session_tests() {
         if (const auto retained = offered_owner.lock())
             PORTEMON_CHECK(retained->bytes() == offered_bytes);
         PORTEMON_CHECK(offered_session->check_boot_source().state == "ready");
-        PORTEMON_CHECK(offered_host->request_count<producer::OpenRead>() == 0);
+        PORTEMON_CHECK(offered_host->request_count<producer::ReadFully>() == 0);
         PORTEMON_CHECK(offered_producer.shutdown());
         PORTEMON_CHECK(offered_drops == 1);
     }
@@ -3958,7 +3843,9 @@ void producer_session_tests() {
         PORTEMON_CHECK(retired_session->status().source.state == before_offer.source.state);
         PORTEMON_CHECK(retired_producer.shutdown());
     }
+}
 
+void session_hydration_tests() {
     auto hydration_host = std::make_shared<HeldRequestHostIo>();
     hydration_host->hold_owned_reads(true);
     producer::Producer hydration_producer(hydration_host);
@@ -4067,6 +3954,41 @@ void producer_session_tests() {
             }
         }
     }
+}
+
+} // namespace
+
+void producer_session_tests() {
+    scheduler_failed_dependency_enqueues_failed();
+    snapshot_read_failure_blocks_flush();
+    snapshot_cursor_skips_empty_bodies();
+    held_ticket_lifetime_tests();
+    retired_store_release_tests();
+    large_layered_dag_admission_tests();
+    bundle_finalizer_session_tests();
+    dependency_job_handoff_tests();
+    dependency_order_snapshot_restore_tests();
+    field_cell_profile_restore_tests();
+    mon_page_pack_restore_tests();
+    mon_portrait_pack_restore_tests();
+    lookup_during_hydration_returns_not_ready();
+    set_loading_during_hydration_records_the_policy();
+    source_permit_waits_for_retired_physical_users();
+    retired_settlement_outlives_public_handles_tests();
+    early_read_fully_completion_retirement_tests();
+    late_scope_root_against_failed_leaf_tests();
+    scope_and_store_scaling_tests();
+    source_cancellation_keeps_admission_until_the_read_settles();
+    managed_stage_cancellation_waits_for_ordered_physical_cleanup();
+    session_block_tests_a();
+    session_owner_retirement_tests();
+    session_physical_task_tests();
+    session_composed_tests();
+    session_source_offer_tests();
+    session_controlled_flush_tests();
+    session_restore_tests();
+    session_offered_host_tests();
+    session_hydration_tests();
 }
 
 } // namespace portemon::runtime::tests

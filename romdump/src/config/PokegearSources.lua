@@ -2256,7 +2256,12 @@ PokegearSources.ERROR = {
 -- never a numeric id or asset bytes.
 ---@type table<string, unknown>|fun(versionId: string): table<string, unknown>?|nil
 PokegearSources.radioAudio = {
-  ["radio.music.jingle"] = "SEQ_GS_RADIO_JINGLE",
+  ["radio.talk.program"] = "SEQ_GS_OHKIDO_RABO",
+  ["radio.search-party.program"] = "SEQ_GS_RADIO_VARIETY",
+  ["radio.serial-drama.program"] = "SEQ_GS_RADIO_VARIETY",
+  ["radio.buena.program"] = "SEQ_GS_AIKOTOBA",
+  ["radio.trainer-profiles.program"] = "SEQ_GS_RADIO_TRAINER",
+  ["radio.town-people.program"] = "SEQ_GS_RADIO_PT",
   ["radio.music.march"] = "SEQ_GS_RADIO_MARCH",
   ["radio.music.lullaby"] = "SEQ_GS_RADIO_KOMORIUTA",
   ["radio.music.hoenn"] = "SEQ_GS_RADIO_R_101",
@@ -2266,7 +2271,6 @@ PokegearSources.radioAudio = {
   ["radio.unown"] = "SEQ_GS_RADIO_UNKNOWN",
   ["radio.rocket"] = "SEQ_GS_SENKYO_R",
   ["radio.mahogany"] = "SEQ_GS_KAIDENPA",
-  ["radio.commercial"] = "SEQ_GS_RADIO_JINGLE",
   ["radio.music.card.01"] = "SEQ_GS_P_TITLE",
   ["radio.music.card.02"] = "SEQ_GS_P_OPENING_TITLE_G",
   ["radio.music.card.03"] = "SEQ_GS_P_ENDING",
@@ -2295,7 +2299,12 @@ PokegearSources.radioAudio = {
 }
 
 PokegearSources.radioAudioRoles = {
-  "radio.music.jingle",
+  "radio.talk.program",
+  "radio.search-party.program",
+  "radio.serial-drama.program",
+  "radio.buena.program",
+  "radio.trainer-profiles.program",
+  "radio.town-people.program",
   "radio.music.march",
   "radio.music.lullaby",
   "radio.music.hoenn",
@@ -2305,7 +2314,6 @@ PokegearSources.radioAudioRoles = {
   "radio.unown",
   "radio.rocket",
   "radio.mahogany",
-  "radio.commercial",
 }
 for index = 1, 25 do
   PokegearSources.radioAudioRoles[#PokegearSources.radioAudioRoles + 1] = string.format("radio.music.card.%02d", index)

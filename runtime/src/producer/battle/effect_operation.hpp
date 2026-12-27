@@ -22,6 +22,5 @@ validate_battle_effect_result_paths(const BattleEffectResult& result,
 [[nodiscard]] Result<PreparedArtifact>
 execute_battle_effect(const BattleEffectOperation& effect_operation,
                       OperationExecutionContext context);
-[[nodiscard]] bool valid_battle_effect_configuration(const BattleEffectOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

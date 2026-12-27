@@ -24,18 +24,6 @@
 namespace portemon::runtime::producer {
 namespace {
 
-constexpr std::size_t source_read_chunk_size = 256U * 1024U;
-
-// Staged incremental scope accounting, built before the scopes are
-// installed under the session lock: group indices follow the
-// milestone order with the complete group last, and remaining counts
-// exclude roots already committed at seal time.
-struct ScopeTrackerBuild final {
-    std::map<JobRef, std::vector<std::size_t>> root_groups;
-    std::vector<std::size_t> remaining;
-    std::vector<char> failed;
-};
-
 template <typename HasFact>
 ScopeTrackerBuild
 build_scope_tracker(const std::vector<std::pair<std::string, std::vector<JobRef>>>& milestones,
@@ -154,30 +142,33 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
     const auto invalid = [](const char* context) {
         return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
     };
+    if (!definition.finalize.has_value())
+        return invalid("finalize definition is missing");
+    const BundleFinalize& finalize = definition.finalize.value();
     std::set<std::string> roles;
     for (const BundleOutput& output : bundle.outputs)
         roles.insert(output.role);
     std::set<std::string> record_roles;
-    for (const BundleRecord& record : definition.finalize->records) {
+    for (const BundleRecord& record : finalize.records) {
         if (!record_roles.insert(record.role).second)
             return invalid("finalize records contain a duplicate role");
         if (record.bytes_kind) {
-            if (record.bytes == nullptr || record.bytes->size() > 4096U ||
-                !std::all_of(record.bytes->bytes().begin(), record.bytes->bytes().end(),
-                             [](std::byte value) {
-                                 const auto character = static_cast<unsigned char>(value);
-                                 return character >= 0x20U && character <= 0x7eU;
-                             }))
+            if (record.bytes == nullptr)
+                return invalid("finalize bytes record is outside the marker bounds");
+            const auto& bytes = record.bytes;
+            if (bytes->size() > 4096U ||
+                !std::all_of(bytes->bytes().begin(), bytes->bytes().end(), [](std::byte value) {
+                    const auto character = static_cast<unsigned char>(value);
+                    return character >= 0x20U && character <= 0x7eU;
+                }))
                 return invalid("finalize bytes record is outside the marker bounds");
         }
     }
     if (record_roles != roles)
         return invalid("finalize records do not cover the frozen output roles");
-    if (!std::is_sorted(definition.finalize->references.begin(),
-                        definition.finalize->references.end()) ||
-        std::adjacent_find(definition.finalize->references.begin(),
-                           definition.finalize->references.end()) !=
-            definition.finalize->references.end())
+    if (!std::is_sorted(finalize.references.begin(), finalize.references.end()) ||
+        std::adjacent_find(finalize.references.begin(), finalize.references.end()) !=
+            finalize.references.end())
         return invalid("finalize references must be sorted and unique");
     for (const JobRef& dependency : definition.depends) {
         if (store.lookup(dependency) == nullptr)
@@ -185,7 +176,8 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
     }
     std::set<std::string> resolvable;
     for (const BundleOutput& output : bundle.outputs) {
-        if (output.id_binding) {
+        if (output.id_binding.has_value()) {
+            const auto& binding = output.id_binding.value();
             // Admission resolves id-bound paths through the same
             // authority execution uses (bundle_id_stem over the
             // validated selector), never a second parse of canonical
@@ -199,8 +191,7 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
             auto stem = bundle_id_stem(selected.value());
             if (!stem)
                 return Result<std::monostate>::failure(stem.error());
-            resolvable.insert(output.id_binding->directory + std::move(stem).value() +
-                              output.id_binding->suffix);
+            resolvable.insert(binding.directory + std::move(stem).value() + binding.suffix);
         } else {
             resolvable.insert(output.path);
         }
@@ -218,7 +209,7 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
         resolvable.insert(fact->paths.begin(), fact->paths.end());
         pending.insert(pending.end(), fact->depends.begin(), fact->depends.end());
     }
-    for (const std::string& reference : definition.finalize->references) {
+    for (const std::string& reference : finalize.references) {
         if (!bundle_reference_path_valid(reference) || !resolvable.contains(reference))
             return invalid("finalize reference is not confined to the committed closure");
     }
@@ -313,83 +304,104 @@ void Session::submit_remove_stage(const std::string& stage_path) noexcept {
 }
 
 void Session::process_completion(IoCompletion completion) noexcept {
-    if (std::holds_alternative<OpenReadCompletion>(completion) ||
-        std::holds_alternative<ReadRangeCompletion>(completion) ||
-        std::holds_alternative<CloseReadCompletion>(completion)) {
-        if (auto* opened = std::get_if<OpenReadCompletion>(&completion))
-            process_open_read(std::move(*opened));
-        else if (auto* range = std::get_if<ReadRangeCompletion>(&completion))
-            process_read_range(std::move(*range));
-        else if (auto* closed = std::get_if<CloseReadCompletion>(&completion))
-            process_close_read(*closed);
+    if (auto* read = std::get_if<ReadFullyCompletion>(&completion)) {
+        process_read_fully(std::move(*read));
         launch_source_check();
         return;
     }
     if (auto* read = std::get_if<ReadOwnedCompletion>(&completion)) {
+        process_read_owned(*read);
+        return;
+    }
+    if (auto* written = std::get_if<WriteOwnedCompletion>(&completion)) {
+        process_write_owned(std::move(*written));
+        return;
+    }
+    if (auto* rotated = std::get_if<RotateOwnedCompletion>(&completion)) {
+        process_rotate_owned(std::move(*rotated));
+        launch_source_check();
+        return;
+    }
+}
+
+namespace {
+
+// Decode and validate the snapshot archive with no session lock
+// held, so status() and the other verbs stay responsive for the
+// whole restore.
+HydrationOutcome decode_hydration(const ReadOwnedCompletion& read,
+                                  const GenerationIdentity& identity,
+                                  const std::vector<Family>& families, const Restore& restore,
+                                  const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    HydrationOutcome outcome;
+    if (!read.result) {
+        outcome.failure = read.result.error();
+        return outcome;
+    }
+    auto archive = read.result.value();
+    if (!archive->ensure_charge(accounting, storage::ByteCategory::snapshot_extra)) {
+        outcome.failure = Error{ErrorCode::overflow, "snapshot accounting overflow"};
+        return outcome;
+    }
+    auto hydrated = storage::hydrate_candidate(std::move(archive), identity, accounting);
+    if (!hydrated) {
+        outcome.failure = hydrated.error();
+        return outcome;
+    }
+    auto& store = hydrated.value().store;
+    const auto restored_state = store.state_owner();
+    auto selectors = check_restored_selectors(*restored_state, families);
+    if (!selectors) {
+        outcome.failure = selectors.error();
+        return outcome;
+    }
+    auto restored_omit = store.omit(restore.omit);
+    if (!restored_omit) {
+        outcome.failure = restored_omit.error();
+        return outcome;
+    }
+    outcome.omitted_facts = restored_omit.value();
+    outcome.candidate = std::move(hydrated).value();
+    return outcome;
+}
+
+// Derive the sealed-scope views of a hydrated candidate outside
+// the session lock.
+PreparedHydration prepare_hydration(const HydrationOutcome& outcome) {
+    PreparedHydration prepared;
+    if (!outcome.candidate.has_value() || !outcome.candidate.value().scopes.has_value())
+        return prepared;
+    const auto& candidate = outcome.candidate.value();
+    const auto& restored_scopes = candidate.scopes.value();
+    ScopePlan scopes;
+    scopes.milestones.reserve(restored_scopes.milestones.size());
+    prepared.statuses.reserve(restored_scopes.milestones.size());
+    for (const auto& [name, roots] : restored_scopes.milestones) {
+        scopes.milestones.push_back(ScopeRoots{name, roots});
+        prepared.statuses.push_back(MilestoneStatus{name, "pending", std::nullopt});
+    }
+    prepared.tracker = build_scope_tracker(
+        restored_scopes.milestones, restored_scopes.complete,
+        [&candidate](const JobRef& ref) { return candidate.store.lookup(ref) != nullptr; });
+    scopes.complete = restored_scopes.complete;
+    prepared.scopes = std::make_shared<const ScopePlan>(std::move(scopes));
+    if (candidate.first_play_scope)
+        prepared.first_play = std::make_shared<const std::string>(*candidate.first_play_scope);
+    return prepared;
+}
+
+} // namespace
+
+void Session::process_read_owned(const ReadOwnedCompletion& completion) noexcept {
+    try {
         {
             std::lock_guard lock(mutex_);
-            if (!hydration_token_ || read->token != *hydration_token_)
+            if (!hydration_token_ || completion.token != *hydration_token_)
                 return;
         }
-        // Hydrate and validate with no lock held, so status() and
-        // the other verbs stay responsive for the whole restore.
-        std::optional<storage::HydratedCandidate> candidate;
-        std::optional<Error> failure;
-        bool omitted_facts = false;
-        if (read->result) {
-            auto archive = read->result.value();
-            if (!archive->ensure_charge(accounting_, storage::ByteCategory::snapshot_extra)) {
-                failure = Error{ErrorCode::overflow, "snapshot accounting overflow"};
-            } else {
-                auto hydrated =
-                    storage::hydrate_candidate(std::move(archive), identity_, accounting_);
-                if (!hydrated) {
-                    failure = hydrated.error();
-                } else {
-                    auto& store = hydrated.value().store;
-                    const auto restored_state = store.state_owner();
-                    auto selectors = check_restored_selectors(*restored_state, families_);
-                    if (!selectors) {
-                        failure = selectors.error();
-                    } else {
-                        auto restored_omit = store.omit(restore_.omit);
-                        if (!restored_omit) {
-                            failure = restored_omit.error();
-                        } else {
-                            omitted_facts = restored_omit.value();
-                            candidate = std::move(hydrated).value();
-                        }
-                    }
-                }
-            }
-        } else {
-            failure = read->result.error();
-        }
-        std::vector<ScopeRoots> prepared_milestones;
-        std::vector<MilestoneStatus> prepared_statuses;
-        std::shared_ptr<const ScopePlan> prepared_scopes;
-        std::shared_ptr<const std::string> prepared_first_play;
-        std::optional<ScopeTrackerBuild> prepared_tracker;
-        if (candidate && candidate->scopes) {
-            ScopePlan scopes;
-            prepared_milestones.reserve(candidate->scopes->milestones.size());
-            prepared_statuses.reserve(candidate->scopes->milestones.size());
-            for (auto& [name, roots] : candidate->scopes->milestones) {
-                prepared_milestones.push_back(ScopeRoots{name, roots});
-                prepared_statuses.push_back(MilestoneStatus{name, "pending", std::nullopt});
-            }
-            prepared_tracker =
-                build_scope_tracker(candidate->scopes->milestones, candidate->scopes->complete,
-                                    [&candidate](const JobRef& ref) {
-                                        return candidate->store.lookup(ref) != nullptr;
-                                    });
-            scopes.milestones = std::move(prepared_milestones);
-            scopes.complete = std::move(candidate->scopes->complete);
-            prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
-            if (candidate->first_play_scope)
-                prepared_first_play =
-                    std::make_shared<const std::string>(*candidate->first_play_scope);
-        }
+        HydrationOutcome outcome =
+            decode_hydration(completion, identity_, families_, restore_, accounting_);
+        PreparedHydration prepared = prepare_hydration(outcome);
         rom::SourceOwner pending_source;
         {
             std::lock_guard lock(mutex_);
@@ -399,183 +411,195 @@ void Session::process_completion(IoCompletion completion) noexcept {
         const bool pending_source_charged =
             pending_source == nullptr ||
             pending_source->bytes()->ensure_charge(accounting_, storage::ByteCategory::source);
-        SourceStatus pending_not_needed{"not_needed", std::nullopt};
-        SourceStatus pending_failed{"failed",
-                                    Error{ErrorCode::overflow, "source accounting overflow"}};
-        SourceStatus pending_ready{"ready", std::nullopt};
-        SourceStatus missing_binding{"failed",
-                                     Error{ErrorCode::source_required, "boot source is not bound"}};
-        const bool has_hydration_failure = failure.has_value();
+        apply_hydration(std::move(outcome), std::move(prepared), pending_source_charged,
+                        completion.token);
+        launch_source_check();
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (...) {
+        std::abort();
+    }
+}
+
+void Session::apply_hydration(HydrationOutcome outcome, PreparedHydration prepared,
+                              bool pending_source_charged, IoToken token) noexcept {
+    try {
+        const SourceStatus pending_not_needed{"not_needed", std::nullopt};
+        const SourceStatus pending_failed{"failed",
+                                          Error{ErrorCode::overflow, "source accounting overflow"}};
+        const SourceStatus pending_ready{"ready", std::nullopt};
+        const SourceStatus missing_binding{
+            "failed", Error{ErrorCode::source_required, "boot source is not bound"}};
         const bool snapshot_missing =
-            has_hydration_failure && failure->code == ErrorCode::not_found;
-        {
-            std::unique_lock lock(mutex_);
-            if (!hydration_token_ || read->token != *hydration_token_)
-                return;
-            hydration_token_.reset();
-            hydration_pending_ = false;
+            outcome.failure.has_value() && outcome.failure.value().code == ErrorCode::not_found;
+        std::unique_lock lock(mutex_);
+        // The token was verified before decoding; re-verify under the
+        // publishing lock because a completion for a superseded token
+        // must never publish.
+        if (!hydration_token_.has_value() || hydration_token_.value() != token)
+            return;
+        hydration_token_.reset();
+        hydration_pending_ = false;
+        if (retired_) {
+            snapshot_.state = SnapshotState::closed;
+            return;
+        }
+        if (outcome.candidate) {
+            auto& candidate = *outcome.candidate;
+            store_ = std::move(candidate.store);
+            snapshot_.revision = candidate.revision;
+            snapshot_.durable_revision = outcome.omitted_facts
+                                             ? std::nullopt
+                                             : std::optional<std::uint64_t>(candidate.revision);
+            snapshot_.state = SnapshotState::clean;
+            snapshot_error_.reset();
+            if (candidate.scopes) {
+                scope_status_.sealed = true;
+                scopes_owner_ = std::move(prepared.scopes);
+                scope_status_.milestones = std::move(prepared.statuses);
+                first_play_owner_ = std::move(prepared.first_play);
+                if (prepared.tracker) {
+                    scope_root_groups_ = std::move(prepared.tracker->root_groups);
+                    scope_group_remaining_ = std::move(prepared.tracker->remaining);
+                    scope_group_failed_ = std::move(prepared.tracker->failed);
+                    scope_tracker_ready_ = true;
+                    scope_definition_dirty_ = true;
+                    scope_scan_failures_ = 0;
+                }
+                update_scope_status();
+                if (first_play_owner_ != nullptr) {
+                    const auto recorded = std::find_if(
+                        scope_status_.milestones.begin(), scope_status_.milestones.end(),
+                        [this](const MilestoneStatus& milestone) {
+                            return milestone.name == *first_play_owner_;
+                        });
+                    if (recorded == scope_status_.milestones.end() || recorded->state != "ready")
+                        first_play_owner_.reset();
+                }
+            }
+        } else if (outcome.failure.has_value() && !snapshot_missing) {
+            // An unreadable existing snapshot is not "no snapshot":
+            // latch the failure (visible through snapshot_status).
+            // Only an io read failure refuses later flushes, so a
+            // transient disk or permission error cannot destroy a
+            // good cache; identity and parse failures mean the file
+            // on disk is not a usable snapshot for this profile and
+            // rebuilding (overwriting it) is the recovery path.
+            if (outcome.failure.value().code == ErrorCode::io)
+                snapshot_read_failed_ = true;
+            fail_snapshot(std::move(outcome.failure).value());
+        }
+        if (outcome.omitted_facts)
+            snapshot_.durable_revision.reset();
+        if (pending_offered_source_) {
+            if (scope_status_.sealed && scope_status_.complete == "ready") {
+                pending_offered_source_.reset();
+                if (source_check_requested_)
+                    source_status_ = pending_not_needed;
+            } else if (!pending_source_charged) {
+                pending_offered_source_.reset();
+                source_status_ = pending_failed;
+            } else {
+                source_ = std::move(*pending_offered_source_);
+                pending_offered_source_.reset();
+                source_status_ = pending_ready;
+            }
+        }
+        if (source_check_requested_) {
+            source_check_requested_ = false;
+            source_status_ = SourceStatus{};
+            begin_source_check_locked(missing_binding);
+        }
+        update_scope_status();
+        lock.unlock();
+        update_ticket_states();
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (...) {
+        std::abort();
+    }
+}
+
+void Session::process_write_owned(WriteOwnedCompletion completion) noexcept {
+    const std::string base = identity_.version_id + "/cache.zip";
+    const std::string stage_path = base + ".new";
+    bool retired = false;
+    bool failed = false;
+    Error write_failure{ErrorCode::persistence, "snapshot write failed"};
+    EpochPermit permit;
+    {
+        std::lock_guard lock(mutex_);
+        if (!write_token_ || completion.token != *write_token_)
+            return;
+        write_token_.reset();
+        retired = retired_;
+        if (!completion.result) {
+            failed = true;
+            write_failure = completion.result.error();
+        }
+        if (!retired && !failed)
+            permit = snapshot_permit_;
+        if (retired) {
+            snapshot_.state = SnapshotState::closed;
+            snapshot_.writing_revision.reset();
+        } else if (failed) {
+            fail_snapshot(std::move(write_failure));
+        }
+    }
+    if (retired || failed) {
+        // A cancelled or failed write may leave the stage file
+        // behind; remove it so it can never block a later save.
+        submit_remove_stage(stage_path);
+        return;
+    }
+    auto rotation = submit_tracked(rotate_token_, RotateOwned{completion.owner, base, stage_path,
+                                                              base + ".bak", std::move(permit)});
+    if (!rotation.result) {
+        if (rotation.current) {
+            std::lock_guard lock(mutex_);
+            if (!retired_)
+                fail_snapshot(rotation.result.error());
+        }
+        submit_remove_stage(stage_path);
+        return;
+    }
+}
+
+void Session::process_rotate_owned(RotateOwnedCompletion completion) noexcept {
+    const std::string stage_path = identity_.version_id + "/cache.zip.new";
+    bool remove_stage = false;
+    bool published_idle = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (!rotate_token_ || completion.token != *rotate_token_)
+            return;
+        rotate_token_.reset();
+        if (!completion.result || !completion.result.value().published) {
             if (retired_) {
                 snapshot_.state = SnapshotState::closed;
-                return;
-            }
-            if (candidate) {
-                store_ = std::move(candidate->store);
-                snapshot_.revision = candidate->revision;
-                snapshot_.durable_revision =
-                    omitted_facts ? std::nullopt
-                                  : std::optional<std::uint64_t>(candidate->revision);
-                snapshot_.state = SnapshotState::clean;
-                snapshot_error_.reset();
-                if (candidate->scopes) {
-                    scope_status_.sealed = true;
-                    scopes_owner_ = std::move(prepared_scopes);
-                    scope_status_.milestones = std::move(prepared_statuses);
-                    first_play_owner_ = std::move(prepared_first_play);
-                    if (prepared_tracker) {
-                        scope_root_groups_ = std::move(prepared_tracker->root_groups);
-                        scope_group_remaining_ = std::move(prepared_tracker->remaining);
-                        scope_group_failed_ = std::move(prepared_tracker->failed);
-                        scope_tracker_ready_ = true;
-                        scope_definition_dirty_ = true;
-                        scope_scan_failures_ = 0;
-                    }
-                    update_scope_status();
-                    if (first_play_owner_ != nullptr) {
-                        const auto recorded = std::find_if(
-                            scope_status_.milestones.begin(), scope_status_.milestones.end(),
-                            [this](const MilestoneStatus& milestone) {
-                                return milestone.name == *first_play_owner_;
-                            });
-                        if (recorded == scope_status_.milestones.end() ||
-                            recorded->state != "ready")
-                            first_play_owner_.reset();
-                    }
-                }
-            } else if (has_hydration_failure && !snapshot_missing) {
-                // An unreadable existing snapshot is not "no
-                // snapshot": latch the failure (visible through
-                // snapshot_status). Only an io read failure refuses
-                // later flushes, so a transient disk or permission
-                // error cannot destroy a good cache; identity and
-                // parse failures mean the file on disk is not a
-                // usable snapshot for this profile and rebuilding
-                // (overwriting it) is the recovery path.
-                if (failure->code == ErrorCode::io)
-                    snapshot_read_failed_ = true;
-                fail_snapshot(std::move(failure).value());
-            }
-            if (omitted_facts)
-                snapshot_.durable_revision.reset();
-            if (pending_offered_source_) {
-                if (scope_status_.sealed && scope_status_.complete == "ready") {
-                    pending_offered_source_.reset();
-                    if (source_check_requested_)
-                        source_status_ = std::move(pending_not_needed);
-                } else if (!pending_source_charged) {
-                    pending_offered_source_.reset();
-                    source_status_ = std::move(pending_failed);
-                } else {
-                    source_ = std::move(*pending_offered_source_);
-                    pending_offered_source_.reset();
-                    source_status_ = std::move(pending_ready);
-                }
-            }
-            if (source_check_requested_) {
-                source_check_requested_ = false;
-                source_status_ = SourceStatus{};
-                begin_source_check_locked(std::move(missing_binding));
-            }
-            update_scope_status();
-            lock.unlock();
-            update_ticket_states();
-        }
-        launch_source_check();
-        return;
-    }
-    if (auto* written = std::get_if<WriteOwnedCompletion>(&completion)) {
-        const std::string base = identity_.version_id + "/cache.zip";
-        const std::string stage_path = base + ".new";
-        bool retired = false;
-        bool failed = false;
-        Error write_failure{ErrorCode::persistence, "snapshot write failed"};
-        EpochPermit permit;
-        {
-            std::lock_guard lock(mutex_);
-            if (!write_token_ || written->token != *write_token_)
-                return;
-            write_token_.reset();
-            retired = retired_;
-            if (!written->result) {
-                failed = true;
-                write_failure = written->result.error();
-            }
-            if (!retired && !failed)
-                permit = snapshot_permit_;
-            if (retired) {
-                snapshot_.state = SnapshotState::closed;
                 snapshot_.writing_revision.reset();
-            } else if (failed) {
-                fail_snapshot(std::move(write_failure));
-            }
-        }
-        if (retired || failed) {
-            // A cancelled or failed write may leave the stage file
-            // behind; remove it so it can never block a later save.
-            submit_remove_stage(stage_path);
-            return;
-        }
-        auto rotation =
-            submit_tracked(rotate_token_, RotateOwned{written->owner, base, stage_path,
-                                                      base + ".bak", std::move(permit)});
-        if (!rotation.result) {
-            if (rotation.current) {
-                std::lock_guard lock(mutex_);
-                if (!retired_)
-                    fail_snapshot(rotation.result.error());
-            }
-            submit_remove_stage(stage_path);
-            return;
-        }
-        return;
-    }
-    if (auto* rotated = std::get_if<RotateOwnedCompletion>(&completion)) {
-        const std::string stage_path = identity_.version_id + "/cache.zip.new";
-        bool remove_stage = false;
-        bool published_idle = false;
-        {
-            std::lock_guard lock(mutex_);
-            if (!rotate_token_ || rotated->token != *rotate_token_)
-                return;
-            rotate_token_.reset();
-            if (!rotated->result || !rotated->result.value().published) {
-                if (retired_) {
-                    snapshot_.state = SnapshotState::closed;
-                    snapshot_.writing_revision.reset();
-                } else {
-                    fail_snapshot(rotated->result
-                                      ? Error{ErrorCode::persistence, "snapshot rotation failed"}
-                                      : rotated->result.error());
-                }
-                remove_stage = true;
-            } else if (!retired_) {
-                snapshot_.durable_revision = snapshot_.writing_revision;
-                snapshot_.state = snapshot_.revision > snapshot_.durable_revision.value_or(0)
-                                      ? SnapshotState::dirty
-                                      : SnapshotState::clean;
-                snapshot_error_.reset();
-                published_idle = snapshot_.state == SnapshotState::clean;
             } else {
-                snapshot_.state = SnapshotState::closed;
+                fail_snapshot(completion.result
+                                  ? Error{ErrorCode::persistence, "snapshot rotation failed"}
+                                  : completion.result.error());
             }
-            snapshot_.writing_revision.reset();
+            remove_stage = true;
+        } else if (!retired_) {
+            snapshot_.durable_revision = snapshot_.writing_revision;
+            snapshot_.state = snapshot_.revision > snapshot_.durable_revision.value_or(0)
+                                  ? SnapshotState::dirty
+                                  : SnapshotState::clean;
+            snapshot_error_.reset();
+            published_idle = snapshot_.state == SnapshotState::clean;
+        } else {
+            snapshot_.state = SnapshotState::closed;
         }
-        if (remove_stage)
-            submit_remove_stage(stage_path);
-        if (published_idle)
-            release_idle_memory();
-        launch_source_check();
-        return;
+        snapshot_.writing_revision.reset();
     }
+    if (remove_stage)
+        submit_remove_stage(stage_path);
+    if (published_idle)
+        release_idle_memory();
 }
 
 void Session::finish_source_bytes(storage::ImmutableBuffer sealed) noexcept {
@@ -611,19 +635,15 @@ void Session::finish_source_bytes(storage::ImmutableBuffer sealed) noexcept {
     }
 }
 
-void Session::process_open_read(OpenReadCompletion completion) noexcept {
-    const auto fail_source = [this](Error error) {
-        std::lock_guard lock(mutex_);
-        source_status_ = SourceStatus{"failed", std::move(error)};
-    };
-    ReadLease lease;
-    OperationOwner owner;
+void Session::process_read_fully(ReadFullyCompletion completion) noexcept {
+    storage::ImmutableBuffer bytes;
     bool retired = false;
     {
         std::lock_guard lock(mutex_);
         if (!source_token_ || completion.token != *source_token_)
             return;
         source_token_.reset();
+        retired = retired_;
         if (!completion.result) {
             if (active_source_tasks_ != 0)
                 --active_source_tasks_;
@@ -631,183 +651,24 @@ void Session::process_open_read(OpenReadCompletion completion) noexcept {
             release_resident_store_locked();
             return;
         }
-        lease = completion.result.value();
-        owner = completion.owner;
-        source_lease_ = lease;
-        source_owner_ = owner;
-        retired = retired_;
+        bytes = std::move(completion.result).value();
     }
-    if (retired) {
-        close_source();
-        return;
-    }
-    if (lease.size > std::numeric_limits<std::size_t>::max()) {
-        fail_source(Error{ErrorCode::overflow, "source size exceeds address space"});
-        close_source();
-        return;
-    }
-    auto created = storage::BufferBuilder::create(static_cast<std::size_t>(lease.size), accounting_,
-                                                  storage::ByteCategory::source);
-    if (!created) {
-        fail_source(std::move(created.error()));
-        close_source();
-        return;
-    }
-    auto builder = std::move(created).value();
-    if (auto resized = builder.resize(static_cast<std::size_t>(lease.size)); !resized) {
-        fail_source(resized.error());
-        close_source();
-        return;
-    }
-    if (lease.size == 0) {
-        if (auto sealed = std::move(builder).seal(); sealed) {
-            finish_source_bytes(std::move(sealed).value());
-        } else {
-            fail_source(std::move(sealed.error()));
-        }
-        close_source();
-        return;
-    }
-    const std::size_t length =
-        static_cast<std::size_t>(std::min<std::uint64_t>(lease.size, source_read_chunk_size));
-    {
-        std::lock_guard lock(mutex_);
-        source_builder_ = std::move(builder);
-        source_read_offset_ = 0;
-        source_read_length_ = length;
-    }
-    auto submitted = submit_tracked(source_token_, ReadRange{owner, lease.id, 0, length});
-    if (!submitted.result) {
-        if (submitted.current) {
-            std::lock_guard lock(mutex_);
-            source_builder_.reset();
-            source_status_ = SourceStatus{"failed", submitted.result.error()};
-        }
-        close_source();
-    }
-}
-
-void Session::process_read_range(ReadRangeCompletion completion) noexcept {
-    std::optional<storage::BufferBuilder> builder;
-    ReadLease lease;
-    OperationOwner owner;
-    std::size_t offset = 0;
-    std::size_t length = 0;
-    bool retired = false;
-    {
-        std::lock_guard lock(mutex_);
-        if (!source_token_ || completion.token != *source_token_)
-            return;
-        source_token_.reset();
-        if (source_lease_ && source_owner_) {
-            lease = *source_lease_;
-            owner = *source_owner_;
-        }
-        builder = std::move(source_builder_);
-        source_builder_.reset();
-        offset = source_read_offset_;
-        length = source_read_length_;
-        retired = retired_;
-    }
-    const auto fail_source = [this](Error error) {
-        std::lock_guard lock(mutex_);
-        source_status_ = SourceStatus{"failed", std::move(error)};
-    };
-    if (!completion.result || retired || !builder || completion.result.value()->size() != length) {
-        if (!completion.result)
-            fail_source(std::move(completion.result.error()));
-        else if (!retired)
-            fail_source(Error{ErrorCode::io, "source range completion has wrong size"});
-        close_source();
-        return;
-    }
-    auto destination = builder->writable_range(offset, length);
-    if (!destination) {
-        fail_source(std::move(destination.error()));
-        close_source();
-        return;
-    }
-    std::copy(completion.result.value()->bytes().begin(), completion.result.value()->bytes().end(),
-              destination.value().begin());
-    const std::size_t next_offset = offset + length;
-    if (next_offset < lease.size) {
-        const std::size_t next_length = static_cast<std::size_t>(
-            std::min<std::uint64_t>(lease.size - next_offset, source_read_chunk_size));
-        {
-            std::lock_guard lock(mutex_);
-            source_builder_ = std::move(builder);
-            source_read_offset_ = next_offset;
-            source_read_length_ = next_length;
-        }
-        auto submitted = submit_tracked(
-            source_token_,
-            ReadRange{owner, lease.id, static_cast<std::uint64_t>(next_offset), next_length});
-        if (!submitted.result) {
-            if (submitted.current) {
-                std::lock_guard lock(mutex_);
-                source_builder_.reset();
-                source_status_ = SourceStatus{"failed", submitted.result.error()};
-            }
-            close_source();
-        }
-        return;
-    }
-    auto sealed = std::move(*builder).seal();
-    if (!sealed) {
-        fail_source(std::move(sealed.error()));
-        close_source();
-        return;
-    }
-    finish_source_bytes(std::move(sealed).value());
-    close_source();
-}
-
-void Session::process_close_read(const CloseReadCompletion& completion) noexcept {
+    if (!retired)
+        finish_source_bytes(std::move(bytes));
     std::lock_guard lock(mutex_);
-    if (!close_token_ || completion.token != *close_token_)
-        return;
-    close_token_.reset();
-    source_lease_.reset();
-    source_owner_.reset();
     if (active_source_tasks_ != 0)
         --active_source_tasks_;
-    if (!completion.result) {
-        source_status_ = SourceStatus{"failed", completion.result.error()};
-        pending_verified_source_.reset();
-    } else if (retired_) {
+    if (retired) {
         pending_verified_source_.reset();
     } else if (pending_verified_source_) {
         source_ = std::move(*pending_verified_source_);
         pending_verified_source_.reset();
         source_status_ = SourceStatus{"ready", std::nullopt};
     }
-    // The drain this close completed may have been the last physical
-    // source task: a retired shell drops its resident store now
-    // instead of waiting for the next barrier poll to notice.
+    // The read this completion settles may have been the last
+    // physical source task: a retired shell drops its resident
+    // store now instead of waiting for a barrier poll to notice.
     release_resident_store_locked();
-}
-
-void Session::close_source() noexcept {
-    ReadLease lease;
-    OperationOwner owner;
-    {
-        std::lock_guard lock(mutex_);
-        if (!source_lease_ || !source_owner_ || close_token_)
-            return;
-        lease = *source_lease_;
-        owner = *source_owner_;
-        source_builder_.reset();
-    }
-    auto submitted = submit_tracked(close_token_, CloseRead{owner, lease.id});
-    if (!submitted.result && submitted.current) {
-        std::lock_guard lock(mutex_);
-        source_lease_.reset();
-        source_owner_.reset();
-        pending_verified_source_.reset();
-        if (active_source_tasks_ != 0)
-            --active_source_tasks_;
-        source_status_ = SourceStatus{"failed", submitted.result.error()};
-    }
 }
 
 SessionStatus Session::status() const noexcept {
@@ -831,6 +692,254 @@ SessionStatus Session::status() const noexcept {
     result.state = retired ? "retired" : (failed ? "failed" : (hydrating ? "selecting" : "active"));
     result.identity = identity_;
     return result;
+}
+
+namespace {
+
+bool finalize_digest_conflicts(const JobDefinition& other, const std::string& digest) {
+    return other.finalize.has_value() &&
+           bundle_definition_digest(other.depends, other.finalize.value()) != digest;
+}
+
+} // namespace
+
+Result<std::map<JobRef, JobDefinition>>
+Session::collect_request_definitions(const RequestPlan& plan) {
+    std::map<JobRef, JobDefinition> definitions;
+    for (const JobDefinition& definition : plan.jobs) {
+        const auto [found, inserted] = definitions.emplace(definition.ref, definition);
+        if (!inserted && found->second.depends != definition.depends)
+            return Result<std::map<JobRef, JobDefinition>>::failure(
+                Error{ErrorCode::conflict, "request definitions conflict"});
+        const auto existing = definitions_.find(definition.ref);
+        const auto* fact = store_.lookup(definition.ref);
+        if ((existing != definitions_.end() && existing->second.depends != definition.depends) ||
+            (fact != nullptr && fact->depends != definition.depends))
+            return Result<std::map<JobRef, JobDefinition>>::failure(
+                Error{ErrorCode::conflict, "request definition conflicts with existing job"});
+        if (definition.finalize.has_value()) {
+            const std::string digest =
+                bundle_definition_digest(definition.depends, definition.finalize.value());
+            if ((!inserted && finalize_digest_conflicts(found->second, digest)) ||
+                (existing != definitions_.end() &&
+                 finalize_digest_conflicts(existing->second, digest)))
+                return Result<std::map<JobRef, JobDefinition>>::failure(
+                    Error{ErrorCode::conflict, "request finalize definition conflicts"});
+            if (fact != nullptr) {
+                auto decoded_fact = fact->result();
+                if (!decoded_fact)
+                    return Result<std::map<JobRef, JobDefinition>>::failure(decoded_fact.error());
+                const auto* restored =
+                    std::get_if<BundleDefinitionResult>(decoded_fact.value().get());
+                if (restored == nullptr || restored->definition_digest != digest)
+                    return Result<std::map<JobRef, JobDefinition>>::failure(
+                        Error{ErrorCode::conflict, "request finalize definition conflicts"});
+            }
+        } else if (!inserted && found->second.finalize.has_value()) {
+            return Result<std::map<JobRef, JobDefinition>>::failure(
+                Error{ErrorCode::conflict, "request finalize definition conflicts"});
+        }
+    }
+    return Result<std::map<JobRef, JobDefinition>>::success(std::move(definitions));
+}
+
+Result<std::monostate>
+Session::validate_request_definitions(const RequestPlan& plan,
+                                      const std::map<JobRef, JobDefinition>& definitions) const {
+    for (const JobRef& root : plan.roots) {
+        if (!definitions.contains(root) && !definitions_.contains(root) &&
+            store_.lookup(root) == nullptr)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "request root has no definition"});
+    }
+    for (const auto& [_, definition] : definitions) {
+        for (const JobRef& dependency : definition.depends) {
+            if (!definitions.contains(dependency) && !definitions_.contains(dependency) &&
+                store_.lookup(dependency) == nullptr)
+                return Result<std::monostate>::failure(
+                    Error{ErrorCode::invalid_input, "request dependency has no definition"});
+        }
+        const std::string family_name = definition.ref.family;
+        const auto family =
+            std::find_if(families_.begin(), families_.end(),
+                         [&family_name](const Family& value) { return value.name == family_name; });
+        if (family == families_.end())
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "request references an unknown family"});
+        auto selector_input = decode_selector(definition.ref.selector);
+        if (!selector_input)
+            return Result<std::monostate>::failure(selector_input.error());
+        auto selector = validate_selector(family->operation, selector_input.value());
+        if (!selector)
+            return Result<std::monostate>::failure(selector.error());
+        const bool is_bundle = std::holds_alternative<EmitBundle>(family->operation);
+        if (definition.finalize.has_value() != is_bundle)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
+        if (is_bundle) {
+            auto bundle_valid = validate_bundle_finalize(std::get<EmitBundle>(family->operation),
+                                                         definition, store_);
+            if (!bundle_valid)
+                return Result<std::monostate>::failure(bundle_valid.error());
+        }
+        std::vector<AssetRef> asset_refs;
+        collect_asset_refs(family->operation, asset_refs);
+        auto asset_refs_valid = validate_asset_refs(asset_refs, definition.depends);
+        if (!asset_refs_valid)
+            return Result<std::monostate>::failure(asset_refs_valid.error());
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate>
+Session::resolve_request_order(const std::map<JobRef, JobDefinition>& definitions) const {
+    // Kahn resolution with an in-request reverse index: each
+    // definition is visited once per dependency edge instead of
+    // once per repeated scan-and-find pass over the whole plan.
+    std::map<JobRef, std::size_t> unresolved_deps;
+    std::map<JobRef, std::vector<JobRef>> request_dependents;
+    std::vector<JobRef> resolved;
+    resolved.reserve(definitions.size());
+    for (const auto& [ref, definition] : definitions) {
+        std::size_t pending = 0;
+        for (const JobRef& dependency : definition.depends) {
+            if (definitions.contains(dependency) && store_.lookup(dependency) == nullptr &&
+                !definitions_.contains(dependency)) {
+                ++pending;
+                request_dependents[dependency].push_back(ref);
+            }
+        }
+        unresolved_deps.emplace(ref, pending);
+        if (pending == 0)
+            resolved.push_back(ref);
+    }
+    for (std::size_t index = 0; index < resolved.size(); ++index) {
+        const auto dependents = request_dependents.find(resolved[index]);
+        if (dependents == request_dependents.end())
+            continue;
+        for (const JobRef& dependent : dependents->second) {
+            if (--unresolved_deps[dependent] == 0)
+                resolved.push_back(dependent);
+        }
+    }
+    if (resolved.size() < definitions.size())
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
+    return Result<std::monostate>::success();
+}
+
+void Session::build_scheduled_jobs(const std::map<JobRef, JobDefinition>& definitions,
+                                   Urgency urgency, std::vector<ScheduledJob>& scheduled,
+                                   std::vector<JobRef>& scheduled_refs) const {
+    scheduled.reserve(definitions.size());
+    for (const auto& [ref, definition] : definitions) {
+        if (store_.lookup(ref) != nullptr || definitions_.contains(ref))
+            continue;
+        JobDefinition scheduler_definition = definition;
+        // The scheduler only orders jobs and never drops finished
+        // ones, so it must not share ownership of the payload.
+        scheduler_definition.finalize.reset();
+        scheduler_definition.depends.erase(
+            std::remove_if(
+                scheduler_definition.depends.begin(), scheduler_definition.depends.end(),
+                [this](const JobRef& dependency) { return store_.lookup(dependency) != nullptr; }),
+            scheduler_definition.depends.end());
+        const auto family =
+            std::find_if(families_.begin(), families_.end(),
+                         [&ref](const Family& value) { return value.name == ref.family; });
+        assert(family != families_.end());
+        scheduled_refs.push_back(ref);
+        scheduled.push_back(ScheduledJob{std::move(scheduler_definition), urgency, family->size});
+    }
+}
+
+std::vector<JobRef>
+Session::request_promotion(const RequestPlan& plan,
+                           const std::map<JobRef, JobDefinition>& definitions) const {
+    const auto find_definition = [this, &definitions](const JobRef& ref) -> const JobDefinition* {
+        if (const auto found = definitions.find(ref); found != definitions.end())
+            return &found->second;
+        if (const auto found = definitions_.find(ref); found != definitions_.end())
+            return &found->second;
+        return nullptr;
+    };
+    std::vector<JobRef> promotion;
+    std::set<JobRef> promoted_seen;
+    std::vector<JobRef> pending_roots = plan.roots;
+    while (!pending_roots.empty()) {
+        JobRef ref = std::move(pending_roots.back());
+        pending_roots.pop_back();
+        if (store_.lookup(ref) != nullptr || !promoted_seen.insert(ref).second)
+            continue;
+        promotion.push_back(ref);
+        if (const auto* definition = find_definition(ref); definition != nullptr)
+            pending_roots.insert(pending_roots.end(), definition->depends.begin(),
+                                 definition->depends.end());
+    }
+    return promotion;
+}
+
+Observation
+Session::initial_request_observation(const RequestPlan& plan,
+                                     const std::map<JobRef, JobDefinition>& definitions) const {
+    const auto find_definition = [this, &definitions](const JobRef& ref) -> const JobDefinition* {
+        if (const auto found = definitions.find(ref); found != definitions.end())
+            return &found->second;
+        if (const auto found = definitions_.find(ref); found != definitions_.end())
+            return &found->second;
+        return nullptr;
+    };
+    std::map<JobRef, const Error*> closure_memo;
+    const auto closure_error = [&](const auto& self, const JobRef& root) -> const Error* {
+        if (store_.lookup(root) != nullptr)
+            return nullptr;
+        if (const auto cached = closure_memo.find(root); cached != closure_memo.end())
+            return cached->second;
+        closure_memo.emplace(root, nullptr);
+        const auto failure = job_failures_.find(root);
+        if (failure != job_failures_.end()) {
+            closure_memo[root] = &failure->second;
+            return &failure->second;
+        }
+        const auto* definition = find_definition(root);
+        if (definition == nullptr)
+            return nullptr;
+        for (const JobRef& dependency : definition->depends) {
+            if (const Error* error = self(self, dependency); error != nullptr) {
+                closure_memo[root] = error;
+                return error;
+            }
+        }
+        return nullptr;
+    };
+    Observation observation{"pending", std::nullopt, nullptr};
+    for (const JobRef& root : plan.roots) {
+        if (const Error* error = closure_error(closure_error, root); error != nullptr) {
+            observation = Observation{"failed", *error, nullptr};
+            break;
+        }
+    }
+    if (observation.state == "pending" && terminal_error_)
+        observation = Observation{"failed", terminal_error_, nullptr};
+    if (observation.state == "pending" &&
+        std::all_of(plan.roots.begin(), plan.roots.end(),
+                    [this](const JobRef& root) { return store_.lookup(root) != nullptr; })) {
+        observation.state = "ready";
+        if (plan.roots.size() == 1) {
+            auto fact = store_.lookup_owner(plan.roots.front());
+            if (fact != nullptr && fact->has_metadata()) {
+                auto decoded = fact->result();
+                if (!decoded) {
+                    observation.state = "failed";
+                    observation.error = decoded.error();
+                    observation.metadata = nullptr;
+                } else {
+                    observation.metadata = std::move(decoded).value();
+                }
+            }
+        }
+    }
+    return observation;
 }
 
 Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
@@ -861,298 +970,99 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
     if (next_ticket_ == 0)
         return Result<Ticket>::failure(Error{ErrorCode::overflow, "ticket identity overflow"});
 
+    auto collected = collect_request_definitions(plan);
+    if (!collected)
+        return Result<Ticket>::failure(collected.error());
+    std::map<JobRef, JobDefinition> request_definitions = std::move(collected).value();
+    auto validated = validate_request_definitions(plan, request_definitions);
+    if (!validated)
+        return Result<Ticket>::failure(validated.error());
+    auto ordered = resolve_request_order(request_definitions);
+    if (!ordered)
+        return Result<Ticket>::failure(ordered.error());
+
+    std::vector<ScheduledJob> scheduled;
+    std::vector<JobRef> scheduled_refs;
+    build_scheduled_jobs(request_definitions, urgency, scheduled, scheduled_refs);
+    std::sort(plan.roots.begin(), plan.roots.end());
+    plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
+    std::vector<JobRef> promotion = request_promotion(plan, request_definitions);
+    const std::uint64_t id = next_ticket_;
+    Observation new_observation = initial_request_observation(plan, request_definitions);
+
     {
-        std::map<JobRef, JobDefinition> request_definitions;
-        for (const JobDefinition& definition : plan.jobs) {
-            const auto [found, inserted] = request_definitions.emplace(definition.ref, definition);
-            if (!inserted && found->second.depends != definition.depends)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::conflict, "request definitions conflict"});
-            const auto existing = definitions_.find(definition.ref);
-            const auto* fact = store_.lookup(definition.ref);
-            if ((existing != definitions_.end() &&
-                 existing->second.depends != definition.depends) ||
-                (fact != nullptr && fact->depends != definition.depends))
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::conflict, "request definition conflicts with existing job"});
-            if (definition.finalize.has_value()) {
-                const std::string digest =
-                    bundle_definition_digest(definition.depends, *definition.finalize);
-                const auto bundle_conflict = [&digest](const JobDefinition& other) {
-                    return other.finalize.has_value() &&
-                           bundle_definition_digest(other.depends, *other.finalize) != digest;
-                };
-                if ((!inserted && bundle_conflict(found->second)) ||
-                    (existing != definitions_.end() && bundle_conflict(existing->second)))
-                    return Result<Ticket>::failure(
-                        Error{ErrorCode::conflict, "request finalize definition conflicts"});
-                if (fact != nullptr) {
-                    auto decoded_fact = fact->result();
-                    if (!decoded_fact)
-                        return Result<Ticket>::failure(decoded_fact.error());
-                    const auto* restored =
-                        std::get_if<BundleDefinitionResult>(decoded_fact.value().get());
-                    if (restored == nullptr || restored->definition_digest != digest)
-                        return Result<Ticket>::failure(
-                            Error{ErrorCode::conflict, "request finalize definition conflicts"});
-                }
-            } else if (!inserted && found->second.finalize.has_value()) {
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::conflict, "request finalize definition conflicts"});
-            }
-        }
-        for (const JobRef& root : plan.roots) {
-            if (!request_definitions.contains(root) && !definitions_.contains(root) &&
-                store_.lookup(root) == nullptr)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::invalid_input, "request root has no definition"});
-        }
-        for (const auto& [_, definition] : request_definitions) {
-            for (const JobRef& dependency : definition.depends) {
-                if (!request_definitions.contains(dependency) &&
-                    !definitions_.contains(dependency) && store_.lookup(dependency) == nullptr)
-                    return Result<Ticket>::failure(
-                        Error{ErrorCode::invalid_input, "request dependency has no definition"});
-            }
-            const std::string family_name = definition.ref.family;
-            const auto family = std::find_if(
-                families_.begin(), families_.end(),
-                [&family_name](const Family& value) { return value.name == family_name; });
-            if (family == families_.end())
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::invalid_input, "request references an unknown family"});
-            auto selector_input = decode_selector(definition.ref.selector);
-            if (!selector_input)
-                return Result<Ticket>::failure(selector_input.error());
-            auto selector = validate_selector(family->operation, selector_input.value());
-            if (!selector)
-                return Result<Ticket>::failure(selector.error());
-            const bool is_bundle = std::holds_alternative<EmitBundle>(family->operation);
-            if (definition.finalize.has_value() != is_bundle)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
-            if (is_bundle) {
-                auto bundle_valid = validate_bundle_finalize(
-                    std::get<EmitBundle>(family->operation), definition, store_);
-                if (!bundle_valid)
-                    return Result<Ticket>::failure(bundle_valid.error());
-            }
-            std::vector<AssetRef> asset_refs;
-            collect_asset_refs(family->operation, asset_refs);
-            auto asset_refs_valid = validate_asset_refs(asset_refs, definition.depends);
-            if (!asset_refs_valid)
-                return Result<Ticket>::failure(asset_refs_valid.error());
-        }
-
-        // Kahn resolution with an in-request reverse index: each
-        // definition is visited once per dependency edge instead of
-        // once per repeated scan-and-find pass over the whole plan.
-        std::map<JobRef, std::size_t> unresolved_deps;
-        std::map<JobRef, std::vector<JobRef>> request_dependents;
-        std::vector<JobRef> resolved;
-        resolved.reserve(request_definitions.size());
-        for (const auto& [ref, definition] : request_definitions) {
-            std::size_t pending = 0;
-            for (const JobRef& dependency : definition.depends) {
-                if (request_definitions.contains(dependency) &&
-                    store_.lookup(dependency) == nullptr && !definitions_.contains(dependency)) {
-                    ++pending;
-                    request_dependents[dependency].push_back(ref);
-                }
-            }
-            unresolved_deps.emplace(ref, pending);
-            if (pending == 0)
-                resolved.push_back(ref);
-        }
-        for (std::size_t index = 0; index < resolved.size(); ++index) {
-            const auto dependents = request_dependents.find(resolved[index]);
-            if (dependents == request_dependents.end())
-                continue;
-            for (const JobRef& dependent : dependents->second) {
-                if (--unresolved_deps[dependent] == 0)
-                    resolved.push_back(dependent);
-            }
-        }
-        if (resolved.size() < request_definitions.size())
+        if (retired_)
+            return Result<Ticket>::failure(Error{ErrorCode::closed, "session is retired"});
+        if (hydration_pending_)
             return Result<Ticket>::failure(
-                Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
-
-        std::vector<ScheduledJob> scheduled;
-        scheduled.reserve(request_definitions.size());
-        std::vector<JobRef> scheduled_refs;
-        for (const auto& [ref, definition] : request_definitions) {
-            if (store_.lookup(ref) != nullptr || definitions_.contains(ref))
-                continue;
-            JobDefinition scheduler_definition = definition;
-            // The scheduler only orders jobs and never drops finished
-            // ones, so it must not share ownership of the payload.
-            scheduler_definition.finalize.reset();
-            scheduler_definition.depends.erase(std::remove_if(scheduler_definition.depends.begin(),
-                                                              scheduler_definition.depends.end(),
-                                                              [this](const JobRef& dependency) {
-                                                                  return store_.lookup(
-                                                                             dependency) != nullptr;
-                                                              }),
-                                               scheduler_definition.depends.end());
-            const auto family =
-                std::find_if(families_.begin(), families_.end(),
-                             [&ref](const Family& value) { return value.name == ref.family; });
-            assert(family != families_.end());
-            scheduled_refs.push_back(ref);
-            scheduled.push_back(
-                ScheduledJob{std::move(scheduler_definition), urgency, family->size});
-        }
-        std::sort(plan.roots.begin(), plan.roots.end());
-        plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
-        const auto find_definition = [&](const JobRef& ref) -> const JobDefinition* {
-            if (const auto found = request_definitions.find(ref);
-                found != request_definitions.end())
-                return &found->second;
-            if (const auto found = definitions_.find(ref); found != definitions_.end())
-                return &found->second;
-            return nullptr;
-        };
-        std::vector<JobRef> promotion;
-        std::set<JobRef> promoted_seen;
-        std::vector<JobRef> pending_roots = plan.roots;
-        while (!pending_roots.empty()) {
-            JobRef ref = std::move(pending_roots.back());
-            pending_roots.pop_back();
-            if (store_.lookup(ref) != nullptr || !promoted_seen.insert(ref).second)
-                continue;
-            promotion.push_back(ref);
-            if (const auto* definition = find_definition(ref); definition != nullptr)
-                pending_roots.insert(pending_roots.end(), definition->depends.begin(),
-                                     definition->depends.end());
-        }
-        const std::uint64_t id = next_ticket_;
-
-        std::map<JobRef, const Error*> closure_memo;
-        const auto closure_error = [&](const auto& self, const JobRef& root) -> const Error* {
-            if (store_.lookup(root) != nullptr)
-                return nullptr;
-            if (const auto cached = closure_memo.find(root); cached != closure_memo.end())
-                return cached->second;
-            closure_memo.emplace(root, nullptr);
-            const auto failure = job_failures_.find(root);
-            if (failure != job_failures_.end()) {
-                closure_memo[root] = &failure->second;
-                return &failure->second;
-            }
-            const auto* definition = find_definition(root);
-            if (definition == nullptr)
-                return nullptr;
-            for (const JobRef& dependency : definition->depends) {
-                if (const Error* error = self(self, dependency); error != nullptr) {
-                    closure_memo[root] = error;
-                    return error;
-                }
-            }
-            return nullptr;
-        };
-        Observation new_observation{"pending", std::nullopt, nullptr};
-        const std::vector<JobRef>& new_roots = plan.roots;
-        for (const JobRef& root : new_roots) {
-            if (const Error* error = closure_error(closure_error, root); error != nullptr) {
-                new_observation = Observation{"failed", *error, nullptr};
-                break;
-            }
-        }
-        if (new_observation.state == "pending" && terminal_error_)
-            new_observation = Observation{"failed", terminal_error_, nullptr};
-        if (new_observation.state == "pending" &&
-            std::all_of(new_roots.begin(), new_roots.end(),
-                        [this](const JobRef& root) { return store_.lookup(root) != nullptr; })) {
-            new_observation.state = "ready";
-            if (new_roots.size() == 1) {
-                auto fact = store_.lookup_owner(new_roots.front());
-                if (fact != nullptr && fact->has_metadata()) {
-                    auto decoded = fact->result();
-                    if (!decoded) {
-                        new_observation.state = "failed";
-                        new_observation.error = decoded.error();
-                        new_observation.metadata = nullptr;
-                    } else {
-                        new_observation.metadata = std::move(decoded).value();
-                    }
-                }
-            }
-        }
-
-        {
-            if (retired_)
-                return Result<Ticket>::failure(Error{ErrorCode::closed, "session is retired"});
-            if (hydration_pending_)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
-            if (next_ticket_ != id)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::conflict, "request authority changed during preparation"});
-        }
-        // Publish by live mutation with a rollback log: the scheduler
-        // admits atomically on its own, then the touched map entries
-        // insert under mutex_; any allocation failure retracts the
-        // scheduled jobs and erases the inserted entries, preserving
-        // the copy-and-swap atomicity contract without cloning the
-        // whole definitions/ticket/observation state per request.
-        // The rollback log holds indices into scheduled_refs, which
-        // outlives publication: recording an index in a reserved
-        // vector cannot allocate, so a definition inserted under
-        // mutex_ is always retractable even if recording its JobRef
-        // copy would have thrown after insertion.
-        std::vector<std::size_t> inserted_definitions;
-        // Prior urgencies of existing jobs this request promotes,
-        // captured after enqueue and before promote: if any later
-        // publication step fails, the catch restores them so a
-        // rejected request never changes another job's priority.
-        std::vector<std::pair<JobRef, Urgency>> prior_promotions;
-        // The observation record is created before any admission
-        // mutation; the issued ticket will own it outright and the
-        // session keeps only a weak pending reference.
-        std::shared_ptr<Observation> ticket_record;
-        {
-            ticket_record = std::make_shared<Observation>(new_observation);
-            inserted_definitions.reserve(scheduled_refs.size());
-            auto admitted = scheduler_.enqueue(std::move(scheduled));
-            if (!admitted)
-                return Result<Ticket>::failure(admitted.error());
-            prior_promotions.reserve(promotion.size());
-            for (const JobRef& ref : promotion) {
-                if (const auto prior = scheduler_.queued_urgency(ref);
-                    prior.has_value() && urgency > *prior)
-                    prior_promotions.emplace_back(ref, *prior);
-            }
-            auto promoted = scheduler_.promote(promotion, urgency);
-            if (!promoted) {
-                scheduler_.restore_urgencies(prior_promotions);
-                scheduler_.retract(scheduled_refs);
-                return Result<Ticket>::failure(promoted.error());
-            }
-            const bool terminal = new_observation.state != "pending";
-            for (std::size_t index = 0; index < scheduled_refs.size(); ++index) {
-                const JobRef& ref = scheduled_refs[index];
-                if (definitions_.emplace(ref, request_definitions.at(ref)).second)
-                    inserted_definitions.push_back(index);
-            }
-            if (!terminal) {
-                ticket_roots_.emplace(id, plan.roots);
-                pending_observations_.emplace(id, ticket_record);
-            }
-            if (!inserted_definitions.empty())
-                scope_definition_dirty_ = true;
-            ++next_ticket_;
-        }
-        {
-            // Publishing definitions can link a sealed root to a
-            // failure recorded before the root was defined; refresh
-            // scope status under the same publication so the native
-            // ticket and scope agree immediately.
-            update_scope_status();
-        }
-        lock.unlock();
-        schedule_jobs();
-        return Result<Ticket>::success(Ticket{id, barrier_owner_, std::move(ticket_record)});
+                Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
+        if (next_ticket_ != id)
+            return Result<Ticket>::failure(
+                Error{ErrorCode::conflict, "request authority changed during preparation"});
     }
+    // Publish by live mutation with a rollback log: the scheduler
+    // admits atomically on its own, then the touched map entries
+    // insert under mutex_; any allocation failure retracts the
+    // scheduled jobs and erases the inserted entries, preserving
+    // the copy-and-swap atomicity contract without cloning the
+    // whole definitions/ticket/observation state per request.
+    // The rollback log holds indices into scheduled_refs, which
+    // outlives publication: recording an index in a reserved
+    // vector cannot allocate, so a definition inserted under
+    // mutex_ is always retractable even if recording its JobRef
+    // copy would have thrown after insertion.
+    std::vector<std::size_t> inserted_definitions;
+    // Prior urgencies of existing jobs this request promotes,
+    // captured after enqueue and before promote: if any later
+    // publication step fails, the catch restores them so a
+    // rejected request never changes another job's priority.
+    std::vector<std::pair<JobRef, Urgency>> prior_promotions;
+    // The observation record is created before any admission
+    // mutation; the issued ticket will own it outright and the
+    // session keeps only a weak pending reference.
+    std::shared_ptr<Observation> ticket_record;
+    {
+        ticket_record = std::make_shared<Observation>(new_observation);
+        inserted_definitions.reserve(scheduled_refs.size());
+        auto admitted = scheduler_.enqueue(std::move(scheduled));
+        if (!admitted)
+            return Result<Ticket>::failure(admitted.error());
+        prior_promotions.reserve(promotion.size());
+        for (const JobRef& ref : promotion) {
+            if (const auto prior = scheduler_.queued_urgency(ref);
+                prior.has_value() && urgency > *prior)
+                prior_promotions.emplace_back(ref, *prior);
+        }
+        auto promoted = scheduler_.promote(promotion, urgency);
+        if (!promoted) {
+            scheduler_.restore_urgencies(prior_promotions);
+            scheduler_.retract(scheduled_refs);
+            return Result<Ticket>::failure(promoted.error());
+        }
+        const bool terminal = new_observation.state != "pending";
+        for (std::size_t index = 0; index < scheduled_refs.size(); ++index) {
+            const JobRef& ref = scheduled_refs[index];
+            if (definitions_.emplace(ref, request_definitions.at(ref)).second)
+                inserted_definitions.push_back(index);
+        }
+        if (!terminal) {
+            ticket_roots_.emplace(id, plan.roots);
+            pending_observations_.emplace(id, ticket_record);
+        }
+        if (!inserted_definitions.empty())
+            scope_definition_dirty_ = true;
+        ++next_ticket_;
+    }
+    {
+        // Publishing definitions can link a sealed root to a
+        // failure recorded before the root was defined; refresh
+        // scope status under the same publication so the native
+        // ticket and scope agree immediately.
+        update_scope_status();
+    }
+    lock.unlock();
+    schedule_jobs();
+    return Result<Ticket>::success(Ticket{id, barrier_owner_, std::move(ticket_record)});
 }
 
 void Session::schedule_jobs() {
@@ -1179,9 +1089,10 @@ void Session::schedule_jobs() {
         {
             std::lock_guard lock(mutex_);
             const std::size_t capacity = admission_capacity();
-            if (active_job_tasks_ >= capacity) {
-                at_capacity = true;
-            } else if (auto started = scheduler_.admit(capacity); !started) {
+            std::optional<StartedJob> started;
+            if (active_job_tasks_ < capacity)
+                started = scheduler_.admit(capacity);
+            if (!started) {
                 at_capacity = true;
             } else {
                 const JobRef ref = started->ref;
@@ -1232,7 +1143,9 @@ void Session::schedule_jobs() {
             update_ticket_states();
             continue;
         }
-        Dispatch pending = std::move(*dispatch);
+        if (!dispatch.has_value())
+            continue;
+        Dispatch pending = std::move(dispatch).value();
         std::vector<DependencyArtifact> artifacts;
         std::optional<Error> dependency_error;
         for (ResolvedDependency& dependency : pending.resolved) {
@@ -1260,7 +1173,7 @@ void Session::schedule_jobs() {
             accounting_, completion_for(pending.ref), pending.selector, producer_fingerprint_,
             version_id_, pending.finalize, cancelled_);
         if (!queued) {
-            const Error error = queued.error();
+            const Error& error = queued.error();
             {
                 std::lock_guard lock(mutex_);
                 if (active_job_tasks_ != 0)
@@ -1713,7 +1626,7 @@ SourceOfferResult Session::offer_source(rom::SourceOwner source) {
             pending_offered_source_ = std::move(source);
             return SourceOfferResult{"accepted", std::nullopt};
         }
-        if (source_token_ || source_lease_)
+        if (source_token_)
             return SourceOfferResult{
                 "rejected", Error{ErrorCode::conflict, "source acquisition is already active"}};
     }
@@ -1812,7 +1725,10 @@ void Session::launch_source_check() noexcept {
         std::lock_guard lock(mutex_);
         source_zip_entry_ = std::move(zip_entry);
     }
-    auto submitted = submit_tracked(source_token_, OpenRead{epoch_, std::move(input)});
+    auto submitted =
+        submit_tracked(source_token_, ReadFully{epoch_, std::move(input), cancelled_,
+                                                std::make_shared<std::atomic<std::uint64_t>>(0),
+                                                accounting_, storage::ByteCategory::source});
     if (!submitted.result && submitted.current) {
         std::lock_guard lock(mutex_);
         if (active_source_tasks_ != 0)
@@ -1872,8 +1788,8 @@ Result<Barrier> Session::retire() {
     std::optional<rom::SourceOwner> pending_source;
     Barrier barrier;
     {
-        if (retired_)
-            return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
+        if (retired_ && barrier_.has_value())
+            return Result<Barrier>::success(Barrier(barrier_.value(), barrier_owner_));
         if (next_barrier_ == 0)
             return Result<Barrier>::failure(
                 Error{ErrorCode::overflow, "session barrier identity exhausted"});

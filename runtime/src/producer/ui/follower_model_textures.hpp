@@ -17,7 +17,5 @@ validate_follower_model_textures_result_paths(const OperationResult& result,
 [[nodiscard]] Result<PreparedArtifact>
 execute_follower_model_textures(const FollowerModelTexturesOperation& operation,
                                 OperationExecutionContext context);
-[[nodiscard]] bool
-valid_follower_model_textures_configuration(const FollowerModelTexturesOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

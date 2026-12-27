@@ -1,5 +1,6 @@
 // Atomic publication, exact conflict handling, and path-index relationships.
 #include "runtime/src/storage/store.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>

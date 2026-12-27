@@ -1,24 +1,8 @@
 // Strict profile admission and canonical generation identity.
 #include "runtime/src/producer/profile.hpp"
-#include "runtime/src/producer/audio/audio_operation.hpp"
-#include "runtime/src/producer/battle/battle_operation.hpp"
-#include "runtime/src/producer/battle/catalog_operation.hpp"
-#include "runtime/src/producer/battle/effect_operation.hpp"
-#include "runtime/src/producer/battle/scene_operation.hpp"
-#include "runtime/src/producer/field/actors_operation.hpp"
-#include "runtime/src/producer/field/field_operation.hpp"
-#include "runtime/src/producer/field/follower_operation.hpp"
-#include "runtime/src/producer/items/items_operation.hpp"
-#include "runtime/src/producer/map/map_operation.hpp"
-#include "runtime/src/producer/model/model_operation.hpp"
-#include "runtime/src/producer/mons/mons_operation.hpp"
 #include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/operation_support.hpp"
-#include "runtime/src/producer/script/script_operation.hpp"
-#include "runtime/src/producer/ui/follower_model_textures.hpp"
 #include "runtime/src/producer/ui/g2d_operation.hpp"
-#include "runtime/src/producer/ui/raster_operation.hpp"
-#include "runtime/src/producer/ui/ui_data_operation.hpp"
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/runtime_identity.hpp"
@@ -26,16 +10,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <limits>
 #include <set>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace portemon::runtime::producer {
 using namespace operation_detail;
 namespace {
-using namespace operation_detail;
 
 bool lowercase_hex(std::string_view value) noexcept {
     for (const char character : value) {
@@ -150,6 +133,483 @@ bool valid_native_definitions(const LiteralValue::Table& definitions) {
            definitions.entries.size() == expected_domains;
 }
 
+Result<std::monostate> invalid_header(const char* context) {
+    return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+}
+
+Result<std::monostate> validate_profile_header(const Profile& profile) {
+    if (profile.version_id.empty() || profile.version_id.find('/') != std::string::npos ||
+        profile.version_id.find('\\') != std::string::npos) {
+        return invalid_header("profile versionId is invalid");
+    }
+    if (profile.rom_sha1.size() != 40 || !lowercase_hex(profile.rom_sha1)) {
+        return invalid_header("profile romSha1 must be lowercase SHA-1 hex");
+    }
+    if (profile.lua_digest.size() != 65 || profile.lua_digest.front() != 'd' ||
+        !lowercase_hex(std::string_view(profile.lua_digest).substr(1))) {
+        return invalid_header("profile luaDigest must be d-prefixed lowercase SHA-256 hex");
+    }
+    if (profile.asset_contract.source_digest.size() != 64 ||
+        !lowercase_hex(profile.asset_contract.source_digest)) {
+        return invalid_header("profile asset contract sourceDigest must be lowercase SHA-256 hex");
+    }
+    if (profile.asset_contract.source_digest != portemon::runtime::asset_contract_source_digest())
+        return invalid_header("profile asset contract sourceDigest does not match this runtime");
+    if (profile.asset_contract.revision == 0 || profile.asset_contract.script_api == 0) {
+        return invalid_header("profile asset contract versions must be positive");
+    }
+    const auto* definitions =
+        std::get_if<LiteralValue::TableOwner>(&profile.asset_contract.definitions.value);
+    if (definitions == nullptr || *definitions == nullptr) {
+        return invalid_header("profile asset contract definitions must be a table");
+    }
+    if (!valid_native_definitions(**definitions)) {
+        return invalid_header(
+            "profile asset contract definitions do not match the native contract");
+    }
+    return Result<std::monostate>::success();
+}
+
+bool valid_g2d_animation_undigested(const G2dAnimationOperation& configuration) {
+    std::vector<std::uint32_t> sorted_ids = configuration.frame_ids;
+    std::sort(sorted_ids.begin(), sorted_ids.end());
+    std::vector<std::uint32_t> sorted_sequences;
+    sorted_sequences.reserve(configuration.sequence_palettes.size());
+    for (const G2dAnimationSequencePalette& selection : configuration.sequence_palettes)
+        sorted_sequences.push_back(selection.sequence_id);
+    std::sort(sorted_sequences.begin(), sorted_sequences.end());
+    const bool palettes_valid =
+        configuration.sequence_palettes.size() <= 4096U &&
+        std::adjacent_find(sorted_sequences.begin(), sorted_sequences.end()) ==
+            sorted_sequences.end() &&
+        std::all_of(configuration.sequence_palettes.begin(), configuration.sequence_palettes.end(),
+                    [](const G2dAnimationSequencePalette& selection) {
+                        return !selection.palette_override || *selection.palette_override <= 15U;
+                    });
+    const bool bank_valid =
+        configuration.all_sequences
+            ? (!configuration.palette_override && configuration.frame_ids.empty() &&
+               configuration.frames_output.file.empty() &&
+               (configuration.frames_stem ? configuration.frames_sequence_separator.empty()
+                                          : !configuration.frames_sequence_separator.empty()) &&
+               configuration.frames_sequence_min_digits <= 10U &&
+               configuration.frames_sequence_id_base <= 4096U &&
+               (!configuration.default_sequence_palette_override ||
+                *configuration.default_sequence_palette_override <= 15U) &&
+               palettes_valid)
+            : (configuration.sequence_palettes.empty() &&
+               configuration.frames_sequence_separator.empty() && !configuration.frames_stem &&
+               !configuration.default_sequence_palette_override);
+    const bool source_index_valid =
+        !configuration.source_index ||
+        (!configuration.palette_dim && configuration.source_index->palette_base <= 223U &&
+         !configuration.source_index->first_slots.empty() &&
+         configuration.source_index->first_slots.size() <= 16U &&
+         std::all_of(configuration.source_index->first_slots.begin(),
+                     configuration.source_index->first_slots.end(),
+                     [](std::uint32_t slot) { return slot <= 223U; }) &&
+         [&] {
+             std::vector<std::uint32_t> slots = configuration.source_index->first_slots;
+             std::sort(slots.begin(), slots.end());
+             return std::adjacent_find(slots.begin(), slots.end()) == slots.end();
+         }() &&
+         valid_output_path(configuration.source_index->directory +
+                           (configuration.all_sequences ? "0-frame-0-slot-0" : "0-slot-0") +
+                           configuration.source_index->suffix));
+    return valid_raster_source(configuration.character) &&
+           valid_raster_source(configuration.palette) && valid_raster_source(configuration.cells) &&
+           valid_raster_source(configuration.animation) &&
+           (!configuration.palette_override || *configuration.palette_override <= 15U) &&
+           (!configuration.mapping || *configuration.mapping <= 3U) &&
+           configuration.frame_ids.size() <= 4096U &&
+           std::adjacent_find(sorted_ids.begin(), sorted_ids.end()) == sorted_ids.end() &&
+           valid_palette_dim(configuration.palette_dim) && bank_valid && source_index_valid &&
+           (configuration.sha1_frames_output.has_value() ||
+            configuration.pixels_frames_output.has_value() ||
+            configuration.atlas_output.has_value() ||
+            (configuration.frames_output.file.empty()
+                 ? valid_output_path(configuration.frames_output.directory + "0" +
+                                     configuration.frames_output.suffix)
+                 : configuration.frame_ids.size() == 1U &&
+                       valid_output_path(configuration.frames_output.file))) &&
+           (!configuration.sha1_frames_output ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             valid_sha1_file_output(*configuration.sha1_frames_output))) &&
+           (!configuration.pixels_frames_output ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             valid_pixels_file_output(*configuration.pixels_frames_output))) &&
+           (!configuration.atlas_output ||
+            (!configuration.all_sequences && !configuration.source_index &&
+             configuration.frames_output.directory.empty() &&
+             configuration.frames_output.suffix.empty() &&
+             configuration.frames_output.file.empty() &&
+             valid_output_path(configuration.atlas_output->path))) &&
+           (configuration.mask_atlas_output.has_value() == configuration.mask_entry.has_value()) &&
+           (!configuration.mask_atlas_output ||
+            valid_output_path(configuration.mask_atlas_output->path)) &&
+           (!configuration.union_canvas ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             !configuration.sha1_frames_output && !configuration.pixels_frames_output &&
+             !configuration.frames_stem &&
+             configuration.empty_cell == G2dEmptyCellPolicy::error)) &&
+           (configuration.mask_frames_output.has_value() ==
+            (configuration.mask_slot_count != 0U)) &&
+           (!configuration.mask_frames_output ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             !configuration.sha1_frames_output && !configuration.pixels_frames_output &&
+             !configuration.frames_stem && configuration.frames_output.file.empty() &&
+             valid_output_path(configuration.mask_frames_output->directory + "0" +
+                               configuration.mask_frames_output->suffix))) &&
+           (configuration.empty_cell != G2dEmptyCellPolicy::blank ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             !configuration.pixels_frames_output && !configuration.frames_stem &&
+             !configuration.project_pixels_sha1 && !configuration.pixels));
+}
+
+bool g2d_screen_edits_valid(const G2dScreen& configuration) {
+    return configuration.edits.size() <= 4096U &&
+           std::all_of(configuration.edits.begin(), configuration.edits.end(),
+                       [](const G2dScreenEdit& edit) {
+                           return (!edit.tile || *edit.tile <= 1023U) &&
+                                  (!edit.palette || *edit.palette <= 15U) &&
+                                  (!edit.add_offset || *edit.add_offset <= 65535U) &&
+                                  (edit.tile || edit.palette || edit.flip_h || edit.flip_v ||
+                                   edit.source_index || edit.add_offset) &&
+                                  !(edit.source_index &&
+                                    (edit.tile || edit.palette || edit.flip_h || edit.flip_v ||
+                                     edit.add_offset));
+                       });
+}
+
+bool g2d_screen_region_valid(const G2dScreen& configuration) {
+    return !configuration.region ||
+           (configuration.region->width_tiles > 0U && configuration.region->height_tiles > 0U);
+}
+
+bool g2d_screen_compose_valid(const G2dScreen& configuration) {
+    return !configuration.compose ||
+           (configuration.compose->width_tiles > 0U && configuration.compose->width_tiles <= 512U &&
+            configuration.compose->height_tiles > 0U &&
+            configuration.compose->height_tiles <= 512U &&
+            static_cast<std::uint64_t>(configuration.compose->width_tiles) *
+                    configuration.compose->height_tiles <=
+                262144U &&
+            configuration.compose->overlays.size() <= 64U && configuration.entry_bytes == 2U &&
+            std::all_of(
+                configuration.compose->overlays.begin(), configuration.compose->overlays.end(),
+                [](const G2dScreenOverlay& entry) {
+                    return entry.screen != nullptr
+                               ? !entry.screen_path.has_value()
+                               : entry.screen_path && valid_rom_file_path(entry.screen_path->path);
+                }) &&
+            (!configuration.compose->blank ||
+             (!configuration.screen_path && !configuration.screen)));
+}
+
+bool g2d_screen_renders_valid(const G2dScreen& configuration) {
+    return configuration.renders.empty()
+               ? (!configuration.renders_output && !configuration.source_indices_output &&
+                  !configuration.dedupe_renders && !configuration.overlay_palette_scan)
+               : (configuration.renders_output && configuration.renders.size() <= 1024U &&
+                  !configuration.frames_output && !configuration.compose &&
+                  configuration.edits.empty() && !configuration.region &&
+                  configuration.entry_bytes == 2U && !configuration.gradient_reduce &&
+                  !configuration.alpha_crop_union && !configuration.palette_dim &&
+                  !configuration.force_palette_zero && configuration.palette_copies.empty() &&
+                  configuration.palette_loads.empty() && !configuration.source_index_palette_base &&
+                  !configuration.source_index_output && !configuration.mask_entry &&
+                  !configuration.mask_output && !configuration.indices_output &&
+                  !configuration.sha1_output && !configuration.pixels_output &&
+                  configuration.output.path.empty() && !configuration.palette_bank &&
+                  !configuration.project_pixels_sha1 &&
+                  (!configuration.overlay_palette_scan ||
+                   (((configuration.overlay_palette_scan->cpu == "arm9" ||
+                      configuration.overlay_palette_scan->cpu == "arm7")) &&
+                    configuration.overlay_palette_scan->count > 0U &&
+                    configuration.overlay_palette_scan->count <= 64U &&
+                    configuration.overlay_palette_scan->overlay_id <= 4096U)) &&
+                  valid_rom_file_path(configuration.renders_output->directory + "key" +
+                                      configuration.renders_output->suffix) &&
+                  (!configuration.source_indices_output ||
+                   valid_rom_file_path(configuration.source_indices_output->directory + "key" +
+                                       configuration.source_indices_output->suffix)));
+}
+
+bool g2d_screen_render_entries_valid(const G2dScreen& configuration) {
+    bool render_entries_valid = g2d_screen_renders_valid(configuration);
+    if (render_entries_valid && !configuration.renders.empty()) {
+        std::set<std::string> render_keys;
+        for (const G2dScreenRender& render : configuration.renders) {
+            render_entries_valid =
+                render_entries_valid && (!render.screen || valid_raster_source(*render.screen)) &&
+                (!render.palette_overlay || valid_raster_source(*render.palette_overlay)) &&
+                !render.key.empty() && render.key.size() <= 128U &&
+                render.key.find('/') == std::string::npos &&
+                render.key.find("..") == std::string::npos && render.key.front() != '.' &&
+                render_keys.insert(render.key).second && render.edits.size() <= 4096U &&
+                (!render.region ||
+                 (render.region->width_tiles > 0U && render.region->height_tiles > 0U)) &&
+                render.palette_loads.size() <= 64U &&
+                std::all_of(render.palette_loads.begin(), render.palette_loads.end(),
+                            [](const G2dPaletteLoad& load) {
+                                return load.color_count > 0U && load.color_count <= 65536U &&
+                                       load.source_color <= 65536U && load.dest_color <= 65536U;
+                            }) &&
+                valid_palette_copies(render.palette_copies,
+                                     configuration.palette_overlay.operator bool() ||
+                                         configuration.palette_overlay_path.has_value()) &&
+                (!render.bank_palette ||
+                 (configuration.overlay_palette_scan &&
+                  render.bank_palette->type_index < configuration.overlay_palette_scan->count &&
+                  render.bank_palette->bank <= 15U)) &&
+                (!render.source_index_palette_base || (configuration.source_indices_output &&
+                                                       *render.source_index_palette_base <= 255U));
+        }
+    }
+    return render_entries_valid;
+}
+
+bool g2d_screen_frames_output_valid(const G2dScreen& configuration) {
+    return (
+        !configuration.frames_output ||
+        (!configuration.frame_characters.empty() && configuration.frame_characters.size() <= 64U &&
+         std::all_of(configuration.frame_characters.begin(), configuration.frame_characters.end(),
+                     [](const RasterSourceInput& source) { return valid_raster_source(source); }) &&
+         !configuration.character && !configuration.character_path &&
+         configuration.output.path.empty() && !configuration.sha1_output &&
+         !configuration.pixels_output && !configuration.indices_output && !configuration.compose &&
+         configuration.edits.empty() && !configuration.region && configuration.entry_bytes == 2U &&
+         configuration.frames_output->min_digits <= 10U &&
+         configuration.frames_output->id_base <= 4096U &&
+         valid_output_path(configuration.frames_output->directory +
+                           std::to_string(configuration.frames_output->id_base) +
+                           configuration.frames_output->suffix)));
+}
+
+bool g2d_screen_source_index_valid(const G2dScreen& configuration) {
+    return (
+        configuration.source_index_palette_base.has_value() ==
+            configuration.source_index_output.has_value() &&
+        configuration.mask_entry.has_value() == configuration.mask_output.has_value() &&
+        (!configuration.source_index_output ||
+         (*configuration.source_index_palette_base <= 255U &&
+          valid_rom_file_path(configuration.source_index_output->path) &&
+          !configuration.frames_output && !configuration.compose &&
+          !configuration.gradient_reduce && !configuration.sha1_output &&
+          !configuration.pixels_output && !configuration.indices_output &&
+          !configuration.mask_output)) &&
+        (!configuration.mask_output ||
+         (*configuration.mask_entry <= 255U &&
+          valid_rom_file_path(configuration.mask_output->path) && !configuration.frames_output &&
+          !configuration.compose && !configuration.gradient_reduce && !configuration.sha1_output &&
+          !configuration.pixels_output && !configuration.indices_output &&
+          !configuration.source_index_output)));
+}
+
+bool valid_g2d_screen_undigested(const G2dScreen& configuration) {
+    const auto valid_source = [](const auto& bytes, const auto& path) {
+        return bytes != nullptr ? !path.has_value() : path && valid_rom_file_path(path->path);
+    };
+    return g2d_screen_render_entries_valid(configuration) &&
+           (configuration.frames_output ||
+            valid_source(configuration.character, configuration.character_path)) &&
+           valid_source(configuration.palette, configuration.palette_path) &&
+           (valid_source(configuration.screen, configuration.screen_path) ||
+            (configuration.compose && configuration.compose->blank && !configuration.screen_path &&
+             !configuration.screen)) &&
+           g2d_screen_edits_valid(configuration) && g2d_screen_region_valid(configuration) &&
+           g2d_screen_compose_valid(configuration) &&
+           valid_palette_dim(configuration.palette_dim) &&
+           (configuration.entry_bytes == 1U || configuration.entry_bytes == 2U) &&
+           (configuration.entry_bytes == 2U ||
+            (configuration.edits.empty() && !configuration.region)) &&
+           valid_palette_copies(configuration.palette_copies,
+                                configuration.palette_overlay.operator bool() ||
+                                    configuration.palette_overlay_path.has_value()) &&
+           (!configuration.palette_overlay_path ||
+            valid_source(configuration.palette_overlay, configuration.palette_overlay_path)) &&
+           configuration.palette_loads.size() <= 64U &&
+           std::all_of(configuration.palette_loads.begin(), configuration.palette_loads.end(),
+                       [](const G2dPaletteLoad& load) {
+                           return load.color_count > 0U && load.color_count <= 65536U &&
+                                  load.source_color <= 65536U && load.dest_color <= 65536U;
+                       }) &&
+           (!configuration.indices_output ||
+            valid_rom_file_path(configuration.indices_output->path)) &&
+           (!configuration.sha1_output || (configuration.output.path.empty() &&
+                                           valid_sha1_file_output(*configuration.sha1_output))) &&
+           (!configuration.pixels_output ||
+            (configuration.output.path.empty() &&
+             valid_pixels_file_output(*configuration.pixels_output))) &&
+           g2d_screen_frames_output_valid(configuration) &&
+           g2d_screen_source_index_valid(configuration) &&
+           (!configuration.gradient_reduce ||
+            (!configuration.frames_output && !configuration.sha1_output &&
+             !configuration.pixels_output && !configuration.indices_output)) &&
+           (!configuration.alpha_crop_union || configuration.frames_output);
+}
+
+void hash_raster_layer_fallback(codec::Sha256& context, const RasterLayer& layer) {
+    context.update_u64(layer.asset_ref   ? 0U
+                       : layer.screen    ? 1U
+                       : layer.cell      ? 2U
+                       : layer.tiles     ? 3U
+                       : layer.solid     ? 4U
+                       : layer.animation ? 5U
+                                         : 6U);
+    if (layer.asset_ref) {
+        context.update_string(layer.asset_ref->family);
+        context.update_string(layer.asset_ref->selector);
+        context.update_string(layer.asset_ref->path);
+    }
+    context.update_u64(static_cast<std::uint64_t>(layer.composition));
+    if (layer.composition == raster::Composition::weighted) {
+        context.update_u64(layer.blend_a);
+        context.update_u64(layer.blend_b);
+        context.update_u64(layer.blend_divisor);
+    }
+    context.update_u64(layer.with_origin ? 1U : 0U);
+    context.update_u64(layer.offset ? 1U : 0U);
+    if (layer.offset) {
+        context.update_u64(static_cast<std::uint64_t>(layer.offset->x));
+        context.update_u64(static_cast<std::uint64_t>(layer.offset->y));
+    }
+    context.update_u64(layer.crop ? 1U : 0U);
+    if (layer.crop) {
+        context.update_u64(layer.crop->x);
+        context.update_u64(layer.crop->y);
+        context.update_u64(layer.crop->width);
+        context.update_u64(layer.crop->height);
+    }
+}
+
+// Directly constructed families carry no decoded input tree. Hash only
+// the identity-bearing fields such a family can carry (byte/literal
+// payloads, bundle roles, raster layer order); decoded production
+// families always take the operation_digest path in validate_profile.
+void hash_undigested_family(codec::Sha256& context, const Operation& operation) {
+    std::visit(
+        [&context](const auto& configuration) {
+            using T = std::decay_t<decltype(configuration)>;
+            if constexpr (std::is_same_v<T, EmitBytes>) {
+                if (configuration.bytes)
+                    context.update_bytes(configuration.bytes->bytes());
+                context.update_string(configuration.output.path);
+            } else if constexpr (std::is_same_v<T, EmitLuaData>) {
+                hash_literal(context, configuration.value);
+                context.update_string(configuration.output.path);
+            } else if constexpr (std::is_same_v<T, EmitBundle>) {
+                std::vector<BundleOutput> outputs = configuration.outputs;
+                std::sort(outputs.begin(), outputs.end(),
+                          [](const BundleOutput& left, const BundleOutput& right) {
+                              return left.role < right.role;
+                          });
+                for (const BundleOutput& output : outputs) {
+                    context.update_string(output.role);
+                    context.update_u64(output.id_binding ? 1U : 0U);
+                    context.update_string(output.path);
+                    if (output.id_binding) {
+                        context.update_string(output.id_binding->directory);
+                        context.update_string(output.id_binding->suffix);
+                    }
+                }
+            } else if constexpr (std::is_same_v<T, RasterComposeOperation>) {
+                context.update_u64(configuration.width);
+                context.update_u64(configuration.height);
+                context.update_string(configuration.output.path);
+                context.update_u64(configuration.layers.size());
+                for (const RasterLayer& layer : configuration.layers)
+                    hash_raster_layer_fallback(context, layer);
+            } else if constexpr (std::is_same_v<T, RasterMetricsOperation>) {
+                context.update_u64(configuration.opaque_bounds ? 1U : 0U);
+                context.update_u64(configuration.bottom_edge_colors ? 1U : 0U);
+                context.update_u64(configuration.images.size());
+                for (const RasterLayer& layer : configuration.images)
+                    hash_raster_layer_fallback(context, layer);
+            } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
+                context.update_u64(configuration.width);
+                context.update_string(configuration.output.path);
+                context.update_u64(configuration.images.size());
+                for (const RasterLayer& layer : configuration.images)
+                    hash_raster_layer_fallback(context, layer);
+            }
+        },
+        operation);
+}
+
+bool validate_undigested_operation(const Operation& operation) {
+    bool valid = true;
+    std::visit(
+        [&valid](const auto& configuration) {
+            using T = std::decay_t<decltype(configuration)>;
+            if constexpr (std::is_same_v<T, EmitBytes>) {
+                valid =
+                    configuration.bytes != nullptr && valid_output_path(configuration.output.path);
+            } else if constexpr (std::is_same_v<T, EmitLuaData>) {
+                valid = valid_output_path(configuration.output.path);
+            } else if constexpr (std::is_same_v<T, EmitBundle>) {
+                if (configuration.outputs.empty()) {
+                    valid = false;
+                } else {
+                    std::set<std::string> roles;
+                    std::set<std::pair<std::string, std::string>> paths;
+                    for (const BundleOutput& output : configuration.outputs) {
+                        if (output.role.empty() || !roles.insert(output.role).second) {
+                            valid = false;
+                            break;
+                        }
+                        if (output.id_binding) {
+                            const std::string& directory = output.id_binding->directory;
+                            const std::string& suffix = output.id_binding->suffix;
+                            if (!(directory.starts_with("assets/generated/") ||
+                                  directory.starts_with("data/generated/")) ||
+                                !directory.ends_with('/') || suffix.empty() ||
+                                suffix.front() != '.' || suffix.find('/') != std::string::npos ||
+                                !paths.insert({directory, suffix}).second) {
+                                valid = false;
+                                break;
+                            }
+                        } else if (!valid_output_path(output.path) ||
+                                   !paths.insert({output.path, ""}).second) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+            } else if constexpr (std::is_same_v<T, RasterComposeOperation>) {
+                valid = configuration.width > 0U && configuration.width <= 4096U &&
+                        configuration.height > 0U && configuration.height <= 4096U &&
+                        valid_output_path(configuration.output.path) &&
+                        valid_raster_layers(configuration.layers);
+            } else if constexpr (std::is_same_v<T, RasterMetricsOperation>) {
+                valid = valid_raster_layers(configuration.images);
+            } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
+                valid = configuration.width <= 4096U &&
+                        valid_output_path(configuration.output.path) &&
+                        valid_raster_layers(configuration.images);
+            } else if constexpr (std::is_same_v<T, G2dAnimationOperation>) {
+                valid = valid_g2d_animation_undigested(configuration);
+            } else if constexpr (std::is_same_v<T, G2dScreen>) {
+                const bool content_keyed = configuration.sha1_output.has_value() ||
+                                           configuration.pixels_output.has_value() ||
+                                           configuration.frames_output.has_value() ||
+                                           !configuration.renders.empty();
+                valid = (content_keyed ? configuration.output.path.empty()
+                                       : valid_output_path(configuration.output.path)) &&
+                        valid_g2d_screen_undigested(configuration);
+            } else if constexpr (std::is_same_v<T, EasyChatDataOperation>) {
+                valid = configuration.tabs.size() == 2U;
+            }
+        },
+        operation);
+    return valid;
+}
+
 } // namespace
 
 LiteralValue native_definition_values() {
@@ -212,281 +672,12 @@ void hash_literal(codec::Sha256& context, const LiteralValue& literal) {
         literal.value);
 }
 
-template <typename T> inline constexpr bool always_false_v = false;
-
-// Overload-set dispatch for profile configuration validation: adding an
-// operation alternative without an overload (or a generic-template case
-// below) is a compile error, not a silent pass.
-struct ConfigurationValidator final {
-    template <typename T> bool operator()(const T& configuration) const {
-        using U = std::decay_t<T>;
-        if constexpr (std::is_same_v<U, EmitBytes>) {
-            return configuration.bytes != nullptr && valid_output_path(configuration.output.path);
-        } else if constexpr (std::is_same_v<U, EmitLuaData>) {
-            return valid_output_path(configuration.output.path);
-        } else if constexpr (std::is_same_v<U, G2dScreen>) {
-            const bool content_keyed =
-                configuration.sha1_output.has_value() || configuration.pixels_output.has_value() ||
-                configuration.frames_output.has_value() || !configuration.renders.empty();
-            if (content_keyed) {
-                if (!configuration.output.path.empty())
-                    return false;
-            } else if (!valid_output_path(configuration.output.path)) {
-                return false;
-            }
-            return valid_g2d_screen_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, G2dCellOperation>) {
-            if (configuration.sha1_output.has_value()) {
-                if (!configuration.output.path.empty())
-                    return false;
-            } else if (!valid_output_path(configuration.output.path)) {
-                return false;
-            }
-            return valid_g2d_cell_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, G2dCellBankOperation>) {
-            return valid_g2d_cell_bank_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, G2dArchiveScanOperation>) {
-            return valid_g2d_archive_scan_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, G2dTilesOperation>) {
-            return valid_output_path(configuration.output.path) &&
-                   valid_g2d_tiles_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, G2dTileGrid>) {
-            return valid_output_path(configuration.output.path) &&
-                   valid_g2d_tile_grid_configuration(configuration);
-        } else if constexpr (std::is_same_v<U, MapDataOperation>) {
-            return valid_map_data_configuration(configuration);
-        } else {
-            static_assert(always_false_v<U>, "operation alternative needs a profile validator");
-            return false;
-        }
-    }
-
-    bool operator()(const SourcePlan& configuration) const {
-        return valid_source_plan_configuration(configuration);
-    }
-    bool operator()(const FieldCellIndexOperation& configuration) const {
-        return valid_field_cell_index_configuration(configuration);
-    }
-    bool operator()(const WorldCatalogOperation& configuration) const {
-        return valid_world_catalog_configuration(configuration);
-    }
-    bool operator()(const FieldCellOperation& configuration) const {
-        return valid_field_cell_configuration(configuration);
-    }
-    bool operator()(const MapOperation& configuration) const {
-        return valid_map_configuration(configuration);
-    }
-    bool operator()(const FieldCameraOperation& configuration) const {
-        return valid_field_camera_configuration(configuration);
-    }
-    bool operator()(const FieldEmotesOperation& configuration) const {
-        return valid_field_emotes_configuration(configuration);
-    }
-    bool operator()(const FieldFontOperation& configuration) const {
-        return valid_field_font_configuration(configuration);
-    }
-    bool operator()(const FieldMessageBankOperation& configuration) const {
-        return valid_message_bank_configuration(configuration);
-    }
-    bool operator()(const AudioBankOperation& configuration) const {
-        return valid_audio_bank_configuration(configuration);
-    }
-    bool operator()(const AudioCatalogOperation& configuration) const {
-        return valid_audio_catalog_configuration(configuration);
-    }
-    bool operator()(const MonCatalogOperation& configuration) const {
-        return valid_mon_catalog_configuration(configuration);
-    }
-    bool operator()(const MonLayoutOperation& configuration) const {
-        return valid_mon_layout_configuration(configuration);
-    }
-    bool operator()(const MonIconVisualOperation& configuration) const {
-        return valid_mon_icon_visual_configuration(configuration);
-    }
-    bool operator()(const MonPortraitVisualOperation& configuration) const {
-        return valid_mon_portrait_visual_configuration(configuration);
-    }
-    bool operator()(const MonIndexedPortraitOperation& configuration) const {
-        return valid_mon_indexed_portrait_configuration(configuration);
-    }
-    bool operator()(const MonFootprintAtlasOperation& configuration) const {
-        return valid_mon_footprint_atlas_configuration(configuration);
-    }
-    bool operator()(const MonPagePackOperation& configuration) const {
-        return valid_mon_page_pack_configuration(configuration);
-    }
-    bool operator()(const EasyChatDataOperation& configuration) const {
-        return valid_easy_chat_data_configuration(configuration);
-    }
-    bool operator()(const PokedexDataOperation& configuration) const {
-        return valid_pokedex_data_configuration(configuration);
-    }
-    bool operator()(const ItemsOperation& configuration) const {
-        return valid_items_configuration(configuration);
-    }
-    bool operator()(const PokemonCareOperation& configuration) const {
-        return valid_pokemon_care_configuration(configuration);
-    }
-    bool operator()(const FollowerInteractionsOperation& configuration) const {
-        return valid_follower_interactions_configuration(configuration);
-    }
-    bool operator()(const FieldActorVisualsOperation& configuration) const {
-        return valid_field_actor_visuals_configuration(configuration);
-    }
-    bool operator()(const FieldActorLoaderVisualsOperation& configuration) const {
-        return valid_field_actor_loader_visuals_configuration(configuration);
-    }
-    bool operator()(const EncountersOperation& configuration) const {
-        return valid_encounters_configuration(configuration);
-    }
-    bool operator()(const BattleDataOperation& configuration) const {
-        return valid_battle_data_configuration(configuration);
-    }
-    bool operator()(const TrainersOperation& configuration) const {
-        return valid_trainers_configuration(configuration);
-    }
-    bool operator()(const BattleEffectOperation& configuration) const {
-        return valid_battle_effect_configuration(configuration);
-    }
-    bool operator()(const BattleSceneOperation& configuration) const {
-        return valid_battle_scene_configuration(configuration);
-    }
-    bool operator()(const G2dCatalogResourceOperation& configuration) const {
-        return valid_g2d_catalog_resource_configuration(configuration);
-    }
-    bool operator()(const AudioSummaryOperation& configuration) const {
-        return valid_audio_summary_configuration(configuration);
-    }
-    bool operator()(const ScriptMemberOperation& configuration) const {
-        return valid_script_member_configuration(configuration);
-    }
-    bool operator()(const ScriptSummaryOperation& configuration) const {
-        return valid_script_summary_configuration(configuration);
-    }
-    bool operator()(const EmitBundle& configuration) const {
-        if (configuration.outputs.empty())
-            return false;
-        std::set<std::string> roles;
-        std::set<std::pair<std::string, std::string>> paths;
-        for (const BundleOutput& output : configuration.outputs) {
-            if (output.role.empty() || !roles.insert(output.role).second)
-                return false;
-            if (output.id_binding) {
-                const std::string& directory = output.id_binding->directory;
-                const std::string& suffix = output.id_binding->suffix;
-                if (!(directory.starts_with("assets/generated/") ||
-                      directory.starts_with("data/generated/")) ||
-                    !directory.ends_with('/') || suffix.empty() || suffix.front() != '.' ||
-                    suffix.find('/') != std::string::npos ||
-                    !paths.insert({directory, suffix}).second)
-                    return false;
-            } else if (!valid_output_path(output.path) || !paths.insert({output.path, ""}).second) {
-                return false;
-            }
-        }
-        return true;
-    }
-    bool operator()(const RasterComposeOperation& configuration) const {
-        return valid_raster_compose_configuration(configuration);
-    }
-    bool operator()(const RasterMetricsOperation& configuration) const {
-        return valid_raster_metrics_configuration(configuration);
-    }
-    bool operator()(const RasterPackOperation& configuration) const {
-        return valid_raster_pack_configuration(configuration);
-    }
-    bool operator()(const G2dColumnFramesOperation& configuration) const {
-        return valid_g2d_column_frames_configuration(configuration);
-    }
-    bool operator()(const G2dAnimationOperation& configuration) const {
-        return valid_g2d_animation_configuration(configuration);
-    }
-    bool operator()(const G2dPaletteOperation& configuration) const {
-        return valid_g2d_palette_configuration(configuration);
-    }
-    bool operator()(const G3dModelOperation& configuration) const {
-        return valid_g3d_model_configuration(configuration);
-    }
-    bool operator()(const PatternModelOperation& configuration) const {
-        return valid_pattern_model_configuration(configuration);
-    }
-    bool operator()(const BuildingModelOperation& configuration) const {
-        return valid_building_model_configuration(configuration);
-    }
-    bool operator()(const G2dAnimationMetadataOperation& configuration) const {
-        return valid_g2d_animation_metadata_configuration(configuration);
-    }
-    bool operator()(const G2dResdatFramesOperation& configuration) const {
-        return valid_g2d_resdat_frames_configuration(configuration);
-    }
-    bool operator()(const MessageEntriesOperation& configuration) const {
-        return valid_message_entries_configuration(configuration);
-    }
-    bool operator()(const SourceFactsOperation& configuration) const {
-        return valid_source_facts_configuration(configuration);
-    }
-    bool operator()(const SplParticlesOperation& configuration) const {
-        return valid_raster_source(configuration.source) &&
-               (!configuration.emitter_count ||
-                (*configuration.emitter_count > 0U && *configuration.emitter_count <= 4096U)) &&
-               (configuration.embed_pixels ||
-                (configuration.textures.min_digits <= 10U &&
-                 configuration.textures.id_base <= 4096U && configuration.textures.file.empty() &&
-                 valid_profile_generated_file_path(configuration.textures.directory +
-                                                   std::to_string(configuration.textures.id_base) +
-                                                   configuration.textures.suffix)));
-    }
-    bool operator()(const OverlayWordsOperation& configuration) const {
-        return valid_overlay_words_configuration(configuration);
-    }
-    bool operator()(const PictureTracksOperation& configuration) const {
-        return valid_g2d_picture_tracks_configuration(configuration);
-    }
-    bool operator()(const FollowerModelTexturesOperation& configuration) const {
-        return valid_follower_model_textures_configuration(configuration);
-    }
-    bool operator()(const PhonebookOperation& configuration) const {
-        return valid_phonebook_configuration(configuration);
-    }
-    bool operator()(const ResdatValidateOperation& configuration) const {
-        return valid_g2d_resdat_validate_configuration(configuration);
-    }
-    bool operator()(const RasterIndexedHighlightsOperation& configuration) const {
-        return valid_raster_indexed_highlights_configuration(configuration);
-    }
-};
-
 Result<GenerationIdentity> validate_profile(const Profile& profile) {
-    if (profile.version_id.empty() || profile.version_id.find('/') != std::string::npos ||
-        profile.version_id.find('\\') != std::string::npos) {
-        return invalid_profile("profile versionId is invalid");
-    }
-    if (profile.rom_sha1.size() != 40 || !lowercase_hex(profile.rom_sha1)) {
-        return invalid_profile("profile romSha1 must be lowercase SHA-1 hex");
-    }
-    if (profile.lua_digest.size() != 65 || profile.lua_digest.front() != 'd' ||
-        !lowercase_hex(std::string_view(profile.lua_digest).substr(1))) {
-        return invalid_profile("profile luaDigest must be d-prefixed lowercase SHA-256 hex");
-    }
-    if (profile.asset_contract.source_digest.size() != 64 ||
-        !lowercase_hex(profile.asset_contract.source_digest)) {
-        return invalid_profile("profile asset contract sourceDigest must be lowercase SHA-256 hex");
-    }
-    if (profile.asset_contract.source_digest != portemon::runtime::asset_contract_source_digest())
-        return invalid_profile("profile asset contract sourceDigest does not match this runtime");
-    if (profile.asset_contract.revision == 0 || profile.asset_contract.script_api == 0) {
-        return invalid_profile("profile asset contract versions must be positive");
-    }
-    const auto* definitions =
-        std::get_if<LiteralValue::TableOwner>(&profile.asset_contract.definitions.value);
-    if (definitions == nullptr || *definitions == nullptr) {
-        return invalid_profile("profile asset contract definitions must be a table");
-    }
-    if (!valid_native_definitions(**definitions)) {
-        return invalid_profile(
-            "profile asset contract definitions do not match the native contract");
-    }
-
+    // Operation configurations are admitted by decode_operation (the
+    // only production constructor of a Family); this layer owns the
+    // profile header, family identity, and generation digest alone.
+    if (auto header = validate_profile_header(profile); !header)
+        return Result<GenerationIdentity>::failure(header.error());
     std::vector<std::string_view> names;
     names.reserve(profile.families.size());
     for (const Family& family : profile.families) {
@@ -495,10 +686,6 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
         if (family.size != JobSize::normal && family.size != JobSize::heavy &&
             family.size != JobSize::jumbo) {
             return invalid_profile("profile family size is invalid");
-        }
-        const bool valid_configuration = std::visit(ConfigurationValidator{}, family.operation);
-        if (!valid_configuration) {
-            return invalid_profile("profile family operation configuration is invalid");
         }
         if (std::find(names.begin(), names.end(), family.name) != names.end()) {
             return invalid_profile("profile family names must be unique");
@@ -524,89 +711,10 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
             producer_context.update_string(family.operation_digest);
             continue;
         }
-        // Directly constructed families carry no decoded input tree.
-        // Hash only the identity-bearing fields such a family can carry
-        // (byte/literal payloads, bundle roles, raster layer order);
-        // decoded production families always take the digest path above.
-        const auto hash_raster_layer_fallback = [&producer_context](const RasterLayer& layer) {
-            producer_context.update_u64(layer.asset_ref   ? 0U
-                                        : layer.screen    ? 1U
-                                        : layer.cell      ? 2U
-                                        : layer.tiles     ? 3U
-                                        : layer.solid     ? 4U
-                                        : layer.animation ? 5U
-                                                          : 6U);
-            if (layer.asset_ref) {
-                producer_context.update_string(layer.asset_ref->family);
-                producer_context.update_string(layer.asset_ref->selector);
-                producer_context.update_string(layer.asset_ref->path);
-            }
-            producer_context.update_u64(static_cast<std::uint64_t>(layer.composition));
-            if (layer.composition == raster::Composition::weighted) {
-                producer_context.update_u64(layer.blend_a);
-                producer_context.update_u64(layer.blend_b);
-                producer_context.update_u64(layer.blend_divisor);
-            }
-            producer_context.update_u64(layer.with_origin ? 1U : 0U);
-            producer_context.update_u64(layer.offset ? 1U : 0U);
-            if (layer.offset) {
-                producer_context.update_u64(static_cast<std::uint64_t>(layer.offset->x));
-                producer_context.update_u64(static_cast<std::uint64_t>(layer.offset->y));
-            }
-            producer_context.update_u64(layer.crop ? 1U : 0U);
-            if (layer.crop) {
-                producer_context.update_u64(layer.crop->x);
-                producer_context.update_u64(layer.crop->y);
-                producer_context.update_u64(layer.crop->width);
-                producer_context.update_u64(layer.crop->height);
-            }
-        };
-        std::visit(
-            [&producer_context, &hash_raster_layer_fallback](const auto& configuration) {
-                using T = std::decay_t<decltype(configuration)>;
-                if constexpr (std::is_same_v<T, EmitBytes>) {
-                    producer_context.update_bytes(configuration.bytes->bytes());
-                    producer_context.update_string(configuration.output.path);
-                } else if constexpr (std::is_same_v<T, EmitLuaData>) {
-                    hash_literal(producer_context, configuration.value);
-                    producer_context.update_string(configuration.output.path);
-                } else if constexpr (std::is_same_v<T, EmitBundle>) {
-                    std::vector<BundleOutput> outputs = configuration.outputs;
-                    std::sort(outputs.begin(), outputs.end(),
-                              [](const BundleOutput& left, const BundleOutput& right) {
-                                  return left.role < right.role;
-                              });
-                    for (const BundleOutput& output : outputs) {
-                        producer_context.update_string(output.role);
-                        producer_context.update_u64(output.id_binding ? 1U : 0U);
-                        producer_context.update_string(output.path);
-                        if (output.id_binding) {
-                            producer_context.update_string(output.id_binding->directory);
-                            producer_context.update_string(output.id_binding->suffix);
-                        }
-                    }
-                } else if constexpr (std::is_same_v<T, RasterComposeOperation>) {
-                    producer_context.update_u64(configuration.width);
-                    producer_context.update_u64(configuration.height);
-                    producer_context.update_string(configuration.output.path);
-                    producer_context.update_u64(configuration.layers.size());
-                    for (const RasterLayer& layer : configuration.layers)
-                        hash_raster_layer_fallback(layer);
-                } else if constexpr (std::is_same_v<T, RasterMetricsOperation>) {
-                    producer_context.update_u64(configuration.opaque_bounds ? 1U : 0U);
-                    producer_context.update_u64(configuration.bottom_edge_colors ? 1U : 0U);
-                    producer_context.update_u64(configuration.images.size());
-                    for (const RasterLayer& layer : configuration.images)
-                        hash_raster_layer_fallback(layer);
-                } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
-                    producer_context.update_u64(configuration.width);
-                    producer_context.update_string(configuration.output.path);
-                    producer_context.update_u64(configuration.images.size());
-                    for (const RasterLayer& layer : configuration.images)
-                        hash_raster_layer_fallback(layer);
-                }
-            },
-            family.operation);
+        if (!validate_undigested_operation(family.operation)) {
+            return invalid_profile("profile family operation configuration is invalid");
+        }
+        hash_undigested_family(producer_context, family.operation);
     }
     const std::string producer_id = "p:" + producer_context.finish_hex();
 

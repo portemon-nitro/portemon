@@ -6,6 +6,7 @@
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/job.hpp"
 #include "runtime/src/producer/operation.hpp"
+#include <atomic>
 
 #include <algorithm>
 #include <array>
@@ -46,6 +47,9 @@ struct OperationExecutionContext final {
     std::string_view producer_fingerprint;
     std::string_view version_id;
     const BundleFinalize* finalize;
+    // Set by the owning session when retired/cancelled; long
+    // executors poll it between members and fail cancelled.
+    std::shared_ptr<const std::atomic<bool>> cancelled;
 };
 
 Error invalid(const char* context);
@@ -57,7 +61,6 @@ std::uint32_t u32(std::span<const std::byte> bytes, std::size_t offset);
 bool valid_relative_path(std::string_view path) noexcept;
 bool valid_rom_file_path(std::string_view path) noexcept;
 bool valid_generated_file_path(std::string_view path) noexcept;
-bool valid_profile_generated_file_path(std::string_view path) noexcept;
 bool valid_output_path(std::string_view path) noexcept;
 bool valid_raster_source(const RasterSourceInput& input) noexcept;
 bool valid_palette_copies(const std::vector<PaletteBankCopy>& copies, bool alternate) noexcept;
@@ -124,10 +127,8 @@ class TableReader final {
     [[nodiscard]] bool array(std::string_view name, std::vector<const InputValue*>& output);
     // Record a range/bounds failure on an already-read field.
     void mark_invalid_field(std::string_view name);
-    [[nodiscard]] bool failed() const noexcept { return failed_field_ != nullptr || !shape_ok_; }
-    [[nodiscard]] std::string_view failed_field() const noexcept {
-        return failed_field_ == nullptr ? std::string_view{} : *failed_field_;
-    }
+    [[nodiscard]] bool failed() const noexcept { return has_failed_field_ || !shape_ok_; }
+    [[nodiscard]] std::string_view failed_field() const noexcept { return failed_field_; }
     [[nodiscard]] Result<std::monostate> result() const;
 
   private:
@@ -136,7 +137,8 @@ class TableReader final {
     const InputValue& value_;
     std::string_view context_;
     bool shape_ok_ = true;
-    const std::string_view* failed_field_ = nullptr;
+    std::string_view failed_field_{};
+    bool has_failed_field_ = false;
 };
 
 // The unique source-plan dependency result in an execution context.

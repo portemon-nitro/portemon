@@ -188,6 +188,94 @@ Result<File> decode_file(std::span<const std::byte> source,
     return Result<File>::success(std::move(file));
 }
 
+namespace {
+
+struct SrtPendingTarget final {
+    std::uint32_t index;
+    std::string name;
+    std::array<SrtChannelView, 5> channels;
+};
+
+Failure invalid_input_failure(std::string context) {
+    return Failure{Error{ErrorCode::invalid_input, std::move(context)}};
+}
+
+Result<SrtAnimation> decode_srt_entry(const codec::Reader& reader, std::size_t section_size,
+                                      const DictionaryEntry& entry) {
+    const codec::Reader entry_reader(entry.bytes);
+    const auto record_offset = entry_reader.u32le(0);
+    if (!record_offset)
+        return invalid_input_failure("NSBTA_RECORD_REFERENCE_OUT_OF_BOUNDS");
+    const std::size_t record = record_offset.value();
+    const auto frame_count = reader.u16le(record + 4U);
+    const auto target_count = reader.u8(record + 9U);
+    const auto target_offset = reader.u16le(record + 14U);
+    if (!frame_count || !target_count || !target_offset || frame_count.value() == 0)
+        return invalid_input_failure("NSBTA_RECORD_HEADER_OUT_OF_BOUNDS");
+    const std::size_t table = record + 8U + target_offset.value();
+    const auto stride = reader.u16le(table);
+    const auto name_offset = reader.u16le(table + 2U);
+    if (!stride || !name_offset || stride.value() < 40U)
+        return invalid_input_failure("NSBTA_TARGET_TABLE_OUT_OF_BOUNDS");
+    std::vector<SrtPendingTarget> pending;
+    pending.reserve(target_count.value());
+    std::vector<std::size_t> curve_offsets;
+    for (std::size_t index = 0; index < target_count.value(); ++index) {
+        const std::size_t target =
+            record + 12U + target_offset.value() + static_cast<std::size_t>(stride.value()) * index;
+        const auto name = reader.ascii(table + name_offset.value() + index * 16U, 16);
+        if (!name)
+            return invalid_input_failure("NSBTA_TARGET_NAME_OUT_OF_BOUNDS");
+        std::string target_name = name.value();
+        while (!target_name.empty() && target_name.back() == '\0')
+            target_name.pop_back();
+        std::array<SrtChannelView, 5> channels;
+        constexpr std::array<std::size_t, 5> channel_offsets{0, 8, 16, 24, 32};
+        for (std::size_t channel = 0; channel < channels.size(); ++channel) {
+            const auto decoded =
+                read_srt_channel(reader, record, target + channel_offsets[channel], channel == 2);
+            if (!decoded)
+                return invalid_input_failure(decoded.error().context);
+            channels[channel] = decoded.value();
+            if (!channels[channel].constant)
+                curve_offsets.push_back(channels[channel].key_offset);
+        }
+        pending.push_back(
+            SrtPendingTarget{static_cast<std::uint32_t>(index), std::move(target_name), channels});
+    }
+    std::sort(curve_offsets.begin(), curve_offsets.end());
+    curve_offsets.erase(std::unique(curve_offsets.begin(), curve_offsets.end()),
+                        curve_offsets.end());
+    SrtAnimation animation{entry.name, frame_count.value(), {}};
+    animation.targets.reserve(pending.size());
+    for (const SrtPendingTarget& target : pending) {
+        std::array<SrtChannel, 5> projected;
+        for (std::size_t channel_index = 0; channel_index < projected.size(); ++channel_index) {
+            const SrtChannelView& channel = target.channels[channel_index];
+            std::optional<std::size_t> next;
+            if (!channel.constant) {
+                const auto found = std::upper_bound(curve_offsets.begin(), curve_offsets.end(),
+                                                    channel.key_offset);
+                if (found != curve_offsets.end())
+                    next = *found;
+            }
+            auto value = project_srt_channel(reader, channel, section_size, next);
+            if (!value)
+                return invalid_input_failure(value.error().context);
+            projected[channel_index] = std::move(value).value();
+            if (const auto* curve = std::get_if<SrtCurve>(&projected[channel_index]);
+                curve && curve->limit != animation.frame_count)
+                return invalid_input_failure("NSBTA_CURVE_LIMIT_MISMATCH");
+        }
+        animation.targets.push_back(SrtTarget{target.index, target.name, std::move(projected[3]),
+                                              std::move(projected[4]), std::move(projected[2]),
+                                              std::move(projected[0]), std::move(projected[1])});
+    }
+    return Result<SrtAnimation>::success(std::move(animation));
+}
+
+} // namespace
+
 Result<std::vector<SrtAnimation>> decode_nsbta(std::span<const std::byte> source) {
     const auto file = decode_file(source, "BTA0");
     if (!file)
@@ -199,88 +287,304 @@ Result<std::vector<SrtAnimation>> decode_nsbta(std::span<const std::byte> source
     if (!dictionary)
         return malformed_srt(dictionary.error().context);
 
-    struct PendingTarget final {
-        std::uint32_t index;
-        std::string name;
-        std::array<SrtChannelView, 5> channels;
-    };
+    const codec::Reader reader(section->bytes);
     std::vector<SrtAnimation> animations;
     animations.reserve(dictionary.value().entries.size());
-    const codec::Reader reader(section->bytes);
     for (const DictionaryEntry& entry : dictionary.value().entries) {
-        const codec::Reader entry_reader(entry.bytes);
-        const auto record_offset = entry_reader.u32le(0);
-        if (!record_offset)
-            return malformed_srt("NSBTA_RECORD_REFERENCE_OUT_OF_BOUNDS");
-        const std::size_t record = record_offset.value();
-        const auto frame_count = reader.u16le(record + 4U);
-        const auto target_count = reader.u8(record + 9U);
-        const auto target_offset = reader.u16le(record + 14U);
-        if (!frame_count || !target_count || !target_offset || frame_count.value() == 0)
-            return malformed_srt("NSBTA_RECORD_HEADER_OUT_OF_BOUNDS");
-        const std::size_t table = record + 8U + target_offset.value();
-        const auto stride = reader.u16le(table);
-        const auto name_offset = reader.u16le(table + 2U);
-        if (!stride || !name_offset || stride.value() < 40U)
-            return malformed_srt("NSBTA_TARGET_TABLE_OUT_OF_BOUNDS");
-        std::vector<PendingTarget> pending;
-        pending.reserve(target_count.value());
-        std::vector<std::size_t> curve_offsets;
-        for (std::size_t index = 0; index < target_count.value(); ++index) {
-            const std::size_t target = record + 12U + target_offset.value() +
-                                       static_cast<std::size_t>(stride.value()) * index;
-            const auto name = reader.ascii(table + name_offset.value() + index * 16U, 16);
-            if (!name)
-                return malformed_srt("NSBTA_TARGET_NAME_OUT_OF_BOUNDS");
-            std::string target_name = name.value();
-            while (!target_name.empty() && target_name.back() == '\0')
-                target_name.pop_back();
-            std::array<SrtChannelView, 5> channels;
-            constexpr std::array<std::size_t, 5> channel_offsets{0, 8, 16, 24, 32};
-            for (std::size_t channel = 0; channel < channels.size(); ++channel) {
-                const auto decoded = read_srt_channel(
-                    reader, record, target + channel_offsets[channel], channel == 2);
-                if (!decoded)
-                    return malformed_srt(decoded.error().context);
-                channels[channel] = decoded.value();
-                if (!channels[channel].constant)
-                    curve_offsets.push_back(channels[channel].key_offset);
-            }
-            pending.push_back(
-                PendingTarget{static_cast<std::uint32_t>(index), std::move(target_name), channels});
-        }
-        std::sort(curve_offsets.begin(), curve_offsets.end());
-        curve_offsets.erase(std::unique(curve_offsets.begin(), curve_offsets.end()),
-                            curve_offsets.end());
-        SrtAnimation animation{entry.name, frame_count.value(), {}};
-        animation.targets.reserve(pending.size());
-        for (const PendingTarget& target : pending) {
-            std::array<SrtChannel, 5> projected;
-            for (std::size_t channel_index = 0; channel_index < projected.size(); ++channel_index) {
-                const SrtChannelView& channel = target.channels[channel_index];
-                std::optional<std::size_t> next;
-                if (!channel.constant) {
-                    const auto found = std::upper_bound(curve_offsets.begin(), curve_offsets.end(),
-                                                        channel.key_offset);
-                    if (found != curve_offsets.end())
-                        next = *found;
-                }
-                auto value = project_srt_channel(reader, channel, section->bytes.size(), next);
-                if (!value)
-                    return malformed_srt(value.error().context);
-                projected[channel_index] = std::move(value).value();
-                if (const auto* curve = std::get_if<SrtCurve>(&projected[channel_index]);
-                    curve && curve->limit != animation.frame_count)
-                    return malformed_srt("NSBTA_CURVE_LIMIT_MISMATCH");
-            }
-            animation.targets.push_back(SrtTarget{
-                target.index, target.name, std::move(projected[3]), std::move(projected[4]),
-                std::move(projected[2]), std::move(projected[0]), std::move(projected[1])});
-        }
-        animations.push_back(std::move(animation));
+        auto animation = decode_srt_entry(reader, section->bytes.size(), entry);
+        if (!animation)
+            return malformed_srt(animation.error().context);
+        animations.push_back(std::move(animation).value());
     }
     return Result<std::vector<SrtAnimation>>::success(std::move(animations));
 }
+
+namespace {
+
+struct NsbcaPendingCurve final {
+    std::size_t key_base;
+    std::uint8_t keys_per_value;
+    bool rotation;
+    JointChannel* channel;
+};
+
+struct NsbcaRecordHeader final {
+    std::size_t record;
+    std::uint16_t frame_count;
+    std::uint16_t target_count;
+    std::uint32_t animation_flags;
+    std::uint32_t rotation_offset;
+    std::uint32_t compressed_rotation_offset;
+};
+
+Result<NsbcaRecordHeader> read_nsbca_record(const codec::Reader& reader,
+                                            std::span<const std::byte> entry_bytes,
+                                            std::size_t section_size) {
+    const codec::Reader entry_reader(entry_bytes);
+    const auto offset = entry_reader.u32le(0);
+    if (!offset)
+        return Result<NsbcaRecordHeader>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_RECORD_REFERENCE_OUT_OF_BOUNDS"});
+    const std::size_t record = offset.value();
+    const auto magic = reader.ascii(record, 4);
+    const auto frame_count = reader.u16le(record + 4U);
+    const auto target_count = reader.u16le(record + 6U);
+    const auto animation_flags = reader.u32le(record + 8U);
+    const auto rotation_offset = reader.u32le(record + 12U);
+    const auto compressed_rotation_offset = reader.u32le(record + 16U);
+    if (!magic || magic.value() != std::string("J\0AC", 4) || !frame_count ||
+        frame_count.value() == 0 || !target_count || !animation_flags || !rotation_offset ||
+        !compressed_rotation_offset)
+        return Result<NsbcaRecordHeader>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_RECORD_HEADER_OUT_OF_BOUNDS"});
+    if (target_count.value() > 256U)
+        return Result<NsbcaRecordHeader>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_TARGET_COUNT_EXCEEDS_NODE_LIMIT"});
+    if (record > section_size)
+        return Result<NsbcaRecordHeader>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_RECORD_OUT_OF_BOUNDS"});
+    const auto target_offsets =
+        reader.bytes(record + 20U, static_cast<std::size_t>(target_count.value()) * 2U);
+    if (!target_offsets)
+        return Result<NsbcaRecordHeader>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_TARGET_TABLE_OUT_OF_BOUNDS"});
+    return Result<NsbcaRecordHeader>::success(NsbcaRecordHeader{
+        record, frame_count.value(), target_count.value(), animation_flags.value(),
+        rotation_offset.value(), compressed_rotation_offset.value()});
+}
+
+void note_nsbca_rotation(std::uint32_t value, std::optional<std::uint16_t>& highest_pivot,
+                         std::optional<std::uint16_t>& highest_compressed) {
+    const std::uint16_t index = static_cast<std::uint16_t>(value & 0x7fffU);
+    if ((value & 0x8000U) != 0)
+        highest_pivot = std::max(highest_pivot.value_or(0), index);
+    else
+        highest_compressed = std::max(highest_compressed.value_or(0), index);
+}
+
+bool read_nsbca_curve_channel(const codec::Reader& reader, std::size_t record, std::size_t& cursor,
+                              std::vector<NsbcaPendingCurve>& curves, std::uint8_t keys_per_value,
+                              bool rotation, JointChannel& channel) {
+    const auto flag = reader.u32le(cursor);
+    const auto curve_offset = reader.u32le(cursor + 4U);
+    if (!flag || !curve_offset)
+        return false;
+    const std::uint8_t rate = (flag.value() & 0x40000000U) != 0   ? 2U
+                              : (flag.value() & 0x80000000U) != 0 ? 4U
+                                                                  : 1U;
+    const std::uint32_t limit = (flag.value() >> 16U) & 0x1fffU;
+    channel.source = JointChannelSource::curve;
+    channel.curve =
+        JointCurve{rate, limit, (flag.value() & 0x20000000U) != 0 ? "fx16" : "fx32", {}};
+    curves.push_back(
+        NsbcaPendingCurve{record + curve_offset.value(), keys_per_value, rotation, &channel});
+    cursor += 8U;
+    return true;
+}
+
+Result<std::monostate> decode_nsbca_target(const codec::Reader& reader, std::size_t section_size,
+                                           std::size_t record, std::size_t target_index,
+                                           JointTarget& target,
+                                           std::vector<NsbcaPendingCurve>& curves,
+                                           std::optional<std::uint16_t>& highest_pivot,
+                                           std::optional<std::uint16_t>& highest_compressed) {
+    const auto fail = [](const char* context) {
+        return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    const auto target_relative = reader.u16le(record + 20U + target_index * 2U);
+    if (!target_relative || record > section_size ||
+        target_relative.value() > section_size - record)
+        return fail("NSBCA_TARGET_OFFSET_OUT_OF_BOUNDS");
+    const std::size_t target_at = record + target_relative.value();
+    const auto flags = reader.u32le(target_at);
+    if (!flags)
+        return fail("NSBCA_TARGET_FLAGS_OUT_OF_BOUNDS");
+    target.index = static_cast<std::uint32_t>(target_index);
+    target.node_index = static_cast<std::uint8_t>(flags.value() >> 24U);
+    target.flags = flags.value();
+    if ((flags.value() & 0x1U) != 0) {
+        for (JointChannel& channel : target.trans)
+            channel.source = JointChannelSource::identity;
+        target.rot.source = JointChannelSource::identity;
+        for (JointChannel& channel : target.scale)
+            channel.source = JointChannelSource::identity;
+        return Result<std::monostate>::success();
+    }
+    std::size_t cursor = target_at + 4U;
+    const auto trans_source = (flags.value() & 0x2U) != 0   ? JointChannelSource::identity
+                              : (flags.value() & 0x4U) != 0 ? JointChannelSource::model
+                                                            : JointChannelSource::curve;
+    for (std::size_t axis = 0; axis < target.trans.size(); ++axis) {
+        const std::uint32_t constant_bit = 0x8U << axis;
+        JointChannel& channel = target.trans[axis];
+        if (trans_source != JointChannelSource::curve) {
+            channel.source = trans_source;
+        } else if ((flags.value() & constant_bit) != 0) {
+            const auto value = reader.u32le(cursor);
+            if (!value)
+                return fail("NSBCA_TRANS_CONSTANT_OUT_OF_BOUNDS");
+            channel = JointChannel{JointChannelSource::constant, value.value(), 0, std::nullopt};
+            cursor += 4U;
+        } else if (!read_nsbca_curve_channel(reader, record, cursor, curves, 1, false, channel)) {
+            return fail("NSBCA_TRANS_CURVE_OUT_OF_BOUNDS");
+        }
+    }
+
+    JointChannel& rotation = target.rot;
+    if ((flags.value() & 0x40U) != 0)
+        rotation.source = JointChannelSource::identity;
+    else if ((flags.value() & 0x80U) != 0)
+        rotation.source = JointChannelSource::model;
+    else if ((flags.value() & 0x100U) != 0) {
+        const auto value = reader.u32le(cursor);
+        if (!value)
+            return fail("NSBCA_ROT_CONSTANT_OUT_OF_BOUNDS");
+        rotation = JointChannel{JointChannelSource::constant, value.value(), 0, std::nullopt};
+        note_nsbca_rotation(value.value(), highest_pivot, highest_compressed);
+        cursor += 4U;
+    } else if (!read_nsbca_curve_channel(reader, record, cursor, curves, 1, true, rotation)) {
+        return fail("NSBCA_ROT_CURVE_OUT_OF_BOUNDS");
+    }
+
+    const auto scale_source = (flags.value() & 0x200U) != 0   ? JointChannelSource::identity
+                              : (flags.value() & 0x400U) != 0 ? JointChannelSource::model
+                                                              : JointChannelSource::curve;
+    for (std::size_t axis = 0; axis < target.scale.size(); ++axis) {
+        const std::uint32_t constant_bit = 0x800U << axis;
+        JointChannel& channel = target.scale[axis];
+        if (scale_source != JointChannelSource::curve) {
+            channel.source = scale_source;
+        } else if ((flags.value() & constant_bit) != 0) {
+            const auto value = reader.u32le(cursor);
+            const auto inverse = reader.u32le(cursor + 4U);
+            if (!value || !inverse)
+                return fail("NSBCA_SCALE_CONSTANT_OUT_OF_BOUNDS");
+            channel = JointChannel{JointChannelSource::constant, value.value(), inverse.value(),
+                                   std::nullopt};
+            cursor += 8U;
+        } else if (!read_nsbca_curve_channel(reader, record, cursor, curves, 2, false, channel)) {
+            return fail("NSBCA_SCALE_CURVE_OUT_OF_BOUNDS");
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
+std::optional<Result<std::monostate>> read_nsbca_key_value(const codec::Reader& reader,
+                                                           std::size_t at, std::size_t word_size,
+                                                           bool rotation, std::int64_t& value) {
+    if (word_size == 2U) {
+        const auto word = reader.u16le(at);
+        if (!word)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "NSBCA_CURVE_KEYS_OUT_OF_BOUNDS"});
+        value = rotation
+                    ? static_cast<std::int64_t>(word.value())
+                    : (word.value() <= 0x7fffU ? word.value()
+                                               : static_cast<std::int32_t>(word.value()) - 0x10000);
+        return std::nullopt;
+    }
+    const auto word = reader.u32le(at);
+    if (!word)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "NSBCA_CURVE_KEYS_OUT_OF_BOUNDS"});
+    value = word.value();
+    return std::nullopt;
+}
+
+Result<std::monostate> fill_nsbca_curves(const codec::Reader& reader, std::size_t section_size,
+                                         const std::vector<NsbcaPendingCurve>& curves,
+                                         std::uint16_t frame_count, std::size_t& decoded_elements,
+                                         std::optional<std::uint16_t>& highest_pivot,
+                                         std::optional<std::uint16_t>& highest_compressed) {
+    const auto fail = [](const char* context) {
+        return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    constexpr std::size_t max_decoded_elements = 1U << 20;
+    std::vector<std::size_t> key_bases;
+    key_bases.reserve(curves.size());
+    for (const NsbcaPendingCurve& curve : curves)
+        key_bases.push_back(curve.key_base);
+    std::sort(key_bases.begin(), key_bases.end());
+    key_bases.erase(std::unique(key_bases.begin(), key_bases.end()), key_bases.end());
+    for (const NsbcaPendingCurve& pending : curves) {
+        if (!pending.channel->curve)
+            return fail("NSBCA_CURVE_LIMIT_MISMATCH");
+        JointCurve& curve = *pending.channel->curve;
+        if (curve.limit == 0 || curve.limit != frame_count)
+            return fail("NSBCA_CURVE_LIMIT_MISMATCH");
+        const auto next = std::upper_bound(key_bases.begin(), key_bases.end(), pending.key_base);
+        const std::size_t end = next == key_bases.end() ? section_size : *next;
+        if (pending.key_base > end)
+            return fail("NSBCA_CURVE_KEYS_OUT_OF_BOUNDS");
+        const std::size_t word_size = !pending.rotation && curve.storage == "fx16" ? 2U
+                                      : pending.rotation                           ? 2U
+                                                                                   : 4U;
+        const std::size_t stride = word_size * pending.keys_per_value;
+        const std::size_t count =
+            std::min<std::size_t>(curve.limit, (end - pending.key_base) / stride);
+        curve.keys.reserve(count);
+        for (std::size_t key_index = 0; key_index < count; ++key_index) {
+            std::vector<std::int64_t> key;
+            key.reserve(pending.keys_per_value);
+            for (std::size_t value_index = 0; value_index < pending.keys_per_value; ++value_index) {
+                key.push_back(0);
+                const std::size_t at =
+                    pending.key_base + key_index * stride + value_index * word_size;
+                if (auto failed =
+                        read_nsbca_key_value(reader, at, word_size, pending.rotation, key.back()))
+                    return *failed;
+            }
+            if (pending.rotation)
+                note_nsbca_rotation(static_cast<std::uint32_t>(key.front()), highest_pivot,
+                                    highest_compressed);
+            decoded_elements += key.size();
+            if (decoded_elements > max_decoded_elements)
+                return fail("NSBCA_DECODED_ELEMENTS_EXCEED_LIMIT");
+            curve.keys.push_back(std::move(key));
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate>
+read_nsbca_rotation_tables(const codec::Reader& reader, const NsbcaRecordHeader& header,
+                           JointAnimation& animation,
+                           const std::optional<std::uint16_t>& highest_pivot,
+                           const std::optional<std::uint16_t>& highest_compressed) {
+    const auto fail = [](const char* context) {
+        return Result<std::monostate>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    if (highest_pivot) {
+        animation.rot_data.reserve(static_cast<std::size_t>(*highest_pivot) + 1U);
+        for (std::size_t index = 0; index <= *highest_pivot; ++index) {
+            const std::size_t at = header.record + header.rotation_offset + index * 6U;
+            const auto control = reader.u16le(at);
+            const auto a = reader.u16le(at + 2U);
+            const auto b = reader.u16le(at + 4U);
+            if (!control || !a || !b)
+                return fail("NSBCA_ROTATION_TABLE_OUT_OF_BOUNDS");
+            animation.rot_data.push_back({control.value(), static_cast<std::int16_t>(a.value()),
+                                          static_cast<std::int16_t>(b.value())});
+        }
+    }
+    if (highest_compressed) {
+        animation.pivot_data.reserve(static_cast<std::size_t>(*highest_compressed) + 1U);
+        for (std::size_t index = 0; index <= *highest_compressed; ++index) {
+            std::array<std::int16_t, 5> values{};
+            for (std::size_t value_index = 0; value_index < values.size(); ++value_index) {
+                const auto value = reader.u16le(header.record + header.compressed_rotation_offset +
+                                                index * 10U + value_index * 2U);
+                if (!value)
+                    return fail("NSBCA_PIVOT_TABLE_OUT_OF_BOUNDS");
+                values[value_index] = static_cast<std::int16_t>(value.value());
+            }
+            animation.pivot_data.push_back(values);
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
+} // namespace
 
 Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> source) {
     const auto file = decode_file(source, "BCA0");
@@ -293,242 +597,40 @@ Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> sour
     if (!dictionary)
         return malformed_jnt(dictionary.error().context);
 
-    struct PendingCurve final {
-        std::size_t key_base;
-        std::uint8_t keys_per_value;
-        bool rotation;
-        JointChannel* channel;
-    };
     const codec::Reader reader(section->bytes);
     // Decoded-element budget: aliased records may repeat one key block
     // per target, so file size alone does not bound the output.
-    constexpr std::size_t max_decoded_elements = 1U << 20;
     std::size_t decoded_elements = 0;
     std::vector<JointAnimation> animations;
     animations.reserve(dictionary.value().entries.size());
     for (const DictionaryEntry& entry : dictionary.value().entries) {
-        const codec::Reader entry_reader(entry.bytes);
-        const auto offset = entry_reader.u32le(0);
-        if (!offset)
-            return malformed_jnt("NSBCA_RECORD_REFERENCE_OUT_OF_BOUNDS");
-        const std::size_t record = offset.value();
-        const auto magic = reader.ascii(record, 4);
-        const auto frame_count = reader.u16le(record + 4U);
-        const auto target_count = reader.u16le(record + 6U);
-        const auto animation_flags = reader.u32le(record + 8U);
-        const auto rotation_offset = reader.u32le(record + 12U);
-        const auto compressed_rotation_offset = reader.u32le(record + 16U);
-        if (!magic || magic.value() != std::string("J\0AC", 4) || !frame_count ||
-            frame_count.value() == 0 || !target_count || !animation_flags || !rotation_offset ||
-            !compressed_rotation_offset)
-            return malformed_jnt("NSBCA_RECORD_HEADER_OUT_OF_BOUNDS");
-        if (target_count.value() > 256U)
-            return malformed_jnt("NSBCA_TARGET_COUNT_EXCEEDS_NODE_LIMIT");
-        if (record > section->bytes.size())
-            return malformed_jnt("NSBCA_RECORD_OUT_OF_BOUNDS");
-        const auto target_offsets =
-            reader.bytes(record + 20U, static_cast<std::size_t>(target_count.value()) * 2U);
-        if (!target_offsets)
-            return malformed_jnt("NSBCA_TARGET_TABLE_OUT_OF_BOUNDS");
-
-        JointAnimation animation{entry.name, frame_count.value(), animation_flags.value(), {}, {},
-                                 {}};
-        animation.targets.reserve(target_count.value());
-        std::vector<PendingCurve> curves;
+        const auto header = read_nsbca_record(reader, entry.bytes, section->bytes.size());
+        if (!header)
+            return malformed_jnt(header.error().context);
+        JointAnimation animation{
+            entry.name, header.value().frame_count, header.value().animation_flags, {}, {}, {}};
+        animation.targets.reserve(header.value().target_count);
+        std::vector<NsbcaPendingCurve> curves;
         std::optional<std::uint16_t> highest_pivot;
         std::optional<std::uint16_t> highest_compressed;
-        const auto note_rotation = [&](std::uint32_t value) {
-            const std::uint16_t index = static_cast<std::uint16_t>(value & 0x7fffU);
-            if ((value & 0x8000U) != 0)
-                highest_pivot = std::max(highest_pivot.value_or(0), index);
-            else
-                highest_compressed = std::max(highest_compressed.value_or(0), index);
-        };
-
-        for (std::size_t target_index = 0; target_index < target_count.value(); ++target_index) {
-            const auto target_relative = reader.u16le(record + 20U + target_index * 2U);
-            if (!target_relative || record > section->bytes.size() ||
-                target_relative.value() > section->bytes.size() - record)
-                return malformed_jnt("NSBCA_TARGET_OFFSET_OUT_OF_BOUNDS");
-            const std::size_t target_at = record + target_relative.value();
-            const auto flags = reader.u32le(target_at);
-            if (!flags)
-                return malformed_jnt("NSBCA_TARGET_FLAGS_OUT_OF_BOUNDS");
+        for (std::size_t target_index = 0; target_index < header.value().target_count;
+             ++target_index) {
             animation.targets.emplace_back();
-            JointTarget& target = animation.targets.back();
-            target.index = static_cast<std::uint32_t>(target_index);
-            target.node_index = static_cast<std::uint8_t>(flags.value() >> 24U);
-            target.flags = flags.value();
-            if ((flags.value() & 0x1U) != 0) {
-                for (JointChannel& channel : target.trans)
-                    channel.source = JointChannelSource::identity;
-                target.rot.source = JointChannelSource::identity;
-                for (JointChannel& channel : target.scale)
-                    channel.source = JointChannelSource::identity;
-                continue;
-            }
-            std::size_t cursor = target_at + 4U;
-            const auto curve_channel = [&](std::uint8_t keys_per_value, bool rotation,
-                                           JointChannel& channel) -> bool {
-                const auto flag = reader.u32le(cursor);
-                const auto curve_offset = reader.u32le(cursor + 4U);
-                if (!flag || !curve_offset)
-                    return false;
-                const std::uint8_t rate = (flag.value() & 0x40000000U) != 0   ? 2U
-                                          : (flag.value() & 0x80000000U) != 0 ? 4U
-                                                                              : 1U;
-                const std::uint32_t limit = (flag.value() >> 16U) & 0x1fffU;
-                channel.source = JointChannelSource::curve;
-                channel.curve = JointCurve{
-                    rate, limit, (flag.value() & 0x20000000U) != 0 ? "fx16" : "fx32", {}};
-                curves.push_back(PendingCurve{record + curve_offset.value(), keys_per_value,
-                                              rotation, &channel});
-                cursor += 8U;
-                return true;
-            };
-            const auto trans_source = (flags.value() & 0x2U) != 0   ? JointChannelSource::identity
-                                      : (flags.value() & 0x4U) != 0 ? JointChannelSource::model
-                                                                    : JointChannelSource::curve;
-            for (std::size_t axis = 0; axis < target.trans.size(); ++axis) {
-                const std::uint32_t constant_bit = 0x8U << axis;
-                JointChannel& channel = target.trans[axis];
-                if (trans_source != JointChannelSource::curve) {
-                    channel.source = trans_source;
-                } else if ((flags.value() & constant_bit) != 0) {
-                    const auto value = reader.u32le(cursor);
-                    if (!value)
-                        return malformed_jnt("NSBCA_TRANS_CONSTANT_OUT_OF_BOUNDS");
-                    channel =
-                        JointChannel{JointChannelSource::constant, value.value(), 0, std::nullopt};
-                    cursor += 4U;
-                } else if (!curve_channel(1, false, channel)) {
-                    return malformed_jnt("NSBCA_TRANS_CURVE_OUT_OF_BOUNDS");
-                }
-            }
-
-            JointChannel& rotation = target.rot;
-            if ((flags.value() & 0x40U) != 0)
-                rotation.source = JointChannelSource::identity;
-            else if ((flags.value() & 0x80U) != 0)
-                rotation.source = JointChannelSource::model;
-            else if ((flags.value() & 0x100U) != 0) {
-                const auto value = reader.u32le(cursor);
-                if (!value)
-                    return malformed_jnt("NSBCA_ROT_CONSTANT_OUT_OF_BOUNDS");
-                rotation =
-                    JointChannel{JointChannelSource::constant, value.value(), 0, std::nullopt};
-                note_rotation(value.value());
-                cursor += 4U;
-            } else if (!curve_channel(1, true, rotation)) {
-                return malformed_jnt("NSBCA_ROT_CURVE_OUT_OF_BOUNDS");
-            }
-
-            const auto scale_source = (flags.value() & 0x200U) != 0   ? JointChannelSource::identity
-                                      : (flags.value() & 0x400U) != 0 ? JointChannelSource::model
-                                                                      : JointChannelSource::curve;
-            for (std::size_t axis = 0; axis < target.scale.size(); ++axis) {
-                const std::uint32_t constant_bit = 0x800U << axis;
-                JointChannel& channel = target.scale[axis];
-                if (scale_source != JointChannelSource::curve) {
-                    channel.source = scale_source;
-                } else if ((flags.value() & constant_bit) != 0) {
-                    const auto value = reader.u32le(cursor);
-                    const auto inverse = reader.u32le(cursor + 4U);
-                    if (!value || !inverse)
-                        return malformed_jnt("NSBCA_SCALE_CONSTANT_OUT_OF_BOUNDS");
-                    channel = JointChannel{JointChannelSource::constant, value.value(),
-                                           inverse.value(), std::nullopt};
-                    cursor += 8U;
-                } else if (!curve_channel(2, false, channel)) {
-                    return malformed_jnt("NSBCA_SCALE_CURVE_OUT_OF_BOUNDS");
-                }
-            }
+            if (auto decoded = decode_nsbca_target(
+                    reader, section->bytes.size(), header.value().record, target_index,
+                    animation.targets.back(), curves, highest_pivot, highest_compressed);
+                !decoded)
+                return malformed_jnt(decoded.error().context);
         }
-
-        std::vector<std::size_t> key_bases;
-        key_bases.reserve(curves.size());
-        for (const PendingCurve& curve : curves)
-            key_bases.push_back(curve.key_base);
-        std::sort(key_bases.begin(), key_bases.end());
-        key_bases.erase(std::unique(key_bases.begin(), key_bases.end()), key_bases.end());
-        for (const PendingCurve& pending : curves) {
-            JointCurve& curve = *pending.channel->curve;
-            if (curve.limit == 0 || curve.limit != animation.frame_count)
-                return malformed_jnt("NSBCA_CURVE_LIMIT_MISMATCH");
-            const auto next =
-                std::upper_bound(key_bases.begin(), key_bases.end(), pending.key_base);
-            const std::size_t end = next == key_bases.end() ? section->bytes.size() : *next;
-            if (pending.key_base > end)
-                return malformed_jnt("NSBCA_CURVE_KEYS_OUT_OF_BOUNDS");
-            const bool fx16_storage = !pending.rotation && curve.storage == "fx16";
-            const std::size_t word_size = fx16_storage ? 2U : pending.rotation ? 2U : 4U;
-            const std::size_t stride = word_size * pending.keys_per_value;
-            const std::size_t available = end - pending.key_base;
-            const std::size_t count = std::min<std::size_t>(curve.limit, available / stride);
-            curve.keys.reserve(count);
-            for (std::size_t key_index = 0; key_index < count; ++key_index) {
-                std::vector<std::int64_t> key;
-                key.reserve(pending.keys_per_value);
-                for (std::size_t value_index = 0; value_index < pending.keys_per_value;
-                     ++value_index) {
-                    const std::size_t at =
-                        pending.key_base + key_index * stride + value_index * word_size;
-                    if (word_size == 2U) {
-                        const auto word = reader.u16le(at);
-                        if (!word)
-                            return malformed_jnt("NSBCA_CURVE_KEYS_OUT_OF_BOUNDS");
-                        if (pending.rotation)
-                            key.push_back(word.value());
-                        else
-                            key.push_back(word.value() <= 0x7fffU
-                                              ? word.value()
-                                              : static_cast<std::int32_t>(word.value()) - 0x10000);
-                    } else {
-                        const auto word = reader.u32le(at);
-                        if (!word)
-                            return malformed_jnt("NSBCA_CURVE_KEYS_OUT_OF_BOUNDS");
-                        key.push_back(word.value());
-                    }
-                }
-                if (pending.rotation)
-                    note_rotation(static_cast<std::uint32_t>(key.front()));
-                decoded_elements += key.size();
-                if (decoded_elements > max_decoded_elements)
-                    return malformed_jnt("NSBCA_DECODED_ELEMENTS_EXCEED_LIMIT");
-                curve.keys.push_back(std::move(key));
-            }
-        }
-
-        if (highest_pivot) {
-            animation.rot_data.reserve(static_cast<std::size_t>(*highest_pivot) + 1U);
-            for (std::size_t index = 0; index <= *highest_pivot; ++index) {
-                const std::size_t at = record + rotation_offset.value() + index * 6U;
-                const auto control = reader.u16le(at);
-                const auto a = reader.u16le(at + 2U);
-                const auto b = reader.u16le(at + 4U);
-                if (!control || !a || !b)
-                    return malformed_jnt("NSBCA_ROTATION_TABLE_OUT_OF_BOUNDS");
-                const auto signed_word = [](std::uint16_t value) {
-                    return static_cast<std::int16_t>(value);
-                };
-                animation.rot_data.push_back(
-                    {control.value(), signed_word(a.value()), signed_word(b.value())});
-            }
-        }
-        if (highest_compressed) {
-            animation.pivot_data.reserve(static_cast<std::size_t>(*highest_compressed) + 1U);
-            for (std::size_t index = 0; index <= *highest_compressed; ++index) {
-                std::array<std::int16_t, 5> values{};
-                for (std::size_t value_index = 0; value_index < values.size(); ++value_index) {
-                    const auto value = reader.u16le(record + compressed_rotation_offset.value() +
-                                                    index * 10U + value_index * 2U);
-                    if (!value)
-                        return malformed_jnt("NSBCA_PIVOT_TABLE_OUT_OF_BOUNDS");
-                    values[value_index] = static_cast<std::int16_t>(value.value());
-                }
-                animation.pivot_data.push_back(values);
-            }
-        }
+        if (auto filled =
+                fill_nsbca_curves(reader, section->bytes.size(), curves, header.value().frame_count,
+                                  decoded_elements, highest_pivot, highest_compressed);
+            !filled)
+            return malformed_jnt(filled.error().context);
+        if (auto tables = read_nsbca_rotation_tables(reader, header.value(), animation,
+                                                     highest_pivot, highest_compressed);
+            !tables)
+            return malformed_jnt(tables.error().context);
         animations.push_back(std::move(animation));
     }
     return Result<std::vector<JointAnimation>>::success(std::move(animations));
@@ -631,6 +733,126 @@ Result<std::vector<PatternAnimation>> decode_nsbtp(std::span<const std::byte> so
     return Result<std::vector<PatternAnimation>>::success(std::move(animations));
 }
 
+namespace {
+
+struct NsbmaPendingChannel final {
+    std::uint32_t flag;
+    bool alpha;
+};
+
+struct NsbmaPendingTarget final {
+    std::uint32_t index;
+    std::string name;
+    std::array<NsbmaPendingChannel, 5> channels;
+};
+
+Result<MaterialChannel> project_nsbma_channel(const codec::Reader& reader, std::size_t record,
+                                              std::size_t section_size,
+                                              const std::vector<std::size_t>& curve_bases,
+                                              const NsbmaPendingChannel& channel) {
+    const std::uint32_t flag = channel.flag;
+    const bool constant = (flag & 0x20000000U) != 0;
+    const std::uint32_t offset_or_value = flag & 0xffffU;
+    const std::uint8_t rate = (flag & 0x40000000U) != 0 ? 2U : (flag & 0x80000000U) != 0 ? 4U : 1U;
+    const std::uint16_t limit = static_cast<std::uint16_t>((flag >> 16U) & 0x1fffU);
+    MaterialChannel projected{constant ? MaterialChannelSource::constant
+                                       : MaterialChannelSource::curve,
+                              static_cast<std::uint16_t>(offset_or_value),
+                              limit,
+                              rate,
+                              channel.alpha,
+                              {}};
+    if (constant)
+        return Result<MaterialChannel>::success(std::move(projected));
+    if (offset_or_value == 0)
+        return invalid_input_failure("NSBMA_COMPILE_ABSENT_CHANNEL");
+    const std::size_t base = record + offset_or_value;
+    const auto next = std::upper_bound(curve_bases.begin(), curve_bases.end(), base);
+    const std::size_t bound =
+        next == curve_bases.end() ? section_size : std::min(section_size, *next);
+    if (base > bound)
+        return invalid_input_failure("NSBMA_CURVE_KEYS_OUT_OF_BOUNDS");
+    const std::size_t stride_bytes = channel.alpha ? 1U : 2U;
+    const std::size_t count = std::min<std::size_t>(limit, (bound - base) / stride_bytes);
+    projected.keys.reserve(count);
+    for (std::size_t key_index = 0; key_index < count; ++key_index) {
+        if (channel.alpha) {
+            const auto key = reader.u8(base + key_index);
+            if (key)
+                projected.keys.push_back(key.value());
+        } else {
+            const auto key = reader.u16le(base + key_index * 2U);
+            if (key)
+                projected.keys.push_back(key.value());
+        }
+    }
+    return Result<MaterialChannel>::success(std::move(projected));
+}
+
+Result<MaterialAnimation> decode_nsbma_entry(const codec::Reader& reader, std::size_t section_size,
+                                             const DictionaryEntry& entry) {
+    const codec::Reader entry_reader(entry.bytes);
+    const auto record_offset = entry_reader.u32le(0);
+    if (!record_offset)
+        return invalid_input_failure("NSBMA_RECORD_REFERENCE_OUT_OF_BOUNDS");
+    const std::size_t record = record_offset.value();
+    const auto frame_count = reader.u16le(record + 4U);
+    const auto target_count = reader.u8(record + 9U);
+    const auto target_offset = reader.u16le(record + 14U);
+    if (!frame_count || frame_count.value() == 0 || !target_count || !target_offset)
+        return invalid_input_failure("NSBMA_RECORD_HEADER_OUT_OF_BOUNDS");
+    const std::size_t table = record + 8U + target_offset.value();
+    const auto stride = reader.u16le(table);
+    const auto names_offset = reader.u16le(table + 2U);
+    if (!stride || !names_offset || stride.value() < 20U)
+        return invalid_input_failure("NSBMA_TARGET_TABLE_OUT_OF_BOUNDS");
+
+    std::vector<NsbmaPendingTarget> pending;
+    pending.reserve(target_count.value());
+    std::vector<std::size_t> curve_bases;
+    for (std::size_t index = 0; index < target_count.value(); ++index) {
+        const std::size_t target_record =
+            record + 0x0cU + target_offset.value() + stride.value() * index;
+        const auto target_name = reader.ascii(table + names_offset.value() + index * 16U, 16U);
+        if (!target_name)
+            return invalid_input_failure("NSBMA_TARGET_NAME_OUT_OF_BOUNDS");
+        std::string name = target_name.value();
+        if (const std::size_t terminator = name.find('\0'); terminator != std::string::npos)
+            name.resize(terminator);
+        NsbmaPendingTarget target{static_cast<std::uint32_t>(index), std::move(name), {}};
+        for (std::size_t channel = 0; channel < target.channels.size(); ++channel) {
+            const auto flag = reader.u32le(target_record + channel * 4U);
+            if (!flag)
+                return invalid_input_failure("NSBMA_TARGET_RECORD_OUT_OF_BOUNDS");
+            target.channels[channel] = NsbmaPendingChannel{flag.value(), channel == 4U};
+            if ((flag.value() & 0x20000000U) == 0)
+                curve_bases.push_back(record + (flag.value() & 0xffffU));
+        }
+        pending.push_back(std::move(target));
+    }
+    std::sort(curve_bases.begin(), curve_bases.end());
+    curve_bases.erase(std::unique(curve_bases.begin(), curve_bases.end()), curve_bases.end());
+
+    MaterialAnimation animation{entry.name, frame_count.value(), {}};
+    animation.targets.reserve(pending.size());
+    for (NsbmaPendingTarget& source_target : pending) {
+        MaterialTarget target{source_target.index, std::move(source_target.name), {}};
+        for (std::size_t channel_index = 0; channel_index < source_target.channels.size();
+             ++channel_index) {
+            const NsbmaPendingChannel channel = source_target.channels[channel_index];
+            auto projected =
+                project_nsbma_channel(reader, record, section_size, curve_bases, channel);
+            if (!projected)
+                return invalid_input_failure(projected.error().context);
+            target.channels[channel_index] = std::move(projected).value();
+        }
+        animation.targets.push_back(std::move(target));
+    }
+    return Result<MaterialAnimation>::success(std::move(animation));
+}
+
+} // namespace
+
 Result<std::vector<MaterialAnimation>> decode_nsbma(std::span<const std::byte> source) {
     const auto file = decode_file(source, "BMA0");
     if (!file)
@@ -642,116 +864,14 @@ Result<std::vector<MaterialAnimation>> decode_nsbma(std::span<const std::byte> s
     if (!dictionary)
         return malformed_material(dictionary.error().context);
 
-    struct PendingChannel final {
-        std::uint32_t flag;
-        bool alpha;
-    };
-    struct PendingTarget final {
-        std::uint32_t index;
-        std::string name;
-        std::array<PendingChannel, 5> channels;
-    };
     const codec::Reader reader(section->bytes);
     std::vector<MaterialAnimation> animations;
     animations.reserve(dictionary.value().entries.size());
     for (const DictionaryEntry& entry : dictionary.value().entries) {
-        const codec::Reader entry_reader(entry.bytes);
-        const auto record_offset = entry_reader.u32le(0);
-        if (!record_offset)
-            return malformed_material("NSBMA_RECORD_REFERENCE_OUT_OF_BOUNDS");
-        const std::size_t record = record_offset.value();
-        const auto frame_count = reader.u16le(record + 4U);
-        const auto target_count = reader.u8(record + 9U);
-        const auto target_offset = reader.u16le(record + 14U);
-        if (!frame_count || frame_count.value() == 0 || !target_count || !target_offset)
-            return malformed_material("NSBMA_RECORD_HEADER_OUT_OF_BOUNDS");
-        const std::size_t table = record + 8U + target_offset.value();
-        const auto stride = reader.u16le(table);
-        const auto names_offset = reader.u16le(table + 2U);
-        if (!stride || !names_offset || stride.value() < 20U)
-            return malformed_material("NSBMA_TARGET_TABLE_OUT_OF_BOUNDS");
-
-        std::vector<PendingTarget> pending;
-        pending.reserve(target_count.value());
-        std::vector<std::size_t> curve_bases;
-        for (std::size_t index = 0; index < target_count.value(); ++index) {
-            const std::size_t target_record =
-                record + 0x0cU + target_offset.value() + stride.value() * index;
-            const auto target_name = reader.ascii(table + names_offset.value() + index * 16U, 16U);
-            if (!target_name)
-                return malformed_material("NSBMA_TARGET_NAME_OUT_OF_BOUNDS");
-            std::string name = target_name.value();
-            if (const std::size_t terminator = name.find('\0'); terminator != std::string::npos)
-                name.resize(terminator);
-            PendingTarget target{static_cast<std::uint32_t>(index), std::move(name), {}};
-            for (std::size_t channel = 0; channel < target.channels.size(); ++channel) {
-                const auto flag = reader.u32le(target_record + channel * 4U);
-                if (!flag)
-                    return malformed_material("NSBMA_TARGET_RECORD_OUT_OF_BOUNDS");
-                target.channels[channel] = PendingChannel{flag.value(), channel == 4U};
-                if ((flag.value() & 0x20000000U) == 0)
-                    curve_bases.push_back(record + (flag.value() & 0xffffU));
-            }
-            pending.push_back(std::move(target));
-        }
-        std::sort(curve_bases.begin(), curve_bases.end());
-        curve_bases.erase(std::unique(curve_bases.begin(), curve_bases.end()), curve_bases.end());
-
-        MaterialAnimation animation{entry.name, frame_count.value(), {}};
-        animation.targets.reserve(pending.size());
-        for (PendingTarget& source_target : pending) {
-            MaterialTarget target{source_target.index, std::move(source_target.name), {}};
-            for (std::size_t channel_index = 0; channel_index < source_target.channels.size();
-                 ++channel_index) {
-                const PendingChannel channel = source_target.channels[channel_index];
-                const std::uint32_t flag = channel.flag;
-                const bool constant = (flag & 0x20000000U) != 0;
-                const std::uint32_t offset_or_value = flag & 0xffffU;
-                const std::uint8_t rate = (flag & 0x40000000U) != 0   ? 2U
-                                          : (flag & 0x80000000U) != 0 ? 4U
-                                                                      : 1U;
-                const std::uint16_t limit = static_cast<std::uint16_t>((flag >> 16U) & 0x1fffU);
-                MaterialChannel projected{constant ? MaterialChannelSource::constant
-                                                   : MaterialChannelSource::curve,
-                                          static_cast<std::uint16_t>(offset_or_value),
-                                          limit,
-                                          rate,
-                                          channel.alpha,
-                                          {}};
-                if (!constant) {
-                    if (offset_or_value == 0)
-                        return malformed_material("NSBMA_COMPILE_ABSENT_CHANNEL");
-                    const std::size_t base = record + offset_or_value;
-                    const auto next =
-                        std::upper_bound(curve_bases.begin(), curve_bases.end(), base);
-                    const std::size_t bound = next == curve_bases.end()
-                                                  ? section->bytes.size()
-                                                  : std::min(section->bytes.size(), *next);
-                    if (base > bound)
-                        return malformed_material("NSBMA_CURVE_KEYS_OUT_OF_BOUNDS");
-                    const std::size_t stride_bytes = channel.alpha ? 1U : 2U;
-                    const std::size_t available = (bound - base) / stride_bytes;
-                    const std::size_t count = std::min<std::size_t>(limit, available);
-                    projected.keys.reserve(count);
-                    for (std::size_t key_index = 0; key_index < count; ++key_index) {
-                        if (channel.alpha) {
-                            const auto key = reader.u8(base + key_index);
-                            if (!key)
-                                return malformed_material("NSBMA_CURVE_KEYS_OUT_OF_BOUNDS");
-                            projected.keys.push_back(key.value());
-                        } else {
-                            const auto key = reader.u16le(base + key_index * 2U);
-                            if (!key)
-                                return malformed_material("NSBMA_CURVE_KEYS_OUT_OF_BOUNDS");
-                            projected.keys.push_back(key.value());
-                        }
-                    }
-                }
-                target.channels[channel_index] = std::move(projected);
-            }
-            animation.targets.push_back(std::move(target));
-        }
-        animations.push_back(std::move(animation));
+        auto animation = decode_nsbma_entry(reader, section->bytes.size(), entry);
+        if (!animation)
+            return malformed_material(animation.error().context);
+        animations.push_back(std::move(animation).value());
     }
     return Result<std::vector<MaterialAnimation>>::success(std::move(animations));
 }
@@ -923,6 +1043,122 @@ Result<ModelHeaderInfo> decode_model_header_info(const ModelReference& model) {
                         shape_offset.value(), envelope_offset.value(), model_info});
 }
 
+namespace {
+
+std::optional<Result<Node>> decode_node_rotation(const codec::Reader& reader, Node& node,
+                                                 std::uint16_t flags, std::uint16_t reserved,
+                                                 std::size_t& cursor) {
+    if ((flags & 0x0008U) != 0) {
+        const auto a_raw = reader.u16le(cursor);
+        const auto b_raw = reader.u16le(cursor + 2U);
+        const std::size_t pivot = (flags >> 4U) & 0x0fU;
+        if (!a_raw || !b_raw || pivot > 8U)
+            return Result<Node>::failure(
+                Error{ErrorCode::invalid_input, "NSBMD_NODE_PIVOT_INVALID_OR_OUT_OF_BOUNDS"});
+        constexpr std::array<std::array<std::size_t, 4>, 9> pivot_util{{
+            {{4, 5, 7, 8}},
+            {{3, 5, 6, 8}},
+            {{3, 4, 6, 7}},
+            {{1, 2, 7, 8}},
+            {{0, 2, 6, 8}},
+            {{0, 1, 6, 7}},
+            {{1, 2, 4, 5}},
+            {{0, 2, 3, 5}},
+            {{0, 1, 3, 4}},
+        }};
+        node.rotation.fill(0.0F);
+        node.rotation[pivot] = (flags & 0x0100U) != 0 ? -1.0F : 1.0F;
+        const auto& positions = pivot_util[pivot];
+        const float a = fx16(a_raw.value());
+        const float b = fx16(b_raw.value());
+        node.rotation[positions[0]] = a;
+        node.rotation[positions[1]] = b;
+        node.rotation[positions[2]] = (flags & 0x0200U) != 0 ? -b : b;
+        node.rotation[positions[3]] = (flags & 0x0400U) != 0 ? -a : a;
+        cursor += 4U;
+        return std::nullopt;
+    }
+    node.rotation[0] = fx16(reserved);
+    for (std::size_t index = 1; index < node.rotation.size(); ++index) {
+        const auto value = reader.u16le(cursor);
+        if (!value)
+            return Result<Node>::failure(
+                Error{ErrorCode::invalid_input, "NSBMD_NODE_ROTATION_OUT_OF_BOUNDS"});
+        node.rotation[index] = fx16(value.value());
+        cursor += 2U;
+    }
+    return std::nullopt;
+}
+
+Result<Node> decode_model_node(const codec::Reader& reader, const DictionaryEntry& entry,
+                               std::size_t dictionary_offset, std::uint8_t scaling_rule) {
+    const auto fail = [](const char* context) {
+        return Result<Node>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    if (entry.bytes.size() < 4)
+        return fail("NSBMD_NODE_REFERENCE_TOO_SMALL");
+    const codec::Reader reference_reader(entry.bytes);
+    const auto data_offset = reference_reader.u32le(0);
+    if (!data_offset || data_offset.value() == 0)
+        return fail("NSBMD_NODE_DATA_OFFSET_ZERO");
+
+    const std::size_t base = dictionary_offset + data_offset.value();
+    const auto flags_result = reader.u16le(base);
+    const auto reserved_result = reader.u16le(base + 2U);
+    if (!flags_result || !reserved_result)
+        return fail("NSBMD_NODE_DATA_OUT_OF_BOUNDS");
+    const std::uint16_t flags = flags_result.value();
+    std::size_t cursor = base + 4U;
+
+    Node node{entry.index,
+              entry.name,
+              flags,
+              static_cast<std::uint8_t>((flags >> 11U) & 0x1fU),
+              {0.0F, 0.0F, 0.0F},
+              {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F},
+              {1.0F, 1.0F, 1.0F},
+              std::nullopt};
+    if ((flags & 0x0001U) == 0) {
+        for (float& component : node.translation) {
+            const auto value = reader.u32le(cursor);
+            if (!value)
+                return fail("NSBMD_NODE_TRANSLATION_OUT_OF_BOUNDS");
+            component = fx32(value.value());
+            cursor += 4U;
+        }
+    }
+
+    if ((flags & 0x0002U) == 0) {
+        if (auto failed =
+                decode_node_rotation(reader, node, flags, reserved_result.value(), cursor))
+            return *failed;
+    }
+
+    if ((flags & 0x0004U) == 0) {
+        for (float& component : node.scale) {
+            const auto value = reader.u32le(cursor);
+            if (!value)
+                return fail("NSBMD_NODE_SCALE_OUT_OF_BOUNDS");
+            component = fx32(value.value());
+            cursor += 4U;
+        }
+        if (scaling_rule != 0) {
+            std::array<float, 3> inverse{};
+            for (float& component : inverse) {
+                const auto value = reader.u32le(cursor);
+                if (!value)
+                    return fail("NSBMD_NODE_INVERSE_SCALE_OUT_OF_BOUNDS");
+                component = fx32(value.value());
+                cursor += 4U;
+            }
+            node.inverse_scale = inverse;
+        }
+    }
+    return Result<Node>::success(std::move(node));
+}
+
+} // namespace
+
 Result<std::vector<Node>> decode_model_nodes(const ModelReference& model,
                                              std::uint8_t scaling_rule) {
     constexpr std::size_t node_dictionary_offset = 0x40;
@@ -934,108 +1170,10 @@ Result<std::vector<Node>> decode_model_nodes(const ModelReference& model,
     std::vector<Node> nodes;
     nodes.reserve(dictionary.value().entries.size());
     for (const DictionaryEntry& entry : dictionary.value().entries) {
-        if (entry.bytes.size() < 4)
-            return Result<std::vector<Node>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_NODE_REFERENCE_TOO_SMALL"});
-        const codec::Reader reference_reader(entry.bytes);
-        const auto data_offset = reference_reader.u32le(0);
-        if (!data_offset || data_offset.value() == 0)
-            return Result<std::vector<Node>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_NODE_DATA_OFFSET_ZERO"});
-
-        const std::size_t base = node_dictionary_offset + data_offset.value();
-        const auto flags_result = reader.u16le(base);
-        const auto reserved_result = reader.u16le(base + 2U);
-        if (!flags_result || !reserved_result)
-            return Result<std::vector<Node>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_NODE_DATA_OUT_OF_BOUNDS"});
-        const std::uint16_t flags = flags_result.value();
-        std::size_t cursor = base + 4U;
-
-        Node node{entry.index,
-                  entry.name,
-                  flags,
-                  static_cast<std::uint8_t>((flags >> 11U) & 0x1fU),
-                  {0.0F, 0.0F, 0.0F},
-                  {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F},
-                  {1.0F, 1.0F, 1.0F},
-                  std::nullopt};
-        if ((flags & 0x0001U) == 0) {
-            for (float& component : node.translation) {
-                const auto value = reader.u32le(cursor);
-                if (!value)
-                    return Result<std::vector<Node>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_NODE_TRANSLATION_OUT_OF_BOUNDS"});
-                component = fx32(value.value());
-                cursor += 4U;
-            }
-        }
-
-        if ((flags & 0x0002U) == 0) {
-            if ((flags & 0x0008U) != 0) {
-                const auto a_raw = reader.u16le(cursor);
-                const auto b_raw = reader.u16le(cursor + 2U);
-                const std::size_t pivot = (flags >> 4U) & 0x0fU;
-                if (!a_raw || !b_raw || pivot > 8U)
-                    return Result<std::vector<Node>>::failure(Error{
-                        ErrorCode::invalid_input, "NSBMD_NODE_PIVOT_INVALID_OR_OUT_OF_BOUNDS"});
-                constexpr std::array<std::array<std::size_t, 4>, 9> pivot_util{{
-                    {{4, 5, 7, 8}},
-                    {{3, 5, 6, 8}},
-                    {{3, 4, 6, 7}},
-                    {{1, 2, 7, 8}},
-                    {{0, 2, 6, 8}},
-                    {{0, 1, 6, 7}},
-                    {{1, 2, 4, 5}},
-                    {{0, 2, 3, 5}},
-                    {{0, 1, 3, 4}},
-                }};
-                node.rotation.fill(0.0F);
-                node.rotation[pivot] = (flags & 0x0100U) != 0 ? -1.0F : 1.0F;
-                const auto& positions = pivot_util[pivot];
-                const float a = fx16(a_raw.value());
-                const float b = fx16(b_raw.value());
-                node.rotation[positions[0]] = a;
-                node.rotation[positions[1]] = b;
-                node.rotation[positions[2]] = (flags & 0x0200U) != 0 ? -b : b;
-                node.rotation[positions[3]] = (flags & 0x0400U) != 0 ? -a : a;
-                cursor += 4U;
-            } else {
-                node.rotation[0] = fx16(reserved_result.value());
-                for (std::size_t index = 1; index < node.rotation.size(); ++index) {
-                    const auto value = reader.u16le(cursor);
-                    if (!value)
-                        return Result<std::vector<Node>>::failure(
-                            Error{ErrorCode::invalid_input, "NSBMD_NODE_ROTATION_OUT_OF_BOUNDS"});
-                    node.rotation[index] = fx16(value.value());
-                    cursor += 2U;
-                }
-            }
-        }
-
-        if ((flags & 0x0004U) == 0) {
-            for (float& component : node.scale) {
-                const auto value = reader.u32le(cursor);
-                if (!value)
-                    return Result<std::vector<Node>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_NODE_SCALE_OUT_OF_BOUNDS"});
-                component = fx32(value.value());
-                cursor += 4U;
-            }
-            if (scaling_rule != 0) {
-                std::array<float, 3> inverse{};
-                for (float& component : inverse) {
-                    const auto value = reader.u32le(cursor);
-                    if (!value)
-                        return Result<std::vector<Node>>::failure(Error{
-                            ErrorCode::invalid_input, "NSBMD_NODE_INVERSE_SCALE_OUT_OF_BOUNDS"});
-                    component = fx32(value.value());
-                    cursor += 4U;
-                }
-                node.inverse_scale = inverse;
-            }
-        }
-        nodes.push_back(std::move(node));
+        auto node = decode_model_node(reader, entry, node_dictionary_offset, scaling_rule);
+        if (!node)
+            return Result<std::vector<Node>>::failure(node.error());
+        nodes.push_back(std::move(node).value());
     }
     return Result<std::vector<Node>>::success(std::move(nodes));
 }
@@ -1124,10 +1262,100 @@ Result<std::vector<ShapeReference>> decode_model_shapes(const ModelReference& mo
     return Result<std::vector<ShapeReference>>::success(std::move(shapes));
 }
 
+namespace {
+
+Result<MaterialRecord> decode_model_material(const codec::Reader& reader, std::size_t material_base,
+                                             const DictionaryEntry& entry) {
+    constexpr std::size_t material_prefix_size = 0x2c;
+    const auto fail = [](const char* context) {
+        return Result<MaterialRecord>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    if (entry.bytes.size() < 2)
+        return fail("NSBMD_MATERIAL_REFERENCE_TOO_SMALL");
+    const codec::Reader reference_reader(entry.bytes);
+    const auto data_offset = reference_reader.u16le(0);
+    if (!data_offset)
+        return fail("NSBMD_MATERIAL_REFERENCE_OUT_OF_BOUNDS");
+    const std::size_t base = material_base + data_offset.value();
+    const auto header = reader.bytes(base, material_prefix_size);
+    if (!header)
+        return fail("NSBMD_MATERIAL_OUT_OF_BOUNDS");
+    const auto item_tag = reader.u16le(base);
+    const auto size = reader.u16le(base + 2U);
+    if (!item_tag || !size || size.value() < material_prefix_size)
+        return fail("NSBMD_BAD_MATERIAL_SIZE");
+    if (item_tag.value() != 0)
+        return fail("NSBMD_UNSUPPORTED_MATERIAL_TAG");
+    const auto full_record = reader.bytes(base, size.value());
+    if (!full_record)
+        return fail("NSBMD_MATERIAL_OUT_OF_BOUNDS");
+
+    const auto diffuse_ambient = reader.u32le(base + 4U);
+    const auto specular_emission = reader.u32le(base + 8U);
+    const auto polygon_attribute = reader.u32le(base + 12U);
+    const auto polygon_mask = reader.u32le(base + 16U);
+    const auto texture_parameter = reader.u32le(base + 20U);
+    const auto texture_mask = reader.u32le(base + 24U);
+    const auto palette_base = reader.u16le(base + 28U);
+    const auto flags = reader.u16le(base + 30U);
+    const auto width = reader.u16le(base + 32U);
+    const auto height = reader.u16le(base + 34U);
+    const auto magnification_width = reader.u32le(base + 36U);
+    const auto magnification_height = reader.u32le(base + 40U);
+    if (!diffuse_ambient || !specular_emission || !polygon_attribute || !polygon_mask ||
+        !texture_parameter || !texture_mask || !palette_base || !flags || !width || !height ||
+        !magnification_width || !magnification_height)
+        return fail("NSBMD_MATERIAL_OUT_OF_BOUNDS");
+    return Result<MaterialRecord>::success(MaterialRecord{
+        entry.index, entry.name, item_tag.value(), size.value(), diffuse_ambient.value(),
+        specular_emission.value(), polygon_attribute.value(), polygon_mask.value(),
+        texture_parameter.value(), texture_mask.value(), palette_base.value(), flags.value(),
+        width.value(), height.value(), fx32(magnification_width.value()),
+        fx32(magnification_height.value()), std::nullopt, std::nullopt,
+        full_record.value().subspan(material_prefix_size)});
+}
+
+Result<std::monostate> apply_material_bindings(const codec::Reader& reader,
+                                               std::span<const std::byte> model_bytes,
+                                               std::size_t material_base,
+                                               std::uint16_t dictionary_offset, bool texture,
+                                               std::vector<MaterialRecord>& materials) {
+    const auto bindings = decode_dictionary(model_bytes, material_base + dictionary_offset);
+    if (!bindings)
+        return Result<std::monostate>::failure(bindings.error());
+    for (const DictionaryEntry& binding : bindings.value().entries) {
+        if (binding.bytes.size() < 3)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_ENTRY_TOO_SMALL"});
+        const codec::Reader binding_reader(binding.bytes);
+        const auto list_offset = binding_reader.u16le(0);
+        const auto count = binding_reader.u8(2);
+        if (!list_offset || !count)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_ENTRY_OUT_OF_BOUNDS"});
+        for (std::size_t index = 0; index < count.value(); ++index) {
+            const auto material_index = reader.u8(material_base + list_offset.value() + index);
+            if (!material_index)
+                return Result<std::monostate>::failure(
+                    Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_LIST_OUT_OF_BOUNDS"});
+            for (MaterialRecord& material : materials) {
+                if (material.index != material_index.value())
+                    continue;
+                if (texture)
+                    material.texture_name = binding.name;
+                else
+                    material.palette_name = binding.name;
+            }
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
+} // namespace
+
 Result<std::vector<MaterialRecord>> decode_model_materials(const ModelReference& model,
                                                            std::uint32_t material_offset) {
     constexpr std::size_t material_dictionary_offset = 4;
-    constexpr std::size_t material_prefix_size = 0x2c;
     const std::size_t material_base = material_offset;
     const auto dictionary =
         decode_dictionary(model.bytes, material_base + material_dictionary_offset);
@@ -1143,95 +1371,19 @@ Result<std::vector<MaterialRecord>> decode_model_materials(const ModelReference&
     std::vector<MaterialRecord> materials;
     materials.reserve(dictionary.value().entries.size());
     for (const DictionaryEntry& entry : dictionary.value().entries) {
-        if (entry.bytes.size() < 2)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_REFERENCE_TOO_SMALL"});
-        const codec::Reader reference_reader(entry.bytes);
-        const auto data_offset = reference_reader.u16le(0);
-        if (!data_offset)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_REFERENCE_OUT_OF_BOUNDS"});
-        const std::size_t base = material_base + data_offset.value();
-        const auto header = reader.bytes(base, material_prefix_size);
-        if (!header)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_OUT_OF_BOUNDS"});
-        const auto item_tag = reader.u16le(base);
-        const auto size = reader.u16le(base + 2U);
-        if (!item_tag || !size || size.value() < material_prefix_size)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_BAD_MATERIAL_SIZE"});
-        if (item_tag.value() != 0)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_UNSUPPORTED_MATERIAL_TAG"});
-        const auto full_record = reader.bytes(base, size.value());
-        if (!full_record)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_OUT_OF_BOUNDS"});
-
-        const auto diffuse_ambient = reader.u32le(base + 4U);
-        const auto specular_emission = reader.u32le(base + 8U);
-        const auto polygon_attribute = reader.u32le(base + 12U);
-        const auto polygon_mask = reader.u32le(base + 16U);
-        const auto texture_parameter = reader.u32le(base + 20U);
-        const auto texture_mask = reader.u32le(base + 24U);
-        const auto palette_base = reader.u16le(base + 28U);
-        const auto flags = reader.u16le(base + 30U);
-        const auto width = reader.u16le(base + 32U);
-        const auto height = reader.u16le(base + 34U);
-        const auto magnification_width = reader.u32le(base + 36U);
-        const auto magnification_height = reader.u32le(base + 40U);
-        if (!diffuse_ambient || !specular_emission || !polygon_attribute || !polygon_mask ||
-            !texture_parameter || !texture_mask || !palette_base || !flags || !width || !height ||
-            !magnification_width || !magnification_height)
-            return Result<std::vector<MaterialRecord>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_OUT_OF_BOUNDS"});
-        materials.push_back(MaterialRecord{
-            entry.index, entry.name, item_tag.value(), size.value(), diffuse_ambient.value(),
-            specular_emission.value(), polygon_attribute.value(), polygon_mask.value(),
-            texture_parameter.value(), texture_mask.value(), palette_base.value(), flags.value(),
-            width.value(), height.value(), fx32(magnification_width.value()),
-            fx32(magnification_height.value()), std::nullopt, std::nullopt,
-            full_record.value().subspan(material_prefix_size)});
+        auto material = decode_model_material(reader, material_base, entry);
+        if (!material)
+            return Result<std::vector<MaterialRecord>>::failure(material.error());
+        materials.push_back(std::move(material).value());
     }
 
-    const auto apply_bindings = [&](std::uint16_t dictionary_offset,
-                                    bool texture) -> Result<std::monostate> {
-        const auto bindings = decode_dictionary(model.bytes, material_base + dictionary_offset);
-        if (!bindings)
-            return Result<std::monostate>::failure(bindings.error());
-        for (const DictionaryEntry& binding : bindings.value().entries) {
-            if (binding.bytes.size() < 3)
-                return Result<std::monostate>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_ENTRY_TOO_SMALL"});
-            const codec::Reader binding_reader(binding.bytes);
-            const auto list_offset = binding_reader.u16le(0);
-            const auto count = binding_reader.u8(2);
-            if (!list_offset || !count)
-                return Result<std::monostate>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_ENTRY_OUT_OF_BOUNDS"});
-            for (std::size_t index = 0; index < count.value(); ++index) {
-                const auto material_index = reader.u8(material_base + list_offset.value() + index);
-                if (!material_index)
-                    return Result<std::monostate>::failure(Error{
-                        ErrorCode::invalid_input, "NSBMD_MATERIAL_BINDING_LIST_OUT_OF_BOUNDS"});
-                for (MaterialRecord& material : materials) {
-                    if (material.index != material_index.value())
-                        continue;
-                    if (texture)
-                        material.texture_name = binding.name;
-                    else
-                        material.palette_name = binding.name;
-                }
-            }
-        }
-        return Result<std::monostate>::success();
-    };
-    const auto texture_result = apply_bindings(texture_binding_offset.value(), true);
-    if (!texture_result)
+    if (auto texture_result = apply_material_bindings(
+            reader, model.bytes, material_base, texture_binding_offset.value(), true, materials);
+        !texture_result)
         return Result<std::vector<MaterialRecord>>::failure(texture_result.error());
-    const auto palette_result = apply_bindings(palette_binding_offset.value(), false);
-    if (!palette_result)
+    if (auto palette_result = apply_material_bindings(
+            reader, model.bytes, material_base, palette_binding_offset.value(), false, materials);
+        !palette_result)
         return Result<std::vector<MaterialRecord>>::failure(palette_result.error());
     return Result<std::vector<MaterialRecord>>::success(std::move(materials));
 }
@@ -1418,280 +1570,530 @@ Result<std::optional<TexturePack>> decode_model_texture_pack(std::span<const std
         std::optional<TexturePack>(std::move(pack).value()));
 }
 
-Result<std::vector<EvaluatedDraw>>
-evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Node> nodes,
-                      std::span<const InverseBindMatrix> inverse_bind_matrices) {
-    using Matrix = std::array<float, 16>;
-    if (info.scaling_rule > 1U)
-        return Result<std::vector<EvaluatedDraw>>::failure(
-            Error{ErrorCode::invalid_input, "NSBMD_UNSUPPORTED_SCALING_RULE"});
-    const auto identity = [] { return Matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; };
-    const auto multiply = [](const Matrix& left, const Matrix& right) {
-        Matrix output{};
-        for (std::size_t column = 0; column < 4; ++column)
-            for (std::size_t row = 0; row < 4; ++row)
-                for (std::size_t inner = 0; inner < 4; ++inner)
-                    output[column * 4U + row] +=
-                        left[inner * 4U + row] * right[column * 4U + inner];
-        return output;
-    };
-    const auto scaled = [&](const Matrix& source, float scale) {
-        Matrix factor{scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1};
-        return multiply(source, factor);
-    };
-    const auto find_node = [&](std::uint8_t index) -> const Node* {
-        for (const Node& node : nodes)
-            if (node.index == index)
-                return &node;
-        return nullptr;
-    };
+namespace {
 
-    Matrix current = identity();
-    std::array<std::optional<Matrix>, 32> matrix_slots{};
-    std::array<std::optional<Matrix>, 256> node_matrices{};
+using SbcMatrix = std::array<float, 16>;
+
+SbcMatrix sbc_identity_matrix() {
+    return SbcMatrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+}
+
+SbcMatrix multiply_sbc_matrix(const SbcMatrix& left, const SbcMatrix& right) {
+    SbcMatrix output{};
+    for (std::size_t column = 0; column < 4; ++column)
+        for (std::size_t row = 0; row < 4; ++row)
+            for (std::size_t inner = 0; inner < 4; ++inner)
+                output[column * 4U + row] += left[inner * 4U + row] * right[column * 4U + inner];
+    return output;
+}
+
+struct StaticDrawEvaluator final {
+    const ModelInfo& info;
+    std::span<const Node> nodes;
+    std::span<const InverseBindMatrix> inverse_bind_matrices;
+
+    SbcMatrix current = sbc_identity_matrix();
+    std::array<std::optional<SbcMatrix>, 32> matrix_slots{};
+    std::array<std::optional<SbcMatrix>, 256> node_matrices{};
     std::array<bool, 256> node_visible{};
     // Maya inverse-scale cache: published[node] marks a PARENT-flagged
     // joint; maya_scale[node] holds its inverse scale when it has one.
     std::array<bool, 256> maya_published{};
     std::array<std::optional<std::array<float, 3>>, 256> maya_scale{};
-    node_visible.fill(true);
     std::uint8_t current_node = 0;
     std::uint8_t current_material = 0;
     bool material_reapplied = true;
     bool billboard = false;
-    std::optional<Matrix> billboard_base;
+    std::optional<SbcMatrix> billboard_base;
     std::vector<EvaluatedDraw> draws;
+    bool finished = false;
 
-    for (const SbcCommand& command : sbc.commands) {
-        const auto arg = [&](std::size_t index) -> std::uint8_t {
-            return index < command.arguments.size() ? command.arguments[index] : 0;
-        };
+    StaticDrawEvaluator(const ModelInfo& model_info, std::span<const Node> model_nodes,
+                        std::span<const InverseBindMatrix> bind_matrices)
+        : info(model_info), nodes(model_nodes), inverse_bind_matrices(bind_matrices) {
+        node_visible.fill(true);
+    }
+
+    static Error failure(const char* context) { return Error{ErrorCode::invalid_input, context}; }
+
+    static std::uint8_t argument(const SbcCommand& command, std::size_t index) {
+        return index < command.arguments.size() ? command.arguments[index] : 0;
+    }
+
+    [[nodiscard]] const Node* find_node(std::uint8_t index) const {
+        for (const Node& node : nodes)
+            if (node.index == index)
+                return &node;
+        return nullptr;
+    }
+
+    [[nodiscard]] SbcMatrix scaled(const SbcMatrix& source, float scale) const {
+        const SbcMatrix factor{scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1};
+        return multiply_sbc_matrix(source, factor);
+    }
+
+    std::optional<Error> run(const std::vector<SbcCommand>& commands) {
+        for (const SbcCommand& command : commands) {
+            if (auto failed = step(command))
+                return failed;
+            if (finished)
+                break;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<Error> step(const SbcCommand& command) {
         switch (command.opcode) {
         case 0x00: // NOP
-            break;
+            return std::nullopt;
         case 0x01: // RET
-            return Result<std::vector<EvaluatedDraw>>::success(std::move(draws));
+            finished = true;
+            return std::nullopt;
         case 0x02: // NODE
-            current_node = arg(0);
-            node_visible[current_node] = (arg(1) & 1U) != 0;
-            break;
-        case 0x03: { // MTX
-            const std::uint8_t slot = arg(0);
-            if (slot >= 32U || !matrix_slots[slot])
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
-            current = *matrix_slots[slot];
-            billboard = false;
-            billboard_base.reset();
-            break;
-        }
+            current_node = argument(command, 0);
+            node_visible[current_node] = (argument(command, 1) & 1U) != 0;
+            return std::nullopt;
+        case 0x03: // MTX
+            return handle_mtx(command);
         case 0x04: // MAT
-            current_material = arg(0);
+            current_material = argument(command, 0);
             material_reapplied = true;
-            break;
+            return std::nullopt;
         case 0x05: // SHP
             if (node_visible[current_node])
-                draws.push_back(EvaluatedDraw{current_node, current_material, arg(0),
+                draws.push_back(EvaluatedDraw{current_node, current_material, argument(command, 0),
                                               material_reapplied, current, billboard,
                                               billboard_base});
             material_reapplied = false;
-            break;
-        case 0x06: { // NODEDESC
-            const std::uint8_t node_index = arg(0);
-            const std::uint8_t parent_index = arg(1);
-            const std::uint8_t flags = arg(2);
-            if (info.scaling_rule == 0U && flags != 0)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_UNSUPPORTED_NODEDESC_FLAGS"});
-            if (info.scaling_rule == 1U && (flags & ~0x03U) != 0)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_UNSUPPORTED_NODEDESC_FLAGS"});
-            const bool has_store = (command.option & 1U) != 0;
-            const bool has_restore = (command.option & 2U) != 0;
-            const std::uint8_t store_slot = arg(3);
-            const std::uint8_t restore_slot = arg(has_store ? 4U : 3U);
-            if ((has_store && store_slot >= 32U) || (has_restore && restore_slot >= 32U))
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
-            Matrix base = identity();
-            if (has_restore) {
-                if (!matrix_slots[restore_slot])
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
-                base = *matrix_slots[restore_slot];
-            } else if (parent_index != node_index) {
-                if (!node_matrices[parent_index])
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_NODE_PARENT_MISSING"});
-                base = *node_matrices[parent_index];
-            }
-            const Node* node = find_node(node_index);
-            if (!node)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_NODE_NOT_FOUND"});
-            std::optional<std::array<float, 3>> scale_ex0;
-            if (info.scaling_rule == 1U) {
-                const bool scale_one = (node->flags & 4U) != 0;
-                if (!scale_one && !node->inverse_scale)
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_JOINT_MISSING_INVERSE_SCALE"});
-                if ((flags & 0x02U) != 0) {
-                    maya_published[node_index] = true;
-                    maya_scale[node_index] =
-                        scale_one ? std::nullopt
-                                  : std::optional<std::array<float, 3>>(node->inverse_scale);
-                }
-                if ((flags & 0x01U) != 0 && maya_published[parent_index])
-                    scale_ex0 = maya_scale[parent_index];
-            }
-            Matrix local = identity();
-            if ((node->flags & 1U) == 0) {
-                local[12] = node->translation[0];
-                local[13] = node->translation[1];
-                local[14] = node->translation[2];
-            }
-            if (scale_ex0) {
-                Matrix compensation{(*scale_ex0)[0],
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    (*scale_ex0)[1],
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    (*scale_ex0)[2],
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    1};
-                local = multiply(local, compensation);
-            }
-            if ((node->flags & 2U) == 0) {
-                Matrix rotation = identity();
-                for (std::size_t column = 0; column < 3; ++column)
-                    for (std::size_t row = 0; row < 3; ++row)
-                        rotation[column * 4U + row] = node->rotation[column * 3U + row];
-                local = multiply(local, rotation);
-            }
-            if ((node->flags & 4U) == 0) {
-                Matrix scale{node->scale[0],
-                             0,
-                             0,
-                             0,
-                             0,
-                             node->scale[1],
-                             0,
-                             0,
-                             0,
-                             0,
-                             node->scale[2],
-                             0,
-                             0,
-                             0,
-                             0,
-                             1};
-                local = multiply(local, scale);
-            }
-            if (node->matrix_stack_index >= 32U)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
-            current = multiply(base, local);
-            node_matrices[node_index] = current;
-            matrix_slots[node->matrix_stack_index] = current;
-            if (has_store)
-                matrix_slots[store_slot] = current;
-            current_node = node_index;
-            billboard = false;
-            billboard_base.reset();
-            break;
-        }
-        case 0x07: { // BB
-            const bool has_store = (command.option & 1U) != 0U;
-            const bool has_restore = (command.option & 2U) != 0U;
-            if (has_restore) {
-                const std::uint8_t restore_slot = arg(has_store ? 2U : 1U);
-                if (restore_slot >= 32U || !matrix_slots[restore_slot])
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
-                current = *matrix_slots[restore_slot];
-            }
-            billboard_base = current;
-            if (has_store) {
-                if (arg(1) >= 32U)
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
-                matrix_slots[arg(1)] = current;
-            }
-            billboard = true;
-            current = identity();
-            current_node = arg(0);
-            break;
-        }
-        case 0x09: { // NODEMIX
-            if (command.arguments.size() < 2U)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_ARGUMENTS_INVALID"});
-            const std::size_t term_count = command.arguments[1];
-            if (term_count < 2U || command.arguments.size() != 2U + term_count * 3U)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_TERMS_INVALID"});
-            Matrix blended{};
-            blended[15] = 1.0F;
-            constexpr std::array<std::size_t, 12> affine_cells{0, 1, 2,  4,  5,  6,
-                                                               8, 9, 10, 12, 13, 14};
-            // Rigidity compares only the 3x3 linear part: the inverse normal
-            // matrix is a direction matrix and carries no translation, so
-            // the translation cells (12, 13, 14) must not enter the drift.
-            constexpr std::array<std::size_t, 9> linear_cells{0, 1, 2, 4, 5, 6, 8, 9, 10};
-            for (std::size_t index = 0; index < term_count; ++index) {
-                const std::size_t arg_offset = 2U + index * 3U;
-                const std::uint8_t slot = command.arguments[arg_offset];
-                const std::uint8_t joint = command.arguments[arg_offset + 1U];
-                const std::uint8_t ratio = command.arguments[arg_offset + 2U];
-                if (slot >= 32U || !matrix_slots[slot])
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
-                if (joint >= inverse_bind_matrices.size())
-                    return Result<std::vector<EvaluatedDraw>>::failure(
-                        Error{ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_JOINT_NOT_FOUND"});
-                for (const std::size_t cell : linear_cells) {
-                    const float drift = inverse_bind_matrices[joint].inverse_normal[cell] -
-                                        inverse_bind_matrices[joint].inverse_position[cell];
-                    if (drift > 1.0F / 4096.0F || drift < -1.0F / 4096.0F)
-                        return Result<std::vector<EvaluatedDraw>>::failure(Error{
-                            ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_NONRIGID_BIND_POSE"});
-                }
-                const Matrix term =
-                    multiply(*matrix_slots[slot], inverse_bind_matrices[joint].inverse_position);
-                const float weight = static_cast<float>(ratio) / 256.0F;
-                for (const std::size_t cell : affine_cells)
-                    blended[cell] += weight * term[cell];
-            }
-            if (command.arguments[0] >= 32U)
-                return Result<std::vector<EvaluatedDraw>>::failure(
-                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
-            current = blended;
-            matrix_slots[command.arguments[0]] = blended;
-            billboard = false;
-            billboard_base.reset();
-            break;
-        }
+            return std::nullopt;
+        case 0x06: // NODEDESC
+            return handle_nodedesc(command);
+        case 0x07: // BB
+            return handle_billboard(command);
+        case 0x09: // NODEMIX
+            return handle_nodemix(command);
         case 0x0b: // POSSCALE
             current = scaled(current, command.option == 1 ? info.inverse_position_scale
                                                           : info.position_scale);
-            break;
+            return std::nullopt;
         case 0x0d: // PRJMAP does not affect position matrices
-            break;
+            return std::nullopt;
         default:
-            return Result<std::vector<EvaluatedDraw>>::failure(
-                Error{ErrorCode::invalid_input, "NSBMD_SBC_UNSUPPORTED_TRANSFORM_COMMAND"});
+            return failure("NSBMD_SBC_UNSUPPORTED_TRANSFORM_COMMAND");
         }
     }
-    return Result<std::vector<EvaluatedDraw>>::success(std::move(draws));
+
+    std::optional<Error> handle_mtx(const SbcCommand& command) {
+        const std::uint8_t slot = argument(command, 0);
+        if (slot >= 32U)
+            return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+        const auto& slot_matrix = matrix_slots[slot];
+        if (!slot_matrix)
+            return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+        current = *slot_matrix;
+        billboard = false;
+        billboard_base.reset();
+        return std::nullopt;
+    }
+
+    Result<std::optional<std::array<float, 3>>> nodedesc_inverse_scale(const Node& node,
+                                                                       std::uint8_t node_index,
+                                                                       std::uint8_t parent_index,
+                                                                       std::uint8_t flags) {
+        using ScaleResult = Result<std::optional<std::array<float, 3>>>;
+        if (info.scaling_rule != 1U)
+            return ScaleResult::success(std::nullopt);
+        const bool scale_one = (node.flags & 4U) != 0;
+        if (!scale_one && !node.inverse_scale)
+            return ScaleResult::failure(failure("NSBMD_JOINT_MISSING_INVERSE_SCALE"));
+        if ((flags & 0x02U) != 0) {
+            maya_published[node_index] = true;
+            maya_scale[node_index] =
+                scale_one ? std::nullopt : std::optional<std::array<float, 3>>(node.inverse_scale);
+        }
+        if ((flags & 0x01U) != 0 && maya_published[parent_index])
+            return ScaleResult::success(maya_scale[parent_index]);
+        return ScaleResult::success(std::nullopt);
+    }
+
+    std::optional<Error> handle_nodedesc(const SbcCommand& command) {
+        const std::uint8_t node_index = argument(command, 0);
+        const std::uint8_t parent_index = argument(command, 1);
+        const std::uint8_t flags = argument(command, 2);
+        if (info.scaling_rule == 0U && flags != 0)
+            return failure("NSBMD_UNSUPPORTED_NODEDESC_FLAGS");
+        if (info.scaling_rule == 1U && (flags & ~0x03U) != 0)
+            return failure("NSBMD_UNSUPPORTED_NODEDESC_FLAGS");
+        const bool has_store = (command.option & 1U) != 0;
+        const bool has_restore = (command.option & 2U) != 0;
+        const std::uint8_t store_slot = argument(command, 3);
+        const std::uint8_t restore_slot = argument(command, has_store ? 4U : 3U);
+        if ((has_store && store_slot >= 32U) || (has_restore && restore_slot >= 32U))
+            return failure("NSBMD_SBC_SLOT_OUT_OF_BOUNDS");
+        SbcMatrix base = sbc_identity_matrix();
+        if (has_restore) {
+            const auto& restored = matrix_slots[restore_slot];
+            if (!restored)
+                return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+            base = *restored;
+        } else if (parent_index != node_index) {
+            const auto& parent_matrix = node_matrices[parent_index];
+            if (!parent_matrix)
+                return failure("NSBMD_SBC_NODE_PARENT_MISSING");
+            base = *parent_matrix;
+        }
+        const Node* node = find_node(node_index);
+        if (!node)
+            return failure("NSBMD_SBC_NODE_NOT_FOUND");
+        auto scale_ex0 = nodedesc_inverse_scale(*node, node_index, parent_index, flags);
+        if (!scale_ex0)
+            return scale_ex0.error();
+        current = multiply_sbc_matrix(base, node_local_matrix(*node, std::move(scale_ex0).value()));
+        if (node->matrix_stack_index >= 32U)
+            return failure("NSBMD_SBC_SLOT_OUT_OF_BOUNDS");
+        node_matrices[node_index] = current;
+        matrix_slots[node->matrix_stack_index] = current;
+        if (has_store)
+            matrix_slots[store_slot] = current;
+        current_node = node_index;
+        billboard = false;
+        billboard_base.reset();
+        return std::nullopt;
+    }
+
+    [[nodiscard]] SbcMatrix
+    node_local_matrix(const Node& node,
+                      const std::optional<std::array<float, 3>>& scale_ex0) const {
+        SbcMatrix local = sbc_identity_matrix();
+        if ((node.flags & 1U) == 0) {
+            local[12] = node.translation[0];
+            local[13] = node.translation[1];
+            local[14] = node.translation[2];
+        }
+        if (scale_ex0) {
+            const SbcMatrix compensation{(*scale_ex0)[0],
+                                         0,
+                                         0,
+                                         0,
+                                         0,
+                                         (*scale_ex0)[1],
+                                         0,
+                                         0,
+                                         0,
+                                         0,
+                                         (*scale_ex0)[2],
+                                         0,
+                                         0,
+                                         0,
+                                         0,
+                                         1};
+            local = multiply_sbc_matrix(local, compensation);
+        }
+        if ((node.flags & 2U) == 0) {
+            SbcMatrix rotation = sbc_identity_matrix();
+            for (std::size_t column = 0; column < 3; ++column)
+                for (std::size_t row = 0; row < 3; ++row)
+                    rotation[column * 4U + row] = node.rotation[column * 3U + row];
+            local = multiply_sbc_matrix(local, rotation);
+        }
+        if ((node.flags & 4U) == 0) {
+            const SbcMatrix scale{
+                node.scale[0], 0, 0, 0, 0, node.scale[1], 0, 0, 0, 0, node.scale[2], 0, 0, 0, 0, 1};
+            local = multiply_sbc_matrix(local, scale);
+        }
+        return local;
+    }
+
+    std::optional<Error> handle_billboard(const SbcCommand& command) {
+        const bool has_store = (command.option & 1U) != 0U;
+        const bool has_restore = (command.option & 2U) != 0U;
+        if (has_restore) {
+            const std::uint8_t restore_slot = argument(command, has_store ? 2U : 1U);
+            if (restore_slot >= 32U)
+                return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+            const auto& restored = matrix_slots[restore_slot];
+            if (!restored)
+                return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+            current = *restored;
+        }
+        billboard_base = current;
+        if (has_store) {
+            if (argument(command, 1) >= 32U)
+                return failure("NSBMD_SBC_SLOT_OUT_OF_BOUNDS");
+            matrix_slots[argument(command, 1)] = current;
+        }
+        billboard = true;
+        current = sbc_identity_matrix();
+        current_node = argument(command, 0);
+        return std::nullopt;
+    }
+
+    std::optional<Error> handle_nodemix(const SbcCommand& command) {
+        if (command.arguments.size() < 2U)
+            return failure("NSBMD_SBC_NODEMIX_ARGUMENTS_INVALID");
+        const std::size_t term_count = command.arguments[1];
+        if (term_count < 2U || command.arguments.size() != 2U + term_count * 3U)
+            return failure("NSBMD_SBC_NODEMIX_TERMS_INVALID");
+        SbcMatrix blended{};
+        blended[15] = 1.0F;
+        constexpr std::array<std::size_t, 12> affine_cells{0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
+        // Rigidity compares only the 3x3 linear part: the inverse normal
+        // matrix is a direction matrix and carries no translation, so
+        // the translation cells (12, 13, 14) must not enter the drift.
+        constexpr std::array<std::size_t, 9> linear_cells{0, 1, 2, 4, 5, 6, 8, 9, 10};
+        for (std::size_t index = 0; index < term_count; ++index) {
+            const std::size_t arg_offset = 2U + index * 3U;
+            if (auto failed = blend_nodemix_term(
+                    command.arguments[arg_offset], command.arguments[arg_offset + 1U],
+                    command.arguments[arg_offset + 2U], linear_cells, affine_cells, blended))
+                return failed;
+        }
+        if (command.arguments[0] >= 32U)
+            return failure("NSBMD_SBC_SLOT_OUT_OF_BOUNDS");
+        current = blended;
+        matrix_slots[command.arguments[0]] = blended;
+        billboard = false;
+        billboard_base.reset();
+        return std::nullopt;
+    }
+
+    template <std::size_t LinearCount, std::size_t AffineCount>
+    std::optional<Error>
+    blend_nodemix_term(std::uint8_t slot, std::uint8_t joint, std::uint8_t ratio,
+                       const std::array<std::size_t, LinearCount>& linear_cells,
+                       const std::array<std::size_t, AffineCount>& affine_cells,
+                       SbcMatrix& blended) const {
+        if (slot >= 32U)
+            return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+        const auto& slot_matrix = matrix_slots[slot];
+        if (!slot_matrix)
+            return failure("NSBMD_SBC_SLOT_NOT_FOUND");
+        if (joint >= inverse_bind_matrices.size())
+            return failure("NSBMD_SBC_NODEMIX_JOINT_NOT_FOUND");
+        for (const std::size_t cell : linear_cells) {
+            const float drift = inverse_bind_matrices[joint].inverse_normal[cell] -
+                                inverse_bind_matrices[joint].inverse_position[cell];
+            if (drift > 1.0F / 4096.0F || drift < -1.0F / 4096.0F)
+                return failure("NSBMD_SBC_NODEMIX_NONRIGID_BIND_POSE");
+        }
+        const SbcMatrix term =
+            multiply_sbc_matrix(*slot_matrix, inverse_bind_matrices[joint].inverse_position);
+        const float weight = static_cast<float>(ratio) / 256.0F;
+        for (const std::size_t cell : affine_cells)
+            blended[cell] += weight * term[cell];
+        return std::nullopt;
+    }
+};
+
+} // namespace
+
+Result<std::vector<EvaluatedDraw>>
+evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Node> nodes,
+                      std::span<const InverseBindMatrix> inverse_bind_matrices) {
+    if (info.scaling_rule > 1U)
+        return Result<std::vector<EvaluatedDraw>>::failure(
+            Error{ErrorCode::invalid_input, "NSBMD_UNSUPPORTED_SCALING_RULE"});
+    StaticDrawEvaluator evaluator(info, nodes, inverse_bind_matrices);
+    if (auto failed = evaluator.run(sbc.commands))
+        return Result<std::vector<EvaluatedDraw>>::failure(*failed);
+    return Result<std::vector<EvaluatedDraw>>::success(std::move(evaluator.draws));
 }
+
+namespace {
+
+struct TextureDecoder final {
+    const TexturePack& pack;
+    const TextureRecord& texture;
+    const PaletteRecord* palette;
+    std::span<const std::byte> texels;
+    DecodedTexture decoded;
+    std::size_t pixel_count;
+
+    TextureDecoder(const TexturePack& texture_pack, const TextureRecord& record,
+                   const PaletteRecord* palette_record)
+        : pack(texture_pack), texture(record), palette(palette_record),
+          texels(pack.source.subspan(texture.data_absolute, texture.data_size)),
+          decoded{
+              texture.width,
+              texture.height,
+              std::vector<std::byte>(static_cast<std::size_t>(texture.width) * texture.height * 4U),
+              false,
+              false,
+              false},
+          pixel_count(static_cast<std::size_t>(texture.width) * texture.height) {}
+
+    static Error failure(const char* context) { return Error{ErrorCode::invalid_input, context}; }
+
+    [[nodiscard]] std::optional<std::array<std::uint8_t, 3>> palette_rgb(std::size_t index) const {
+        assert(palette != nullptr);
+        const std::size_t offset = palette->data_absolute + index * 2U;
+        if (offset + 2U > pack.palette_data_end)
+            return std::nullopt;
+        const std::uint16_t raw =
+            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset])) |
+            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset + 1U])
+                                       << 8U);
+        const auto expand = [](std::uint16_t channel) {
+            return static_cast<std::uint8_t>((channel * 255U + 15U) / 31U);
+        };
+        return std::array<std::uint8_t, 3>{expand(raw & 31U), expand((raw >> 5U) & 31U),
+                                           expand((raw >> 10U) & 31U)};
+    }
+
+    Result<DecodedTexture> finish() {
+        for (std::size_t pixel = 0; pixel < pixel_count; ++pixel) {
+            const std::uint8_t alpha = std::to_integer<std::uint8_t>(decoded.rgba[pixel * 4U + 3U]);
+            decoded.has_zero_alpha |= alpha == 0;
+            decoded.has_opaque_alpha |= alpha == 255;
+            decoded.has_partial_alpha |= alpha != 0 && alpha != 255;
+        }
+        return Result<DecodedTexture>::success(std::move(decoded));
+    }
+
+    static std::uint8_t blend(std::uint8_t a, std::uint8_t b, unsigned numerator,
+                              unsigned denominator) {
+        return static_cast<std::uint8_t>((static_cast<unsigned>(a) * numerator +
+                                          static_cast<unsigned>(b) * (denominator - numerator) +
+                                          denominator / 2U) /
+                                         denominator);
+    }
+
+    Result<std::monostate> run_compressed() {
+        if (!texture.compressed_info_offset || texture.width % 4U != 0 || texture.height % 4U != 0)
+            return Result<std::monostate>::failure(failure("NSBTX_BAD_COMPRESSED_DIMENSIONS"));
+        const std::size_t blocks_per_row = texture.width / 4U;
+        const std::size_t block_count = blocks_per_row * (texture.height / 4U);
+        const std::size_t info_offset = *texture.compressed_info_offset;
+        if (texture.data_size != block_count * 4U ||
+            info_offset + block_count * 2U > pack.source.size())
+            return Result<std::monostate>::failure(failure("NSBTX_BAD_COMPRESSED_DATA_LENGTH"));
+        for (std::size_t block = 0; block < block_count; ++block) {
+            if (auto failed = decode_compressed_block(block, blocks_per_row, info_offset))
+                return Result<std::monostate>::failure(*failed);
+        }
+        return Result<std::monostate>::success();
+    }
+
+    std::optional<Error> compressed_block_colors(std::size_t base, std::size_t mode,
+                                                 std::array<std::array<std::uint8_t, 3>, 4>& colors,
+                                                 std::array<std::uint8_t, 4>& alphas) const {
+        const auto c0 = palette_rgb(base);
+        const auto c1 = palette_rgb(base + 1U);
+        if (!c0 || !c1)
+            return failure("NSBTX_PALETTE_DATA_OUT_OF_BOUNDS");
+        colors = {*c0, *c1, {}, {}};
+        alphas = {255, 255, 255, 255};
+        if (mode == 0 || mode == 2) {
+            const auto c2 = palette_rgb(base + 2U);
+            if (!c2)
+                return failure("NSBTX_PALETTE_DATA_OUT_OF_BOUNDS");
+            colors[2] = *c2;
+            if (mode == 0) {
+                colors[3] = {0, 0, 0};
+                alphas[3] = 0;
+            } else {
+                const auto c3 = palette_rgb(base + 3U);
+                if (!c3)
+                    return failure("NSBTX_PALETTE_DATA_OUT_OF_BOUNDS");
+                colors[3] = *c3;
+            }
+        } else if (mode == 1) {
+            for (std::size_t channel = 0; channel < 3; ++channel)
+                colors[2][channel] = blend((*c0)[channel], (*c1)[channel], 1U, 2U);
+            colors[3] = {0, 0, 0};
+            alphas[3] = 0;
+        } else {
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                colors[2][channel] = blend((*c0)[channel], (*c1)[channel], 5U, 8U);
+                colors[3][channel] = blend((*c0)[channel], (*c1)[channel], 3U, 8U);
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<Error> decode_compressed_block(std::size_t block, std::size_t blocks_per_row,
+                                                 std::size_t info_offset) {
+        const std::size_t control_offset = info_offset + block * 2U;
+        const std::uint16_t control =
+            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[control_offset])) |
+            static_cast<std::uint16_t>(
+                std::to_integer<std::uint8_t>(pack.source[control_offset + 1U]) << 8U);
+        const std::size_t base = static_cast<std::size_t>(control & 0x3fffU) * 2U;
+        const std::size_t mode = control >> 14U;
+        std::array<std::array<std::uint8_t, 3>, 4> colors{};
+        std::array<std::uint8_t, 4> alphas{};
+        if (auto failed = compressed_block_colors(base, mode, colors, alphas))
+            return failed;
+        for (std::size_t row = 0; row < 4; ++row) {
+            const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[block * 4U + row]);
+            for (std::size_t column = 0; column < 4; ++column) {
+                const std::size_t color_index = (packed >> (column * 2U)) & 3U;
+                const std::size_t x = (block % blocks_per_row) * 4U + column;
+                const std::size_t y = (block / blocks_per_row) * 4U + row;
+                const std::size_t pixel = y * texture.width + x;
+                for (std::size_t channel = 0; channel < 3; ++channel)
+                    decoded.rgba[pixel * 4U + channel] =
+                        static_cast<std::byte>(colors[color_index][channel]);
+                decoded.rgba[pixel * 4U + 3U] = static_cast<std::byte>(alphas[color_index]);
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<Error> decode_plain_pixel(std::size_t pixel) {
+        std::array<std::uint8_t, 4> rgba{};
+        if (texture.format == 7) {
+            const std::size_t offset = texture.data_absolute + pixel * 2U;
+            const std::uint16_t raw =
+                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset])) |
+                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset + 1U])
+                                           << 8U);
+            rgba = {static_cast<std::uint8_t>(((raw & 31U) * 255U + 15U) / 31U),
+                    static_cast<std::uint8_t>((((raw >> 5U) & 31U) * 255U + 15U) / 31U),
+                    static_cast<std::uint8_t>((((raw >> 10U) & 31U) * 255U + 15U) / 31U),
+                    static_cast<std::uint8_t>((raw & 0x8000U) != 0 ? 255U : 0U)};
+        } else {
+            if (auto failed = decode_indexed_pixel(pixel, rgba))
+                return failed;
+        }
+        for (std::size_t channel = 0; channel < rgba.size(); ++channel)
+            decoded.rgba[pixel * 4U + channel] = static_cast<std::byte>(rgba[channel]);
+        return std::nullopt;
+    }
+
+    std::optional<Error> decode_indexed_pixel(std::size_t pixel,
+                                              std::array<std::uint8_t, 4>& rgba) {
+        std::size_t index = 0;
+        std::uint8_t alpha = 255;
+        if (texture.format == 1) {
+            const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[pixel]);
+            index = packed & 31U;
+            alpha = static_cast<std::uint8_t>((((packed >> 5U) * 255U) + 3U) / 7U);
+        } else if (texture.format == 2) {
+            index = (std::to_integer<std::uint8_t>(texels[pixel / 4U]) >> ((pixel % 4U) * 2U)) & 3U;
+        } else if (texture.format == 3) {
+            index =
+                (std::to_integer<std::uint8_t>(texels[pixel / 2U]) >> ((pixel % 2U) * 4U)) & 15U;
+        } else if (texture.format == 4) {
+            index = std::to_integer<std::uint8_t>(texels[pixel]);
+        } else if (texture.format == 6) {
+            const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[pixel]);
+            index = packed & 7U;
+            alpha = static_cast<std::uint8_t>((((packed >> 3U) * 255U) + 15U) / 31U);
+        } else {
+            return failure("NSBTX_UNSUPPORTED_FORMAT");
+        }
+        const auto color = palette_rgb(index);
+        if (!color)
+            return failure("NSBTX_PALETTE_DATA_OUT_OF_BOUNDS");
+        rgba = {(*color)[0], (*color)[1], (*color)[2], alpha};
+        if (texture.format == 2 || texture.format == 3 || texture.format == 4)
+            rgba[3] = static_cast<std::uint8_t>(texture.color0_transparent && index == 0 ? 0 : 255);
+        return std::nullopt;
+    }
+};
+
+} // namespace
 
 Result<DecodedTexture> decode_texture(const TexturePack& pack, std::string_view texture_name,
                                       std::optional<std::string_view> palette_name) {
@@ -1724,157 +2126,18 @@ Result<DecodedTexture> decode_texture(const TexturePack& pack, std::string_view 
                      palette->data_absolute > pack.palette_data_end)))
         return Result<DecodedTexture>::failure(
             Error{ErrorCode::invalid_input, "NSBTX_TEXTURE_PACK_RANGE_OUT_OF_BOUNDS"});
-    const std::size_t pixel_count = static_cast<std::size_t>(texture.width) * texture.height;
-    DecodedTexture decoded{texture.width, texture.height, std::vector<std::byte>(pixel_count * 4U),
-                           false,         false,          false};
-    const auto finish = [&]() {
-        for (std::size_t pixel = 0; pixel < pixel_count; ++pixel) {
-            const std::uint8_t alpha = std::to_integer<std::uint8_t>(decoded.rgba[pixel * 4U + 3U]);
-            decoded.has_zero_alpha |= alpha == 0;
-            decoded.has_opaque_alpha |= alpha == 255;
-            decoded.has_partial_alpha |= alpha != 0 && alpha != 255;
-        }
-        return Result<DecodedTexture>::success(std::move(decoded));
-    };
-    const auto texels = pack.source.subspan(texture.data_absolute, texture.data_size);
-    const auto palette_rgb = [&](std::size_t index) -> std::optional<std::array<std::uint8_t, 3>> {
-        assert(palette != nullptr);
-        const std::size_t offset = palette->data_absolute + index * 2U;
-        if (offset + 2U > pack.palette_data_end)
-            return std::nullopt;
-        const std::uint16_t raw =
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset])) |
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset + 1U])
-                                       << 8U);
-        const auto expand = [](std::uint16_t channel) {
-            return static_cast<std::uint8_t>((channel * 255U + 15U) / 31U);
-        };
-        return std::array<std::uint8_t, 3>{expand(raw & 31U), expand((raw >> 5U) & 31U),
-                                           expand((raw >> 10U) & 31U)};
-    };
+
+    TextureDecoder decoder(pack, texture, palette);
     if (texture.format == 5) {
-        if (!texture.compressed_info_offset || texture.width % 4U != 0 || texture.height % 4U != 0)
-            return Result<DecodedTexture>::failure(
-                Error{ErrorCode::invalid_input, "NSBTX_BAD_COMPRESSED_DIMENSIONS"});
-        const std::size_t blocks_per_row = texture.width / 4U;
-        const std::size_t block_count = blocks_per_row * (texture.height / 4U);
-        if (texture.data_size != block_count * 4U ||
-            *texture.compressed_info_offset + block_count * 2U > pack.source.size())
-            return Result<DecodedTexture>::failure(
-                Error{ErrorCode::invalid_input, "NSBTX_BAD_COMPRESSED_DATA_LENGTH"});
-        const auto blend = [](std::uint8_t a, std::uint8_t b, unsigned numerator,
-                              unsigned denominator) {
-            return static_cast<std::uint8_t>((static_cast<unsigned>(a) * numerator +
-                                              static_cast<unsigned>(b) * (denominator - numerator) +
-                                              denominator / 2U) /
-                                             denominator);
-        };
-        for (std::size_t block = 0; block < block_count; ++block) {
-            const std::size_t control_offset = *texture.compressed_info_offset + block * 2U;
-            const std::uint16_t control =
-                static_cast<std::uint16_t>(
-                    std::to_integer<std::uint8_t>(pack.source[control_offset])) |
-                static_cast<std::uint16_t>(
-                    std::to_integer<std::uint8_t>(pack.source[control_offset + 1U]) << 8U);
-            const std::size_t base = static_cast<std::size_t>(control & 0x3fffU) * 2U;
-            const std::size_t mode = control >> 14U;
-            const auto c0 = palette_rgb(base);
-            const auto c1 = palette_rgb(base + 1U);
-            if (!c0 || !c1)
-                return Result<DecodedTexture>::failure(
-                    Error{ErrorCode::invalid_input, "NSBTX_PALETTE_DATA_OUT_OF_BOUNDS"});
-            std::array<std::array<std::uint8_t, 3>, 4> colors{*c0, *c1, {}, {}};
-            std::array<std::uint8_t, 4> alphas{255, 255, 255, 255};
-            if (mode == 0 || mode == 2) {
-                const auto c2 = palette_rgb(base + 2U);
-                if (!c2)
-                    return Result<DecodedTexture>::failure(
-                        Error{ErrorCode::invalid_input, "NSBTX_PALETTE_DATA_OUT_OF_BOUNDS"});
-                colors[2] = *c2;
-                if (mode == 0) {
-                    colors[3] = {0, 0, 0};
-                    alphas[3] = 0;
-                } else {
-                    const auto c3 = palette_rgb(base + 3U);
-                    if (!c3)
-                        return Result<DecodedTexture>::failure(
-                            Error{ErrorCode::invalid_input, "NSBTX_PALETTE_DATA_OUT_OF_BOUNDS"});
-                    colors[3] = *c3;
-                }
-            } else if (mode == 1) {
-                for (std::size_t channel = 0; channel < 3; ++channel)
-                    colors[2][channel] = blend((*c0)[channel], (*c1)[channel], 1U, 2U);
-                colors[3] = {0, 0, 0};
-                alphas[3] = 0;
-            } else {
-                for (std::size_t channel = 0; channel < 3; ++channel) {
-                    colors[2][channel] = blend((*c0)[channel], (*c1)[channel], 5U, 8U);
-                    colors[3][channel] = blend((*c0)[channel], (*c1)[channel], 3U, 8U);
-                }
-            }
-            for (std::size_t row = 0; row < 4; ++row) {
-                const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[block * 4U + row]);
-                for (std::size_t column = 0; column < 4; ++column) {
-                    const std::size_t color_index = (packed >> (column * 2U)) & 3U;
-                    const std::size_t x = (block % blocks_per_row) * 4U + column;
-                    const std::size_t y = (block / blocks_per_row) * 4U + row;
-                    const std::size_t pixel = y * texture.width + x;
-                    for (std::size_t channel = 0; channel < 3; ++channel)
-                        decoded.rgba[pixel * 4U + channel] =
-                            static_cast<std::byte>(colors[color_index][channel]);
-                    decoded.rgba[pixel * 4U + 3U] = static_cast<std::byte>(alphas[color_index]);
-                }
-            }
-        }
-        return finish();
+        if (auto ran = decoder.run_compressed(); !ran)
+            return Result<DecodedTexture>::failure(ran.error());
+        return decoder.finish();
     }
-    for (std::size_t pixel = 0; pixel < pixel_count; ++pixel) {
-        std::array<std::uint8_t, 4> rgba{};
-        if (texture.format == 7) {
-            const std::size_t offset = texture.data_absolute + pixel * 2U;
-            const std::uint16_t raw =
-                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset])) |
-                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(pack.source[offset + 1U])
-                                           << 8U);
-            rgba = {static_cast<std::uint8_t>(((raw & 31U) * 255U + 15U) / 31U),
-                    static_cast<std::uint8_t>((((raw >> 5U) & 31U) * 255U + 15U) / 31U),
-                    static_cast<std::uint8_t>((((raw >> 10U) & 31U) * 255U + 15U) / 31U),
-                    static_cast<std::uint8_t>((raw & 0x8000U) != 0 ? 255U : 0U)};
-        } else {
-            std::size_t index = 0;
-            std::uint8_t alpha = 255;
-            if (texture.format == 1) {
-                const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[pixel]);
-                index = packed & 31U;
-                alpha = static_cast<std::uint8_t>((((packed >> 5U) * 255U) + 3U) / 7U);
-            } else if (texture.format == 2) {
-                index =
-                    (std::to_integer<std::uint8_t>(texels[pixel / 4U]) >> ((pixel % 4U) * 2U)) & 3U;
-            } else if (texture.format == 3) {
-                index = (std::to_integer<std::uint8_t>(texels[pixel / 2U]) >> ((pixel % 2U) * 4U)) &
-                        15U;
-            } else if (texture.format == 4) {
-                index = std::to_integer<std::uint8_t>(texels[pixel]);
-            } else if (texture.format == 6) {
-                const std::uint8_t packed = std::to_integer<std::uint8_t>(texels[pixel]);
-                index = packed & 7U;
-                alpha = static_cast<std::uint8_t>((((packed >> 3U) * 255U) + 15U) / 31U);
-            } else
-                return Result<DecodedTexture>::failure(
-                    Error{ErrorCode::invalid_input, "NSBTX_UNSUPPORTED_FORMAT"});
-            const auto color = palette_rgb(index);
-            if (!color)
-                return Result<DecodedTexture>::failure(
-                    Error{ErrorCode::invalid_input, "NSBTX_PALETTE_DATA_OUT_OF_BOUNDS"});
-            rgba = {(*color)[0], (*color)[1], (*color)[2], alpha};
-            if (texture.format == 2 || texture.format == 3 || texture.format == 4)
-                rgba[3] =
-                    static_cast<std::uint8_t>(texture.color0_transparent && index == 0 ? 0 : 255);
-        }
-        for (std::size_t channel = 0; channel < rgba.size(); ++channel)
-            decoded.rgba[pixel * 4U + channel] = static_cast<std::byte>(rgba[channel]);
+    for (std::size_t pixel = 0; pixel < decoder.pixel_count; ++pixel) {
+        if (auto failed = decoder.decode_plain_pixel(pixel))
+            return Result<DecodedTexture>::failure(*failed);
     }
-    return finish();
+    return decoder.finish();
 }
 
 Result<std::vector<std::optional<DecodedTexture>>>
@@ -1905,6 +2168,102 @@ decode_material_textures(std::span<const MaterialRecord> materials, const Textur
     return Result<std::vector<std::optional<DecodedTexture>>>::success(std::move(decoded));
 }
 
+namespace {
+
+struct SbcCommandShape final {
+    std::size_t argument_count;
+    bool valid_option;
+};
+
+Result<SbcCommandShape> sbc_command_shape(const codec::Reader& reader, std::size_t position,
+                                          std::uint8_t opcode, std::uint8_t option) {
+    const auto failure = [](const char* context) {
+        return Result<SbcCommandShape>::failure(Error{ErrorCode::invalid_input, context});
+    };
+    std::size_t argument_count = 0;
+    bool valid_option = option == 0;
+    switch (opcode) {
+    case 0x00: // NOP
+    case 0x01: // RET
+        break;
+    case 0x02: // NODE
+    case 0x06: // NODEDESC
+    case 0x07: // BB
+    case 0x08: // BBY
+        valid_option = option <= (opcode == 0x02 ? 0 : 3);
+        argument_count = opcode == 0x02 || opcode == 0x06 ? 2U + (opcode == 0x06 ? 1U : 0U) : 1U;
+        if (opcode == 0x06 || opcode == 0x07 || opcode == 0x08)
+            argument_count += static_cast<std::size_t>(option & 1U) +
+                              static_cast<std::size_t>((option >> 1U) & 1U);
+        break;
+    case 0x03: // MTX
+        argument_count = 1;
+        break;
+    case 0x04: // MAT
+        valid_option = option <= 2;
+        argument_count = 1;
+        break;
+    case 0x05: // SHP
+        argument_count = 1;
+        break;
+    case 0x09: { // NODEMIX
+        const auto prefix = reader.bytes(position, 3);
+        if (!prefix)
+            return failure("SBC_NODEMIX_HEADER_OUT_OF_BOUNDS");
+        const auto term_count = reader.u8(position + 2U);
+        if (!term_count)
+            return failure("SBC_NODEMIX_HEADER_OUT_OF_BOUNDS");
+        argument_count = 2U + static_cast<std::size_t>(term_count.value()) * 3U;
+        break;
+    }
+    case 0x0a: // CALLDL
+        argument_count = 8;
+        break;
+    case 0x0b: // POSSCALE
+        valid_option = option <= 1;
+        break;
+    case 0x0c: // ENVMAP
+    case 0x0d: // PRJMAP
+        argument_count = 2;
+        break;
+    default:
+        return failure("SBC_UNKNOWN_OR_UNSUPPORTED_OPCODE");
+    }
+    return Result<SbcCommandShape>::success(SbcCommandShape{argument_count, valid_option});
+}
+
+bool sbc_slots_valid(const codec::Reader& reader, std::size_t position, std::uint8_t opcode,
+                     std::uint8_t option, std::size_t argument_count,
+                     const std::array<std::uint8_t, 3>& args) {
+    const auto argument_at = [&](std::size_t index) {
+        return reader.u8(position + 1U + index).value();
+    };
+    if (opcode == 0x03 && args[0] >= 32U)
+        return false;
+    if (opcode == 0x06) {
+        if ((option & 1U) != 0 && argument_at(3U) >= 32U)
+            return false;
+        if ((option & 2U) != 0 && argument_at((option & 1U) != 0 ? 4U : 3U) >= 32U)
+            return false;
+    }
+    if (opcode == 0x07 || opcode == 0x08) {
+        if ((option & 1U) != 0 && args[1] >= 32U)
+            return false;
+        if ((option & 2U) != 0 && args[(option & 1U) != 0 ? 2U : 1U] >= 32U)
+            return false;
+    }
+    if (opcode == 0x09) {
+        if (args[0] >= 32U)
+            return false;
+        for (std::size_t term_index = 0; 2U + term_index * 3U < argument_count; ++term_index)
+            if (reader.u8(position + 1U + 2U + term_index * 3U).value() >= 32U)
+                return false;
+    }
+    return true;
+}
+
+} // namespace
+
 Result<Sbc> decode_sbc(std::span<const std::byte> source) {
     const codec::Reader reader(source);
     Sbc sbc{};
@@ -1916,60 +2275,11 @@ Result<Sbc> decode_sbc(std::span<const std::byte> source) {
                 Error{ErrorCode::invalid_input, "SBC_COMMAND_OUT_OF_BOUNDS"});
         const std::uint8_t opcode = command.value() & 0x1fU;
         const std::uint8_t option = command.value() >> 5U;
-        std::size_t argument_count = 0;
-        bool valid_option = option == 0;
-        switch (opcode) {
-        case 0x00: // NOP
-        case 0x01: // RET
-            break;
-        case 0x02: // NODE
-        case 0x06: // NODEDESC
-        case 0x07: // BB
-        case 0x08: // BBY
-            valid_option = option <= (opcode == 0x02 ? 0 : 3);
-            argument_count =
-                opcode == 0x02 || opcode == 0x06 ? 2U + (opcode == 0x06 ? 1U : 0U) : 1U;
-            if (opcode == 0x06 || opcode == 0x07 || opcode == 0x08)
-                argument_count += static_cast<std::size_t>(option & 1U) +
-                                  static_cast<std::size_t>((option >> 1U) & 1U);
-            break;
-        case 0x03: // MTX
-            argument_count = 1;
-            break;
-        case 0x04: // MAT
-            valid_option = option <= 2;
-            argument_count = 1;
-            break;
-        case 0x05: // SHP
-            argument_count = 1;
-            break;
-        case 0x09: { // NODEMIX
-            const auto prefix = reader.bytes(position, 3);
-            if (!prefix)
-                return Result<Sbc>::failure(
-                    Error{ErrorCode::invalid_input, "SBC_NODEMIX_HEADER_OUT_OF_BOUNDS"});
-            const auto term_count = reader.u8(position + 2U);
-            if (!term_count)
-                return Result<Sbc>::failure(
-                    Error{ErrorCode::invalid_input, "SBC_NODEMIX_HEADER_OUT_OF_BOUNDS"});
-            argument_count = 2U + static_cast<std::size_t>(term_count.value()) * 3U;
-            break;
-        }
-        case 0x0a: // CALLDL
-            argument_count = 8;
-            break;
-        case 0x0b: // POSSCALE
-            valid_option = option <= 1;
-            break;
-        case 0x0c: // ENVMAP
-        case 0x0d: // PRJMAP
-            argument_count = 2;
-            break;
-        default:
-            return Result<Sbc>::failure(
-                Error{ErrorCode::invalid_input, "SBC_UNKNOWN_OR_UNSUPPORTED_OPCODE"});
-        }
-        if (!valid_option)
+        const auto shape = sbc_command_shape(reader, position, opcode, option);
+        if (!shape)
+            return Result<Sbc>::failure(shape.error());
+        const std::size_t argument_count = shape.value().argument_count;
+        if (!shape.value().valid_option)
             return Result<Sbc>::failure(Error{ErrorCode::invalid_input, "SBC_INVALID_OPTION_BITS"});
         if (!reader.bytes(position, 1U + argument_count))
             return Result<Sbc>::failure(
@@ -1986,37 +2296,10 @@ Result<Sbc> decode_sbc(std::span<const std::byte> source) {
                 args[index] = argument.value();
             decoded_command.arguments.push_back(argument.value());
         }
-        sbc.commands.push_back(std::move(decoded_command));
-
-        const auto slot_invalid = [&]() {
+        if (!sbc_slots_valid(reader, position, opcode, option, argument_count, args))
             return Result<Sbc>::failure(
                 Error{ErrorCode::invalid_input, "SBC_MATRIX_SLOT_OUT_OF_BOUNDS"});
-        };
-        const auto argument_at = [&](std::size_t index) {
-            return reader.u8(position + 1U + index).value();
-        };
-        if (opcode == 0x03 && args[0] >= 32U)
-            return slot_invalid();
-        if (opcode == 0x06) {
-            if ((option & 1U) != 0 && argument_at(3U) >= 32U)
-                return slot_invalid();
-            if ((option & 2U) != 0 && argument_at((option & 1U) != 0 ? 4U : 3U) >= 32U)
-                return slot_invalid();
-        }
-        if (opcode == 0x07 || opcode == 0x08) {
-            if ((option & 1U) != 0 && args[1] >= 32U)
-                return slot_invalid();
-            if ((option & 2U) != 0 && args[(option & 1U) != 0 ? 2U : 1U] >= 32U)
-                return slot_invalid();
-        }
-        if (opcode == 0x09) {
-            if (args[0] >= 32U)
-                return slot_invalid();
-            for (std::size_t term_index = 0; 2U + term_index * 3U < argument_count; ++term_index)
-                if (reader.u8(position + 1U + 2U + term_index * 3U).value() >= 32U)
-                    return slot_invalid();
-        }
-
+        sbc.commands.push_back(std::move(decoded_command));
         ++sbc.opcode_counts[opcode];
         position += argument_count + 1U;
         if (opcode == 0x01)

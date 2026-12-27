@@ -62,7 +62,7 @@ using producer::ReadLease;
 using storage::BufferBuilder;
 using storage::ImmutableBuffer;
 
-constexpr std::size_t stream_span_limit = 256U * 1024U;
+constexpr std::size_t stream_span_limit = std::size_t{256U} * 1024U;
 
 Error io_error(std::string context) { return Error{ErrorCode::io, std::move(context)}; }
 
@@ -426,6 +426,66 @@ class HostIoImpl final : public HostIo {
             return Result<std::monostate>::failure(io_error("dropped file close failed"));
         }
         return Result<std::monostate>::success();
+    }
+
+    Result<ImmutableBuffer> read_fully(const producer::ReadFully& command, IoToken token) {
+        auto opened = open_read(command.source);
+        if (!opened) {
+            return Result<ImmutableBuffer>::failure(opened.error());
+        }
+        const ReadLease lease = opened.value();
+        const auto settle = [this, lease](Result<ImmutableBuffer> result) {
+            auto closed = close_read(lease.id);
+            if (!closed && result) {
+                return Result<ImmutableBuffer>::failure(closed.error());
+            }
+            return result;
+        };
+        if (lease.size > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+            return settle(Result<ImmutableBuffer>::failure(
+                Error{ErrorCode::out_of_range, "source size exceeds address space"}));
+        }
+        const auto size = static_cast<std::size_t>(lease.size);
+        auto created = BufferBuilder::create(size, command.accounting, command.category);
+        if (!created) {
+            return settle(Result<ImmutableBuffer>::failure(created.error()));
+        }
+        BufferBuilder builder = std::move(created).value();
+        auto resized = builder.resize(size);
+        if (!resized) {
+            return settle(Result<ImmutableBuffer>::failure(resized.error()));
+        }
+        const auto found = reads_.find(lease.id);
+        if (found == reads_.end()) {
+            return settle(Result<ImmutableBuffer>::failure(invalid_error("read lease is closed")));
+        }
+        if (command.progress_bytes != nullptr) {
+            command.progress_bytes->store(0, std::memory_order_release);
+        }
+        std::uint64_t offset = 0;
+        while (offset < lease.size) {
+            if ((command.cancelled != nullptr &&
+                 command.cancelled->load(std::memory_order_acquire)) ||
+                is_cancelled(token)) {
+                return settle(Result<ImmutableBuffer>::failure(
+                    Error{ErrorCode::cancelled, "operation was cancelled"}));
+            }
+            const std::size_t length = static_cast<std::size_t>(
+                std::min<std::uint64_t>(lease.size - offset, stream_span_limit));
+            auto destination = builder.writable_range(static_cast<std::size_t>(offset), length);
+            if (!destination) {
+                return settle(Result<ImmutableBuffer>::failure(destination.error()));
+            }
+            auto read = read_exact(found->second, offset, destination.value());
+            if (!read) {
+                return settle(Result<ImmutableBuffer>::failure(read.error()));
+            }
+            offset += length;
+            if (command.progress_bytes != nullptr) {
+                command.progress_bytes->store(offset, std::memory_order_release);
+            }
+        }
+        return settle(std::move(builder).seal());
     }
 
     Result<ImmutableBuffer> read_owned(const std::string& relative_path) {
@@ -835,6 +895,10 @@ class HostIoImpl final : public HostIo {
                     auto result = close_read(command.lease_id);
                     complete(
                         producer::CloseReadCompletion{token, command.owner, std::move(result)});
+                } else if constexpr (std::is_same_v<Command, producer::ReadFully>) {
+                    auto result = read_fully(command, token);
+                    complete(
+                        producer::ReadFullyCompletion{token, command.owner, std::move(result)});
                 } else if constexpr (std::is_same_v<Command, producer::ReadOwned>) {
                     auto result = read_owned(command.relative_path);
                     complete(
@@ -891,6 +955,9 @@ class HostIoImpl final : public HostIo {
                 } else if constexpr (std::is_same_v<Command, producer::CloseRead>) {
                     complete(producer::CloseReadCompletion{token, command.owner,
                                                            Result<std::monostate>::failure(error)});
+                } else if constexpr (std::is_same_v<Command, producer::ReadFully>) {
+                    complete(producer::ReadFullyCompletion{
+                        token, command.owner, Result<ImmutableBuffer>::failure(error)});
                 } else if constexpr (std::is_same_v<Command, producer::ReadOwned>) {
                     complete(producer::ReadOwnedCompletion{
                         token, command.owner, Result<ImmutableBuffer>::failure(error)});

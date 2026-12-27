@@ -3,19 +3,12 @@
 
 #include <lua.hpp>
 
+#include "runtime/src/bridge/lua_result_push.hpp"
+
 namespace portemon::runtime::bridge::lua_producer_detail {
 
 void push_battle_scene_metadata(lua_State* state, const producer::BattleSceneResult& result) {
-    lua_newtable(state);
-    set_field(state, -1, "sceneKey", result.scene_key);
-    set_field(state, -1, "record", result.record);
-    set_field(state, -1, "marker", result.marker);
-    lua_newtable(state);
-    for (std::size_t index = 0; index < result.paths.size(); ++index) {
-        lua_pushlstring(state, result.paths[index].data(), result.paths[index].size());
-        lua_rawseti(state, -2, lua_array_index(index));
-    }
-    lua_setfield(state, -2, "paths");
+    push_fields_table(state, result);
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

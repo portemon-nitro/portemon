@@ -1,7 +1,15 @@
 set(PORTEMON_RUNTIME_TEST_SOURCES
     test_main.cpp
     producer_session_test.cpp
-    producer_operation_test.cpp
+    producer_operation_battle_test.cpp
+    producer_operation_bundle_test.cpp
+    producer_operation_model_test.cpp
+    producer_operation_mon_test.cpp
+    producer_operation_raster_g2d_test.cpp
+    producer_operation_script_test.cpp
+    producer_operation_field_test.cpp
+    producer_operation_audio_test.cpp
+    producer_operation_misc_test.cpp
     g2d_palette_bank_test.cpp
     mon_catalog_test.cpp
     audio_sbnk_test.cpp
@@ -52,7 +60,10 @@ if(PORTEMON_RUNTIME_THREAD_SANITIZERS)
 endif()
 foreach(suite IN ITEMS
     nitro_spl audio_sbnk nitro_g3d nitro_g2d mon_catalog buffer host value codec
-    rom_source g2d_palette_bank producer_operation producer_session producer_scheduler
+    rom_source g2d_palette_bank producer_operation_battle producer_operation_bundle
+    producer_operation_model producer_operation_mon producer_operation_raster_g2d
+    producer_operation_script producer_operation_field producer_operation_audio
+    producer_operation_misc producer_session producer_scheduler
     storage_store storage_snapshot storage_blob)
   add_test(NAME portemon_runtime_${suite} COMMAND portemon_runtime_tests ${suite})
   set_tests_properties(portemon_runtime_${suite} PROPERTIES TIMEOUT 120)

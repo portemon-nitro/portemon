@@ -22,33 +22,6 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
                 invalid("job definition conflicts with registration"));
         }
     }
-    const auto push_ready = [this](const JobRef& ref, Urgency urgency, JobSize size) {
-        switch (urgency) {
-        case Urgency::required:
-            required_.push_back(ref);
-            break;
-        case Urgency::near:
-            near_.push_back(ref);
-            break;
-        case Urgency::sweep: {
-            std::size_t insert_at = sweep_.size();
-            for (std::size_t index = 0; index < sweep_.size(); ++index) {
-                const auto found = jobs_.find(sweep_[index]);
-                if (found == jobs_.end() || found->second.state != State::queued ||
-                    found->second.job.urgency != Urgency::sweep ||
-                    found->second.pending_deps != 0) {
-                    continue;
-                }
-                if (found->second.job.size > size) {
-                    insert_at = index;
-                    break;
-                }
-            }
-            sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at), ref);
-            break;
-        }
-        }
-    };
     for (ScheduledJob& job : jobs) {
         const auto existing = jobs_.find(job.definition.ref);
         if (existing != jobs_.end()) {
@@ -199,6 +172,78 @@ std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
     return take(sweep_, Urgency::sweep);
 }
 
+void Scheduler::push_ready(const JobRef& ref, Urgency urgency, JobSize size) {
+    switch (urgency) {
+    case Urgency::required:
+        required_.push_back(ref);
+        break;
+    case Urgency::near:
+        near_.push_back(ref);
+        break;
+    case Urgency::sweep: {
+        std::size_t insert_at = sweep_.size();
+        for (std::size_t index = 0; index < sweep_.size(); ++index) {
+            const auto found = jobs_.find(sweep_[index]);
+            if (found == jobs_.end() || found->second.state != State::queued ||
+                found->second.job.urgency != Urgency::sweep || found->second.pending_deps != 0) {
+                continue;
+            }
+            if (found->second.job.size > size) {
+                insert_at = index;
+                break;
+            }
+        }
+        sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at), ref);
+        break;
+    }
+    }
+}
+
+void Scheduler::wake_dependents(const JobRef& ref) {
+    const auto dependents = dependents_.find(ref);
+    if (dependents == dependents_.end())
+        return;
+    for (const JobRef& dependent_ref : dependents->second) {
+        const auto dependent = jobs_.find(dependent_ref);
+        if (dependent == jobs_.end() || dependent->second.state != State::queued ||
+            dependent->second.pending_deps == 0) {
+            continue;
+        }
+        --dependent->second.pending_deps;
+    }
+    for (const JobRef& dependent_ref : dependents->second) {
+        const auto dependent = jobs_.find(dependent_ref);
+        if (dependent == jobs_.end() || dependent->second.state != State::queued ||
+            dependent->second.pending_deps != 0) {
+            continue;
+        }
+        push_ready(dependent_ref, dependent->second.job.urgency, dependent->second.job.size);
+    }
+}
+
+void Scheduler::fail_dependents(const JobRef& ref) {
+    std::vector<JobRef> pending;
+    const auto collect = [this, &pending](const JobRef& dependency) {
+        const auto dependents = dependents_.find(dependency);
+        if (dependents == dependents_.end())
+            return;
+        for (const JobRef& dependent_ref : dependents->second)
+            pending.push_back(dependent_ref);
+    };
+    collect(ref);
+    while (!pending.empty()) {
+        const JobRef dependent_ref = std::move(pending.back());
+        pending.pop_back();
+        const auto dependent = jobs_.find(dependent_ref);
+        if (dependent == jobs_.end() || dependent->second.state != State::queued)
+            continue;
+        dependent->second.state = State::failed;
+        if (queued_count_ != 0)
+            --queued_count_;
+        collect(dependent_ref);
+    }
+}
+
 Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtifact> result) {
     const auto found = jobs_.find(ref);
     if (found == jobs_.end() || found->second.state != State::running) {
@@ -210,78 +255,10 @@ Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtif
     found->second.state = result ? State::succeeded : State::failed;
     if (running_count_ != 0)
         --running_count_;
-    if (result) {
-        // Wake dependents whose last pending dependency this was.
-        const auto dependents = dependents_.find(ref);
-        if (dependents != dependents_.end()) {
-            for (const JobRef& dependent_ref : dependents->second) {
-                const auto dependent = jobs_.find(dependent_ref);
-                if (dependent == jobs_.end() || dependent->second.state != State::queued ||
-                    dependent->second.pending_deps == 0) {
-                    continue;
-                }
-                --dependent->second.pending_deps;
-            }
-            for (const JobRef& dependent_ref : dependents->second) {
-                const auto dependent = jobs_.find(dependent_ref);
-                if (dependent == jobs_.end() || dependent->second.state != State::queued ||
-                    dependent->second.pending_deps != 0) {
-                    continue;
-                }
-                switch (dependent->second.job.urgency) {
-                case Urgency::required:
-                    required_.push_back(dependent_ref);
-                    break;
-                case Urgency::near:
-                    near_.push_back(dependent_ref);
-                    break;
-                case Urgency::sweep: {
-                    const JobSize size = dependent->second.job.size;
-                    std::size_t insert_at = sweep_.size();
-                    for (std::size_t index = 0; index < sweep_.size(); ++index) {
-                        const auto entry = jobs_.find(sweep_[index]);
-                        if (entry == jobs_.end() || entry->second.state != State::queued ||
-                            entry->second.job.urgency != Urgency::sweep ||
-                            entry->second.pending_deps != 0) {
-                            continue;
-                        }
-                        if (entry->second.job.size > size) {
-                            insert_at = index;
-                            break;
-                        }
-                    }
-                    sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at),
-                                  dependent_ref);
-                    break;
-                }
-                }
-            }
-        }
-    } else {
-        // Dependents of a failed job can never run: fail them (and
-        // their transitive dependents) now instead of leaving them
-        // queued for the life of the session.
-        std::vector<JobRef> pending;
-        const auto collect = [this, &pending](const JobRef& dependency) {
-            const auto dependents = dependents_.find(dependency);
-            if (dependents == dependents_.end())
-                return;
-            for (const JobRef& dependent_ref : dependents->second)
-                pending.push_back(dependent_ref);
-        };
-        collect(ref);
-        while (!pending.empty()) {
-            const JobRef dependent_ref = std::move(pending.back());
-            pending.pop_back();
-            const auto dependent = jobs_.find(dependent_ref);
-            if (dependent == jobs_.end() || dependent->second.state != State::queued)
-                continue;
-            dependent->second.state = State::failed;
-            if (queued_count_ != 0)
-                --queued_count_;
-            collect(dependent_ref);
-        }
-    }
+    if (result)
+        wake_dependents(ref);
+    else
+        fail_dependents(ref);
     return Result<std::monostate>::success();
 }
 

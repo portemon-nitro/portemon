@@ -1,5 +1,6 @@
 // Admission order, promotion, deduplication, and occupied worker slots.
 #include "runtime/src/producer/scheduler.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>
@@ -21,9 +22,7 @@ Result<producer::PreparedArtifact> completion(const producer::JobRef& ref) {
     return Result<producer::PreparedArtifact>::success(producer::PreparedArtifact{ref, {}, {}, {}});
 }
 
-} // namespace
-
-void producer_scheduler_tests() {
+void admission_and_dependency_tests() {
     producer::Scheduler scheduler;
     auto jobs = std::vector<producer::ScheduledJob>{
         scheduled("sweep.first", producer::Urgency::sweep),
@@ -129,7 +128,9 @@ void producer_scheduler_tests() {
     }
     PORTEMON_CHECK(consumer_start->ref == consumer);
     PORTEMON_CHECK(scheduler.finish(consumer, completion(consumer)));
+}
 
+void failed_dependency_tests() {
     const producer::JobRef failed_prerequisite{"failed.prerequisite", ""};
     const producer::JobRef failed_consumer{"failed.consumer", ""};
     const producer::JobRef independent{"independent", ""};
@@ -172,7 +173,9 @@ void producer_scheduler_tests() {
         PORTEMON_CHECK(failure_scheduler.finish(failed_consumer, completion(failed_consumer)));
     PORTEMON_CHECK(failure_scheduler.statistics().occupied == 0);
     PORTEMON_CHECK(failure_scheduler.statistics().queued == 0);
+}
 
+void cancellation_tests() {
     // cancel_epoch fails every queued job of this (single-epoch)
     // scheduler and leaves the running attempt untouched.
     producer::Scheduler cancellation_scheduler;
@@ -195,7 +198,9 @@ void producer_scheduler_tests() {
     PORTEMON_CHECK(cancellation_scheduler.statistics().running == 1);
     PORTEMON_CHECK(cancellation_scheduler.finish(running_ref, completion(running_ref)));
     PORTEMON_CHECK(cancellation_scheduler.statistics().occupied == 0);
+}
 
+void retract_reenroll_tests() {
     // Retract + re-enroll: the retracted attempt's reverse edges must
     // not survive, or finishing one dependency would decrement the
     // re-enrolled job's pending count twice and admit it early.
@@ -235,7 +240,9 @@ void producer_scheduler_tests() {
             PORTEMON_CHECK(candidate.finish(dependent, completion(dependent)));
         PORTEMON_CHECK(candidate.statistics().occupied == 0);
     }
+}
 
+void transitive_failure_tests() {
     // Transitive failure: failing the head of a dependency chain
     // fails every dependent behind it, so none stays queued.
     {
@@ -261,7 +268,9 @@ void producer_scheduler_tests() {
         PORTEMON_CHECK(candidate.statistics().occupied == 0);
         PORTEMON_CHECK(!candidate.admit(1).has_value());
     }
+}
 
+void sweep_ordering_tests() {
     // Sweep ordering: within the sweep lane, size classes admit in
     // normal, heavy, jumbo order (FIFO inside each class) regardless
     // of enqueue order. Required/near lanes stay arrival-ordered.
@@ -284,6 +293,17 @@ void producer_scheduler_tests() {
         }
         PORTEMON_CHECK(candidate.statistics().occupied == 0);
     }
+}
+
+} // namespace
+
+void producer_scheduler_tests() {
+    admission_and_dependency_tests();
+    failed_dependency_tests();
+    cancellation_tests();
+    retract_reenroll_tests();
+    transitive_failure_tests();
+    sweep_ordering_tests();
 }
 
 } // namespace portemon::runtime::tests

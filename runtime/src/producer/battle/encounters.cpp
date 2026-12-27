@@ -163,14 +163,100 @@ Result<LiteralValue> encode_replacement(std::uint32_t member_id, std::uint32_t s
                         {"game", literal_string(std::string(game))}}));
 }
 
-Result<LiteralValue> decode_member(const EncountersOperation& operation, std::uint32_t member_id,
-                                   std::span<const std::byte> bytes,
-                                   const std::map<std::uint32_t, std::string>& species) {
+struct MemberSlotSets final {
+    std::vector<DecodedSlot> morning;
+    std::vector<DecodedSlot> day;
+    std::vector<DecodedSlot> night;
+    std::vector<DecodedSlot> surf;
+    std::vector<DecodedSlot> rock;
+    std::vector<DecodedSlot> old_rod;
+    std::vector<DecodedSlot> good_rod;
+    std::vector<DecodedSlot> super_rod;
+};
+
+struct MemberHeader final {
+    std::uint32_t radio_hoenn_first = 0;
+    std::uint32_t radio_hoenn_second = 0;
+    std::uint32_t radio_sinnoh_first = 0;
+    std::uint32_t radio_sinnoh_second = 0;
+    std::uint32_t land_swarm = 0;
+    std::uint32_t surf_swarm = 0;
+    std::uint32_t night_fish = 0;
+    std::uint32_t fish_swarm = 0;
+    std::uint32_t walk_rate = 0;
+    std::uint32_t surf_rate = 0;
+    std::uint32_t rock_rate = 0;
+    std::uint32_t old_rate = 0;
+    std::uint32_t good_rate = 0;
+    std::uint32_t super_rate = 0;
+};
+
+struct MemberReplacements final {
+    LiteralValue radio_hoenn;
+    LiteralValue radio_hoenn_alt;
+    LiteralValue radio_sinnoh;
+    LiteralValue radio_sinnoh_alt;
+    LiteralValue land_swarm;
+    LiteralValue surf_swarm;
+    LiteralValue night_fish;
+    LiteralValue fish_swarm;
+};
+
+[[nodiscard]] Result<MemberSlotSets>
+decode_member_slot_sets(const EncountersOperation& operation, std::uint32_t member_id,
+                        const codec::Reader& reader,
+                        const std::map<std::uint32_t, std::string>& species) {
     const EncounterLayout& layout = operation.layout;
-    if (bytes.size() != layout.member_size)
-        return Result<LiteralValue>::failure(invalid("encounter member has an unexpected size"));
-    const codec::Reader reader(bytes);
     const EncounterLayoutOffsets& offsets = layout.offsets;
+    MemberSlotSets sets;
+    auto morning_result =
+        decode_land_array(member_id, reader, offsets.morning, operation.slot_weights.land, species,
+                          layout.land_slots, offsets.land_levels);
+    if (!morning_result)
+        return Result<MemberSlotSets>::failure(morning_result.error());
+    sets.morning = std::move(morning_result).value();
+    auto day_result = decode_land_array(member_id, reader, offsets.day, operation.slot_weights.land,
+                                        species, layout.land_slots, offsets.land_levels);
+    if (!day_result)
+        return Result<MemberSlotSets>::failure(day_result.error());
+    sets.day = std::move(day_result).value();
+    auto night_result =
+        decode_land_array(member_id, reader, offsets.night, operation.slot_weights.land, species,
+                          layout.land_slots, offsets.land_levels);
+    if (!night_result)
+        return Result<MemberSlotSets>::failure(night_result.error());
+    sets.night = std::move(night_result).value();
+    auto surf_result = decode_water_array(member_id, reader, offsets.surf, layout.surf_slots,
+                                          operation.slot_weights.surf, species);
+    if (!surf_result)
+        return Result<MemberSlotSets>::failure(surf_result.error());
+    sets.surf = std::move(surf_result).value();
+    auto rock_result = decode_water_array(member_id, reader, offsets.rock, layout.rock_slots,
+                                          operation.slot_weights.rock, species);
+    if (!rock_result)
+        return Result<MemberSlotSets>::failure(rock_result.error());
+    sets.rock = std::move(rock_result).value();
+    auto old_rod_result = decode_water_array(member_id, reader, offsets.old_rod, layout.rod_slots,
+                                             operation.slot_weights.rod, species);
+    if (!old_rod_result)
+        return Result<MemberSlotSets>::failure(old_rod_result.error());
+    sets.old_rod = std::move(old_rod_result).value();
+    auto good_rod_result = decode_water_array(member_id, reader, offsets.good_rod, layout.rod_slots,
+                                              operation.slot_weights.rod, species);
+    if (!good_rod_result)
+        return Result<MemberSlotSets>::failure(good_rod_result.error());
+    sets.good_rod = std::move(good_rod_result).value();
+    auto super_rod_result =
+        decode_water_array(member_id, reader, offsets.super_rod, layout.rod_slots,
+                           operation.slot_weights.rod, species);
+    if (!super_rod_result)
+        return Result<MemberSlotSets>::failure(super_rod_result.error());
+    sets.super_rod = std::move(super_rod_result).value();
+    return Result<MemberSlotSets>::success(std::move(sets));
+}
+
+[[nodiscard]] Result<MemberHeader> decode_member_header(const codec::Reader& reader,
+                                                        const EncounterLayoutOffsets& offsets) {
     const auto read_u8 = [&reader](std::uint32_t offset) -> Result<std::uint32_t> {
         auto value = reader.u8(offset);
         if (!value)
@@ -183,60 +269,48 @@ Result<LiteralValue> decode_member(const EncountersOperation& operation, std::ui
             return Result<std::uint32_t>::failure(value.error());
         return Result<std::uint32_t>::success(value.value());
     };
-    auto morning =
-        decode_land_array(member_id, reader, offsets.morning, operation.slot_weights.land, species,
-                          layout.land_slots, offsets.land_levels);
-    if (!morning)
-        return Result<LiteralValue>::failure(morning.error());
-    auto day = decode_land_array(member_id, reader, offsets.day, operation.slot_weights.land,
-                                 species, layout.land_slots, offsets.land_levels);
-    if (!day)
-        return Result<LiteralValue>::failure(day.error());
-    auto night = decode_land_array(member_id, reader, offsets.night, operation.slot_weights.land,
-                                   species, layout.land_slots, offsets.land_levels);
-    if (!night)
-        return Result<LiteralValue>::failure(night.error());
-    auto surf = decode_water_array(member_id, reader, offsets.surf, layout.surf_slots,
-                                   operation.slot_weights.surf, species);
-    if (!surf)
-        return Result<LiteralValue>::failure(surf.error());
-    auto rock = decode_water_array(member_id, reader, offsets.rock, layout.rock_slots,
-                                   operation.slot_weights.rock, species);
-    if (!rock)
-        return Result<LiteralValue>::failure(rock.error());
-    auto old_rod = decode_water_array(member_id, reader, offsets.old_rod, layout.rod_slots,
-                                      operation.slot_weights.rod, species);
-    if (!old_rod)
-        return Result<LiteralValue>::failure(old_rod.error());
-    auto good_rod = decode_water_array(member_id, reader, offsets.good_rod, layout.rod_slots,
-                                       operation.slot_weights.rod, species);
-    if (!good_rod)
-        return Result<LiteralValue>::failure(good_rod.error());
-    auto super_rod = decode_water_array(member_id, reader, offsets.super_rod, layout.rod_slots,
-                                        operation.slot_weights.rod, species);
-    if (!super_rod)
-        return Result<LiteralValue>::failure(super_rod.error());
+    MemberHeader header;
+    const auto radio_hoenn_first_result = read_u16(offsets.radio_hoenn);
+    const auto radio_hoenn_second_result = read_u16(offsets.radio_hoenn + 2U);
+    const auto radio_sinnoh_first_result = read_u16(offsets.radio_sinnoh);
+    const auto radio_sinnoh_second_result = read_u16(offsets.radio_sinnoh + 2U);
+    const auto land_swarm_result = read_u16(offsets.land_swarm);
+    const auto surf_swarm_result = read_u16(offsets.surf_swarm);
+    const auto night_fish_result = read_u16(offsets.night_fish);
+    const auto fish_swarm_result = read_u16(offsets.fish_swarm);
+    const auto walk_rate_result = read_u8(offsets.walk_rate);
+    const auto surf_rate_result = read_u8(offsets.surf_rate);
+    const auto rock_rate_result = read_u8(offsets.rock_rate);
+    const auto old_rate_result = read_u8(offsets.old_rate);
+    const auto good_rate_result = read_u8(offsets.good_rate);
+    const auto super_rate_result = read_u8(offsets.super_rate);
+    if (!radio_hoenn_first_result || !radio_hoenn_second_result || !radio_sinnoh_first_result ||
+        !radio_sinnoh_second_result || !land_swarm_result || !surf_swarm_result ||
+        !night_fish_result || !fish_swarm_result || !walk_rate_result || !surf_rate_result ||
+        !rock_rate_result || !old_rate_result || !good_rate_result || !super_rate_result)
+        return Result<MemberHeader>::failure(invalid("encounter member header is truncated"));
+    header.radio_hoenn_first = radio_hoenn_first_result.value();
+    header.radio_hoenn_second = radio_hoenn_second_result.value();
+    header.radio_sinnoh_first = radio_sinnoh_first_result.value();
+    header.radio_sinnoh_second = radio_sinnoh_second_result.value();
+    header.land_swarm = land_swarm_result.value();
+    header.surf_swarm = surf_swarm_result.value();
+    header.night_fish = night_fish_result.value();
+    header.fish_swarm = fish_swarm_result.value();
+    header.walk_rate = walk_rate_result.value();
+    header.surf_rate = surf_rate_result.value();
+    header.rock_rate = rock_rate_result.value();
+    header.old_rate = old_rate_result.value();
+    header.good_rate = good_rate_result.value();
+    header.super_rate = super_rate_result.value();
+    return Result<MemberHeader>::success(header);
+}
 
+[[nodiscard]] Result<MemberReplacements>
+encode_member_replacements(const EncountersOperation& operation, std::uint32_t member_id,
+                           const std::map<std::uint32_t, std::string>& species,
+                           const MemberHeader& header) {
     const std::string game = operation.version_id;
-    const auto radio_hoenn_first = read_u16(offsets.radio_hoenn);
-    const auto radio_hoenn_second = read_u16(offsets.radio_hoenn + 2U);
-    const auto radio_sinnoh_first = read_u16(offsets.radio_sinnoh);
-    const auto radio_sinnoh_second = read_u16(offsets.radio_sinnoh + 2U);
-    const auto land_swarm = read_u16(offsets.land_swarm);
-    const auto surf_swarm = read_u16(offsets.surf_swarm);
-    const auto night_fish = read_u16(offsets.night_fish);
-    const auto fish_swarm = read_u16(offsets.fish_swarm);
-    const auto walk_rate = read_u8(offsets.walk_rate);
-    const auto surf_rate = read_u8(offsets.surf_rate);
-    const auto rock_rate = read_u8(offsets.rock_rate);
-    const auto old_rate = read_u8(offsets.old_rate);
-    const auto good_rate = read_u8(offsets.good_rate);
-    const auto super_rate = read_u8(offsets.super_rate);
-    if (!radio_hoenn_first || !radio_hoenn_second || !radio_sinnoh_first || !radio_sinnoh_second ||
-        !land_swarm || !surf_swarm || !night_fish || !fish_swarm || !walk_rate || !surf_rate ||
-        !rock_rate || !old_rate || !good_rate || !super_rate)
-        return Result<LiteralValue>::failure(invalid("encounter member header is truncated"));
-
     const EncounterReplacementSlots& replacements = operation.replacement_slots;
     auto with_slots = [](Result<LiteralValue> record,
                          std::vector<LiteralValue> slots) -> Result<LiteralValue> {
@@ -268,31 +342,31 @@ Result<LiteralValue> decode_member(const EncountersOperation& operation, std::ui
             entries.push_back(literal_number(slot));
         return entries;
     };
-    auto radio_hoenn = encode_replacement(member_id, radio_hoenn_first.value(),
+    auto radio_hoenn = encode_replacement(member_id, header.radio_hoenn_first,
                                           replacements.radio_first[0], game, species);
     radio_hoenn = with_slots(std::move(radio_hoenn), slot_list(replacements.radio_first));
-    auto radio_hoenn_alt = encode_replacement(member_id, radio_hoenn_second.value(),
+    auto radio_hoenn_alt = encode_replacement(member_id, header.radio_hoenn_second,
                                               replacements.radio_second[0], game, species);
     radio_hoenn_alt = with_slots(std::move(radio_hoenn_alt), slot_list(replacements.radio_second));
-    auto radio_sinnoh = encode_replacement(member_id, radio_sinnoh_first.value(),
+    auto radio_sinnoh = encode_replacement(member_id, header.radio_sinnoh_first,
                                            replacements.radio_first[0], game, species);
     radio_sinnoh = with_slots(std::move(radio_sinnoh), slot_list(replacements.radio_first));
-    auto radio_sinnoh_alt = encode_replacement(member_id, radio_sinnoh_second.value(),
+    auto radio_sinnoh_alt = encode_replacement(member_id, header.radio_sinnoh_second,
                                                replacements.radio_second[0], game, species);
     radio_sinnoh_alt =
         with_slots(std::move(radio_sinnoh_alt), slot_list(replacements.radio_second));
-    auto land_swarm_record = encode_replacement(member_id, land_swarm.value(),
-                                                replacements.land_swarm[0], game, species);
+    auto land_swarm_record =
+        encode_replacement(member_id, header.land_swarm, replacements.land_swarm[0], game, species);
     land_swarm_record =
         with_slots(std::move(land_swarm_record), slot_list(replacements.land_swarm));
-    auto surf_swarm_record = encode_replacement(member_id, surf_swarm.value(),
-                                                replacements.surf_swarm[0], game, species);
-    auto night_fish_record = encode_replacement(member_id, night_fish.value(), 3U, game, species);
+    auto surf_swarm_record =
+        encode_replacement(member_id, header.surf_swarm, replacements.surf_swarm[0], game, species);
+    auto night_fish_record = encode_replacement(member_id, header.night_fish, 3U, game, species);
     night_fish_record =
         with_rods(std::move(night_fish_record),
                   {{"good_rod", literal_number(replacements.night_fish_good_rod)},
                    {"super_rod", literal_number(replacements.night_fish_super_rod)}});
-    auto fish_swarm_record = encode_replacement(member_id, fish_swarm.value(), 2U, game, species);
+    auto fish_swarm_record = encode_replacement(member_id, header.fish_swarm, 2U, game, species);
     fish_swarm_record =
         with_rods(std::move(fish_swarm_record),
                   {{"old_rod", literal_array(slot_list(replacements.fish_swarm_old_rod))},
@@ -300,32 +374,58 @@ Result<LiteralValue> decode_member(const EncountersOperation& operation, std::ui
                    {"super_rod", literal_array(slot_list(replacements.fish_swarm_super_rod))}});
     if (!radio_hoenn || !radio_hoenn_alt || !radio_sinnoh || !radio_sinnoh_alt ||
         !land_swarm_record || !surf_swarm_record || !night_fish_record || !fish_swarm_record)
-        return Result<LiteralValue>::failure(invalid("encounter replacement is invalid"));
+        return Result<MemberReplacements>::failure(invalid("encounter replacement is invalid"));
+    return Result<MemberReplacements>::success(MemberReplacements{
+        std::move(radio_hoenn).value(), std::move(radio_hoenn_alt).value(),
+        std::move(radio_sinnoh).value(), std::move(radio_sinnoh_alt).value(),
+        std::move(land_swarm_record).value(), std::move(surf_swarm_record).value(),
+        std::move(night_fish_record).value(), std::move(fish_swarm_record).value()});
+}
 
+Result<LiteralValue> decode_member(const EncountersOperation& operation, std::uint32_t member_id,
+                                   std::span<const std::byte> bytes,
+                                   const std::map<std::uint32_t, std::string>& species) {
+    const EncounterLayout& layout = operation.layout;
+    if (bytes.size() != layout.member_size)
+        return Result<LiteralValue>::failure(invalid("encounter member has an unexpected size"));
+    const codec::Reader reader(bytes);
+    auto sets_result = decode_member_slot_sets(operation, member_id, reader, species);
+    if (!sets_result)
+        return Result<LiteralValue>::failure(sets_result.error());
+    MemberSlotSets sets = std::move(sets_result).value();
+    auto header_result = decode_member_header(reader, layout.offsets);
+    if (!header_result)
+        return Result<LiteralValue>::failure(header_result.error());
+    const MemberHeader& header = header_result.value();
+    auto replacements_result = encode_member_replacements(operation, member_id, species, header);
+    if (!replacements_result)
+        return Result<LiteralValue>::failure(replacements_result.error());
+    MemberReplacements replacements = std::move(replacements_result).value();
+    const std::string game = operation.version_id;
     return Result<LiteralValue>::success(literal_record(
-        {{"rates", literal_record({{"walking", literal_number(walk_rate.value())},
-                                   {"surfing", literal_number(surf_rate.value())},
-                                   {"rockSmash", literal_number(rock_rate.value())},
-                                   {"oldRod", literal_number(old_rate.value())},
-                                   {"goodRod", literal_number(good_rate.value())},
-                                   {"superRod", literal_number(super_rate.value())}})},
-         {"land", literal_record({{"morning", encode_slots(morning.value())},
-                                  {"day", encode_slots(day.value())},
-                                  {"night", encode_slots(night.value())}})},
-         {"surf", encode_slots(surf.value())},
-         {"rockSmash", encode_slots(rock.value())},
-         {"oldRod", encode_slots(old_rod.value())},
-         {"goodRod", encode_slots(good_rod.value())},
-         {"superRod", encode_slots(super_rod.value())},
+        {{"rates", literal_record({{"walking", literal_number(header.walk_rate)},
+                                   {"surfing", literal_number(header.surf_rate)},
+                                   {"rockSmash", literal_number(header.rock_rate)},
+                                   {"oldRod", literal_number(header.old_rate)},
+                                   {"goodRod", literal_number(header.good_rate)},
+                                   {"superRod", literal_number(header.super_rate)}})},
+         {"land", literal_record({{"morning", encode_slots(sets.morning)},
+                                  {"day", encode_slots(sets.day)},
+                                  {"night", encode_slots(sets.night)}})},
+         {"surf", encode_slots(sets.surf)},
+         {"rockSmash", encode_slots(sets.rock)},
+         {"oldRod", encode_slots(sets.old_rod)},
+         {"goodRod", encode_slots(sets.good_rod)},
+         {"superRod", encode_slots(sets.super_rod)},
          {"replacements",
-          literal_record({{"landSwarm", std::move(land_swarm_record).value()},
-                          {"surfSwarm", std::move(surf_swarm_record).value()},
-                          {"nightFish", std::move(night_fish_record).value()},
-                          {"fishSwarm", std::move(fish_swarm_record).value()},
-                          {"radioHoenn", std::move(radio_hoenn).value()},
-                          {"radioHoennAlt", std::move(radio_hoenn_alt).value()},
-                          {"radioSinnoh", std::move(radio_sinnoh).value()},
-                          {"radioSinnohAlt", std::move(radio_sinnoh_alt).value()}})},
+          literal_record({{"landSwarm", std::move(replacements.land_swarm)},
+                          {"surfSwarm", std::move(replacements.surf_swarm)},
+                          {"nightFish", std::move(replacements.night_fish)},
+                          {"fishSwarm", std::move(replacements.fish_swarm)},
+                          {"radioHoenn", std::move(replacements.radio_hoenn)},
+                          {"radioHoennAlt", std::move(replacements.radio_hoenn_alt)},
+                          {"radioSinnoh", std::move(replacements.radio_sinnoh)},
+                          {"radioSinnohAlt", std::move(replacements.radio_sinnoh_alt)}})},
          {"special",
           literal_record({{"safari", literal_record({{"context", literal_string("safari")},
                                                      {"version", literal_string(game)}})},
@@ -444,97 +544,98 @@ Result<LiteralValue> decode_safari_slot(const codec::Reader& reader, std::uint32
 // Solo Safari datasets: per-area base/bonus slot tables by encounter
 // type and time band plus per-bonus object conditions, and the static
 // placed-object facts supplied as operation parameters.
-Result<LiteralValue> decode_safari(std::span<const std::vector<std::byte>> members,
-                                   const std::vector<EncounterSafariObject>& objects,
-                                   const std::map<std::uint32_t, std::string>& species) {
-    if (members.size() < 12U)
-        return Result<LiteralValue>::failure(invalid("safari archive carries too few areas"));
-    constexpr std::array<std::string_view, 5> type_names{"land", "surf", "oldRod", "goodRod",
-                                                         "superRod"};
-    constexpr std::array<std::string_view, 3> band_names{"morning", "day", "night"};
-    std::vector<std::pair<std::int64_t, LiteralValue>> areas;
-    for (std::uint32_t area_type = 0; area_type < 12U; ++area_type) {
-        const std::vector<std::byte>& bytes = members[area_type];
-        if (bytes.size() < 8U)
-            return Result<LiteralValue>::failure(invalid("safari area source is invalid"));
-        const codec::Reader reader(bytes);
-        std::array<std::uint32_t, 5> bonus_counts{};
-        std::uint32_t expected = 8U;
-        for (std::uint32_t type = 0; type < 5U; ++type) {
-            auto count = reader.u8(type);
-            if (!count)
-                return Result<LiteralValue>::failure(invalid("safari area header is invalid"));
-            bonus_counts[type] = count.value();
-            expected += 3U * 10U * 4U + 3U * count.value() * 4U + count.value() * 4U;
+[[nodiscard]] Result<std::pair<LiteralValue, LiteralValue>>
+decode_safari_type(const codec::Reader& reader, std::uint32_t count, std::uint32_t& offset,
+                   const std::map<std::uint32_t, std::string>& species) {
+    static constexpr std::array<std::string_view, 3> band_names{"morning", "day", "night"};
+    FieldList base_bands;
+    for (std::uint32_t band = 0; band < 3U; ++band) {
+        std::vector<LiteralValue> slots;
+        for (std::uint32_t position = 0; position < 10U; ++position) {
+            auto slot = decode_safari_slot(reader, offset + (band * 10U + position) * 4U, species);
+            if (!slot)
+                return Result<std::pair<LiteralValue, LiteralValue>>::failure(slot.error());
+            slots.push_back(std::move(slot).value());
         }
-        if (bytes.size() != expected)
-            return Result<LiteralValue>::failure(
-                invalid("safari area size disagrees with its counts"));
-        std::uint32_t offset = 8U;
-        FieldList base_fields;
-        FieldList bonus_fields;
-        for (std::uint32_t type = 0; type < 5U; ++type) {
-            const std::uint32_t count = bonus_counts[type];
-            FieldList base_bands;
-            for (std::uint32_t band = 0; band < 3U; ++band) {
-                std::vector<LiteralValue> slots;
-                for (std::uint32_t position = 0; position < 10U; ++position) {
-                    auto slot =
-                        decode_safari_slot(reader, offset + (band * 10U + position) * 4U, species);
-                    if (!slot)
-                        return Result<LiteralValue>::failure(slot.error());
-                    slots.push_back(std::move(slot).value());
-                }
-                base_bands.push_back(
-                    {std::string(band_names[band]), literal_array(std::move(slots))});
-            }
-            offset += 3U * 10U * 4U;
-            std::array<std::uint32_t, 3> bonus_offsets{};
-            for (std::uint32_t band = 0; band < 3U; ++band)
-                bonus_offsets[band] = offset + band * count * 4U;
-            std::vector<std::vector<LiteralValue>> conditions(count);
-            for (std::uint32_t bonus = 0; bonus < count; ++bonus) {
-                const std::uint32_t condition_offset = offset + 3U * count * 4U + bonus * 4U;
-                auto first_type = reader.u8(condition_offset);
-                auto first_level = reader.u8(condition_offset + 1U);
-                auto second_type = reader.u8(condition_offset + 2U);
-                auto second_level = reader.u8(condition_offset + 3U);
-                if (!first_type || !first_level || !second_type || !second_level)
-                    return Result<LiteralValue>::failure(
-                        invalid("safari bonus condition is invalid"));
-                std::vector<LiteralValue> requirement{
-                    literal_record({{"objectType", literal_number(first_type.value())},
-                                    {"level", literal_number(first_level.value())}})};
-                if (second_type.value() != 0U)
-                    requirement.push_back(
-                        literal_record({{"objectType", literal_number(second_type.value())},
-                                        {"level", literal_number(second_level.value())}}));
-                conditions[bonus] = std::move(requirement);
-            }
-            FieldList bonus_bands;
-            for (std::uint32_t band = 0; band < 3U; ++band) {
-                std::vector<LiteralValue> entries;
-                for (std::uint32_t bonus = 0; bonus < count; ++bonus) {
-                    auto slot = decode_safari_slot(reader, bonus_offsets[band] + bonus * 4U,
-                                                   species, &conditions[bonus]);
-                    if (!slot)
-                        return Result<LiteralValue>::failure(slot.error());
-                    entries.push_back(std::move(slot).value());
-                }
-                bonus_bands.push_back(
-                    {std::string(band_names[band]), literal_array(std::move(entries))});
-            }
-            offset += 3U * count * 4U + count * 4U;
-            base_fields.push_back(
-                {std::string(type_names[type]), literal_record(std::move(base_bands))});
-            bonus_fields.push_back(
-                {std::string(type_names[type]), literal_record(std::move(bonus_bands))});
-        }
-        areas.push_back({static_cast<std::int64_t>(area_type),
-                         literal_record({{"base", literal_record(std::move(base_fields))},
-                                         {"bonus", literal_record(std::move(bonus_fields))}})});
+        base_bands.push_back({std::string(band_names[band]), literal_array(std::move(slots))});
     }
-    std::vector<std::pair<std::int64_t, LiteralValue>> object_entries;
+    offset += 3U * 10U * 4U;
+    std::array<std::uint32_t, 3> bonus_offsets{};
+    for (std::uint32_t band = 0; band < 3U; ++band)
+        bonus_offsets[band] = offset + band * count * 4U;
+    std::vector<std::vector<LiteralValue>> conditions(count);
+    for (std::uint32_t bonus = 0; bonus < count; ++bonus) {
+        const std::uint32_t condition_offset = offset + 3U * count * 4U + bonus * 4U;
+        auto first_type = reader.u8(condition_offset);
+        auto first_level = reader.u8(condition_offset + 1U);
+        auto second_type = reader.u8(condition_offset + 2U);
+        auto second_level = reader.u8(condition_offset + 3U);
+        if (!first_type || !first_level || !second_type || !second_level)
+            return Result<std::pair<LiteralValue, LiteralValue>>::failure(
+                invalid("safari bonus condition is invalid"));
+        std::vector<LiteralValue> requirement{
+            literal_record({{"objectType", literal_number(first_type.value())},
+                            {"level", literal_number(first_level.value())}})};
+        if (second_type.value() != 0U)
+            requirement.push_back(
+                literal_record({{"objectType", literal_number(second_type.value())},
+                                {"level", literal_number(second_level.value())}}));
+        conditions[bonus] = std::move(requirement);
+    }
+    FieldList bonus_bands;
+    for (std::uint32_t band = 0; band < 3U; ++band) {
+        std::vector<LiteralValue> entries;
+        for (std::uint32_t bonus = 0; bonus < count; ++bonus) {
+            auto slot = decode_safari_slot(reader, bonus_offsets[band] + bonus * 4U, species,
+                                           &conditions[bonus]);
+            if (!slot)
+                return Result<std::pair<LiteralValue, LiteralValue>>::failure(slot.error());
+            entries.push_back(std::move(slot).value());
+        }
+        bonus_bands.push_back({std::string(band_names[band]), literal_array(std::move(entries))});
+    }
+    offset += 3U * count * 4U + count * 4U;
+    return Result<std::pair<LiteralValue, LiteralValue>>::success(
+        {literal_record(std::move(base_bands)), literal_record(std::move(bonus_bands))});
+}
+
+[[nodiscard]] Result<LiteralValue>
+decode_safari_area(const std::vector<std::byte>& bytes,
+                   const std::map<std::uint32_t, std::string>& species) {
+    static constexpr std::array<std::string_view, 5> type_names{"land", "surf", "oldRod", "goodRod",
+                                                                "superRod"};
+    if (bytes.size() < 8U)
+        return Result<LiteralValue>::failure(invalid("safari area source is invalid"));
+    const codec::Reader reader(bytes);
+    std::array<std::uint32_t, 5> bonus_counts{};
+    std::uint32_t expected = 8U;
+    for (std::uint32_t type = 0; type < 5U; ++type) {
+        auto count = reader.u8(type);
+        if (!count)
+            return Result<LiteralValue>::failure(invalid("safari area header is invalid"));
+        bonus_counts[type] = count.value();
+        expected += 3U * 10U * 4U + 3U * count.value() * 4U + count.value() * 4U;
+    }
+    if (bytes.size() != expected)
+        return Result<LiteralValue>::failure(invalid("safari area size disagrees with its counts"));
+    std::uint32_t offset = 8U;
+    FieldList base_fields;
+    FieldList bonus_fields;
+    for (std::uint32_t type = 0; type < 5U; ++type) {
+        auto decoded = decode_safari_type(reader, bonus_counts[type], offset, species);
+        if (!decoded)
+            return Result<LiteralValue>::failure(decoded.error());
+        base_fields.push_back({std::string(type_names[type]), std::move(decoded.value().first)});
+        bonus_fields.push_back({std::string(type_names[type]), std::move(decoded.value().second)});
+    }
+    return Result<LiteralValue>::success(
+        literal_record({{"base", literal_record(std::move(base_fields))},
+                        {"bonus", literal_record(std::move(bonus_fields))}}));
+}
+
+[[nodiscard]] Result<std::monostate>
+encode_safari_objects(const std::vector<EncounterSafariObject>& objects,
+                      std::vector<std::pair<std::int64_t, LiteralValue>>& object_entries) {
     for (std::size_t index = 0; index < objects.size(); ++index) {
         const EncounterSafariObject& object = objects[index];
         FieldList fields{{"width", literal_number(object.width)},
@@ -550,6 +651,24 @@ Result<LiteralValue> decode_safari(std::span<const std::vector<std::byte>> membe
         object_entries.push_back(
             {static_cast<std::int64_t>(index), literal_record(std::move(fields))});
     }
+    return Result<std::monostate>::success();
+}
+
+Result<LiteralValue> decode_safari(std::span<const std::vector<std::byte>> members,
+                                   const std::vector<EncounterSafariObject>& objects,
+                                   const std::map<std::uint32_t, std::string>& species) {
+    if (members.size() < 12U)
+        return Result<LiteralValue>::failure(invalid("safari archive carries too few areas"));
+    std::vector<std::pair<std::int64_t, LiteralValue>> areas;
+    for (std::uint32_t area_type = 0; area_type < 12U; ++area_type) {
+        auto area = decode_safari_area(members[area_type], species);
+        if (!area)
+            return Result<LiteralValue>::failure(area.error());
+        areas.push_back({static_cast<std::int64_t>(area_type), std::move(area).value()});
+    }
+    std::vector<std::pair<std::int64_t, LiteralValue>> object_entries;
+    if (auto checked = encode_safari_objects(objects, object_entries); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     return Result<LiteralValue>::success(
         literal_record({{"context", literal_string("safari")},
                         {"areas", literal_keyed(std::move(areas))},
@@ -571,7 +690,7 @@ Result<LiteralValue> decode_pokeathlon(std::span<const std::vector<std::byte>> m
         const codec::Reader reader(bytes);
         std::vector<LiteralValue> species_keys;
         for (std::uint32_t seat = 0; seat < 3U; ++seat) {
-            auto species_id = reader.u16le(seat * 2U);
+            auto species_id = reader.u16le(static_cast<std::size_t>(seat) * 2U);
             if (!species_id)
                 return Result<LiteralValue>::failure(invalid("pokeathlon team member is invalid"));
             auto key = resolve_species(0U, species_id.value(), species);

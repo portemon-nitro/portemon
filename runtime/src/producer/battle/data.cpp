@@ -71,56 +71,156 @@ Result<LiteralValue> encode_move(std::uint32_t move_id, const std::string& key,
          {"flags", literal_record(std::move(flags))}}));
 }
 
+[[nodiscard]] Result<std::monostate>
+validate_move_keys(const BattleDataOperation& operation,
+                   std::map<std::uint32_t, std::string>& move_key_by_id) {
+    std::set<std::string> move_key_set;
+    for (const MonCatalogKey& row : operation.move_keys) {
+        if (row.key.empty() || !move_key_set.insert(row.key).second ||
+            !move_key_by_id.emplace(row.native_id, row.key).second)
+            return Result<std::monostate>::failure(invalid("battle-data move keys are invalid"));
+    }
+    if (move_key_by_id.empty() || move_key_by_id.begin()->first != 1U)
+        return Result<std::monostate>::failure(invalid("battle-data move keys must start at 1"));
+    const std::uint32_t last_move = move_key_by_id.rbegin()->first;
+    for (std::uint32_t native_id = 1; native_id <= last_move; ++native_id) {
+        if (!move_key_by_id.contains(native_id))
+            return Result<std::monostate>::failure(
+                invalid("source move identity has no semantic key"));
+    }
+
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+validate_move_bindings(const BattleDataOperation& operation,
+                       std::map<std::uint32_t, BattleDataMoveBinding>& bindings) {
+    for (const BattleDataMoveBinding& row : operation.move_bindings) {
+        if (row.key.empty() || row.behavior.empty() || !bindings.emplace(row.native_id, row).second)
+            return Result<std::monostate>::failure(
+                invalid("battle-data move bindings are invalid"));
+    }
+
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+validate_category_keys(const BattleDataOperation& operation,
+                       std::map<std::uint32_t, std::string>& category_by_id) {
+    for (const MonCatalogKey& row : operation.damage_categories) {
+        if (row.key.empty() || !category_by_id.emplace(row.native_id, row.key).second)
+            return Result<std::monostate>::failure(
+                invalid("battle-data damage categories are invalid"));
+    }
+    if (category_by_id.size() != 3U || !category_by_id.contains(0U) ||
+        !category_by_id.contains(1U) || !category_by_id.contains(2U))
+        return Result<std::monostate>::failure(
+            invalid("battle-data damage categories must cover 0..2"));
+
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+validate_type_keys(const BattleDataOperation& operation,
+                   std::map<std::uint32_t, std::string>& type_by_id) {
+    for (const MonCatalogKey& row : operation.type_keys) {
+        if (row.key.empty() || !type_by_id.emplace(row.native_id, row.key).second)
+            return Result<std::monostate>::failure(invalid("battle-data type keys are invalid"));
+    }
+    if (type_by_id.size() != 18U)
+        return Result<std::monostate>::failure(invalid("battle-data type keys must cover 0..17"));
+    for (std::uint32_t native_id = 0; native_id < 18U; ++native_id) {
+        if (!type_by_id.contains(native_id))
+            return Result<std::monostate>::failure(
+                invalid("source type identity has no semantic key"));
+    }
+
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+decode_message_banks(const BattleDataOperation& operation, const BattleDataMemberLists& members,
+                     const std::vector<messages::Glyph>& glyphs,
+                     const std::vector<messages::TextControl>& controls,
+                     std::array<std::vector<std::string>, 2>& banks) {
+    for (std::size_t role = 0; role < banks.size(); ++role) {
+        const std::uint32_t member_id = operation.message_bank_ids[role];
+        if (member_id >= members.messages.size())
+            return Result<std::monostate>::failure(invalid("battle-data message bank is missing"));
+        const std::vector<std::byte>& bytes = members.messages[member_id];
+        auto decoded = messages::decode_text_bank(
+            std::span<const std::byte>(bytes.data(), bytes.size()), glyphs, controls);
+        if (!decoded)
+            return Result<std::monostate>::failure(decoded.error());
+        if (decoded.value().size() != operation.message_counts[role])
+            return Result<std::monostate>::failure(
+                invalid("battle-data message bank count disagrees with config"));
+        banks[role] = std::move(decoded).value();
+    }
+
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+encode_move_entries(const BattleDataOperation&, const BattleDataMemberLists& members,
+                    std::map<std::uint32_t, std::string>& move_key_by_id,
+                    const std::map<std::uint32_t, BattleDataMoveBinding>& bindings,
+                    const std::map<std::uint32_t, std::string>& category_by_id,
+                    const std::map<std::uint32_t, std::string>& type_by_id,
+                    const std::array<std::vector<std::string>, 2>& banks, FieldList& move_entries) {
+    const std::uint32_t last_move = move_key_by_id.rbegin()->first;
+    move_entries.reserve(last_move);
+    for (std::uint32_t move_id = 1; move_id <= last_move; ++move_id) {
+        if (move_id >= members.moves.size())
+            return Result<std::monostate>::failure(invalid("battle-data move member is missing"));
+        const std::vector<std::byte>& bytes = members.moves[move_id];
+        auto decoded = model::decode_move(std::span<const std::byte>(bytes.data(), bytes.size()));
+        if (!decoded)
+            return Result<std::monostate>::failure(decoded.error());
+        const model::MoveRecord& record = decoded.value();
+        const auto category = category_by_id.find(record.category);
+        if (category == category_by_id.end())
+            return Result<std::monostate>::failure(
+                invalid("battle-data move carries an unknown category"));
+        const auto type = type_by_id.find(record.type);
+        if (type == type_by_id.end())
+            return Result<std::monostate>::failure(
+                invalid("battle-data move carries an unknown type"));
+        if (move_id >= banks[0].size() || banks[0][move_id].empty())
+            return Result<std::monostate>::failure(invalid("battle-data move has no name"));
+        if (move_id >= banks[1].size())
+            return Result<std::monostate>::failure(invalid("battle-data move has no description"));
+        const auto binding = bindings.find(move_id);
+        if (binding == bindings.end())
+            return Result<std::monostate>::failure(
+                invalid("battle-data move has no behavior binding"));
+        auto encoded =
+            encode_move(move_id, move_key_by_id[move_id], record, category->second, type->second,
+                        banks[0][move_id], banks[1][move_id], binding->second);
+        if (!encoded)
+            return Result<std::monostate>::failure(encoded.error());
+        move_entries.emplace_back(move_key_by_id[move_id], std::move(encoded).value());
+    }
+
+    return Result<std::monostate>::success();
+}
+
 } // namespace
 
 Result<LiteralValue> assemble_catalog(const BattleDataOperation& operation,
                                       const BattleDataMemberLists& members) {
     std::map<std::uint32_t, std::string> move_key_by_id;
-    std::set<std::string> move_key_set;
-    for (const MonCatalogKey& row : operation.move_keys) {
-        if (row.key.empty() || !move_key_set.insert(row.key).second ||
-            !move_key_by_id.emplace(row.native_id, row.key).second)
-            return Result<LiteralValue>::failure(invalid("battle-data move keys are invalid"));
-    }
-    if (move_key_by_id.empty() || move_key_by_id.begin()->first != 1U)
-        return Result<LiteralValue>::failure(invalid("battle-data move keys must start at 1"));
-    const std::uint32_t last_move = move_key_by_id.rbegin()->first;
-    for (std::uint32_t native_id = 1; native_id <= last_move; ++native_id) {
-        if (!move_key_by_id.contains(native_id))
-            return Result<LiteralValue>::failure(
-                invalid("source move identity has no semantic key"));
-    }
-
+    if (auto checked = validate_move_keys(operation, move_key_by_id); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     std::map<std::uint32_t, BattleDataMoveBinding> bindings;
-    for (const BattleDataMoveBinding& row : operation.move_bindings) {
-        if (row.key.empty() || row.behavior.empty() || !bindings.emplace(row.native_id, row).second)
-            return Result<LiteralValue>::failure(invalid("battle-data move bindings are invalid"));
-    }
-
+    if (auto checked = validate_move_bindings(operation, bindings); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     std::map<std::uint32_t, std::string> category_by_id;
-    for (const MonCatalogKey& row : operation.damage_categories) {
-        if (row.key.empty() || !category_by_id.emplace(row.native_id, row.key).second)
-            return Result<LiteralValue>::failure(
-                invalid("battle-data damage categories are invalid"));
-    }
-    if (category_by_id.size() != 3U || !category_by_id.contains(0U) ||
-        !category_by_id.contains(1U) || !category_by_id.contains(2U))
-        return Result<LiteralValue>::failure(
-            invalid("battle-data damage categories must cover 0..2"));
-
+    if (auto checked = validate_category_keys(operation, category_by_id); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     std::map<std::uint32_t, std::string> type_by_id;
-    for (const MonCatalogKey& row : operation.type_keys) {
-        if (row.key.empty() || !type_by_id.emplace(row.native_id, row.key).second)
-            return Result<LiteralValue>::failure(invalid("battle-data type keys are invalid"));
-    }
-    if (type_by_id.size() != 18U)
-        return Result<LiteralValue>::failure(invalid("battle-data type keys must cover 0..17"));
-    for (std::uint32_t native_id = 0; native_id < 18U; ++native_id) {
-        if (!type_by_id.contains(native_id))
-            return Result<LiteralValue>::failure(
-                invalid("source type identity has no semantic key"));
-    }
-
+    if (auto checked = validate_type_keys(operation, type_by_id); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     std::vector<messages::Glyph> glyphs;
     glyphs.reserve(operation.glyphs.size());
     for (const ItemsGlyph& glyph : operation.glyphs)
@@ -129,57 +229,14 @@ Result<LiteralValue> assemble_catalog(const BattleDataOperation& operation,
     controls.reserve(operation.text_controls.size());
     for (const ItemsTextControl& control : operation.text_controls)
         controls.push_back(messages::TextControl{control.code, control.name});
-
     std::array<std::vector<std::string>, 2> banks{};
-    for (std::size_t role = 0; role < banks.size(); ++role) {
-        const std::uint32_t member_id = operation.message_bank_ids[role];
-        if (member_id >= members.messages.size())
-            return Result<LiteralValue>::failure(invalid("battle-data message bank is missing"));
-        const std::vector<std::byte>& bytes = members.messages[member_id];
-        auto decoded = messages::decode_text_bank(
-            std::span<const std::byte>(bytes.data(), bytes.size()), glyphs, controls);
-        if (!decoded)
-            return Result<LiteralValue>::failure(decoded.error());
-        if (decoded.value().size() != operation.message_counts[role])
-            return Result<LiteralValue>::failure(
-                invalid("battle-data message bank count disagrees with config"));
-        banks[role] = std::move(decoded).value();
-    }
-
+    if (auto checked = decode_message_banks(operation, members, glyphs, controls, banks); !checked)
+        return Result<LiteralValue>::failure(checked.error());
     FieldList move_entries;
-    move_entries.reserve(last_move);
-    for (std::uint32_t move_id = 1; move_id <= last_move; ++move_id) {
-        if (move_id >= members.moves.size())
-            return Result<LiteralValue>::failure(invalid("battle-data move member is missing"));
-        const std::vector<std::byte>& bytes = members.moves[move_id];
-        auto decoded = model::decode_move(std::span<const std::byte>(bytes.data(), bytes.size()));
-        if (!decoded)
-            return Result<LiteralValue>::failure(decoded.error());
-        const model::MoveRecord& record = decoded.value();
-        const auto category = category_by_id.find(record.category);
-        if (category == category_by_id.end())
-            return Result<LiteralValue>::failure(
-                invalid("battle-data move carries an unknown category"));
-        const auto type = type_by_id.find(record.type);
-        if (type == type_by_id.end())
-            return Result<LiteralValue>::failure(
-                invalid("battle-data move carries an unknown type"));
-        if (move_id >= banks[0].size() || banks[0][move_id].empty())
-            return Result<LiteralValue>::failure(invalid("battle-data move has no name"));
-        if (move_id >= banks[1].size())
-            return Result<LiteralValue>::failure(invalid("battle-data move has no description"));
-        const auto binding = bindings.find(move_id);
-        if (binding == bindings.end())
-            return Result<LiteralValue>::failure(
-                invalid("battle-data move has no behavior binding"));
-        auto encoded =
-            encode_move(move_id, move_key_by_id[move_id], record, category->second, type->second,
-                        banks[0][move_id], banks[1][move_id], binding->second);
-        if (!encoded)
-            return Result<LiteralValue>::failure(encoded.error());
-        move_entries.emplace_back(move_key_by_id[move_id], std::move(encoded).value());
-    }
-
+    if (auto checked = encode_move_entries(operation, members, move_key_by_id, bindings,
+                                           category_by_id, type_by_id, banks, move_entries);
+        !checked)
+        return Result<LiteralValue>::failure(checked.error());
     std::sort(move_entries.begin(), move_entries.end(),
               [](const auto& left, const auto& right) { return left.first < right.first; });
     return Result<LiteralValue>::success(

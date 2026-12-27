@@ -239,7 +239,7 @@ Result<std::vector<EvolutionSlot>> decode_evolution(std::span<const std::byte> m
 }
 
 Result<std::vector<std::uint32_t>> decode_weight_table(std::span<const std::byte> member) {
-    if (member.size() != 494U * 4U)
+    if (member.size() != static_cast<std::size_t>(494U) * 4U)
         return Result<std::vector<std::uint32_t>>::failure(
             invalid("weight source table must contain 1976 bytes"));
 

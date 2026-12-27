@@ -178,6 +178,21 @@ struct LoweringState final {
         return read_word(stream, offset);
     }
     [[nodiscard]] std::size_t next_index() const { return instructions.size() + 1; }
+    std::int64_t dispatch_offset = 0;
+    Fields dispatch_fields = {};
+    bool dispatch_have_instruction = true;
+    std::size_t dispatch_instruction = 0;
+    std::int64_t dispatch_start = 0;
+    std::int64_t dispatch_stream_size = 0;
+    std::uint32_t dispatch_opcode = 0;
+    std::string dispatch_label{};
+    std::map<std::size_t, std::vector<BranchRef>> targets_by_instruction = {};
+    std::size_t targets_indexed = 0;
+
+    void add_target(std::int64_t target, std::optional<std::string> field,
+                    std::optional<std::size_t> case_index) {
+        targets.push_back(BranchRef{dispatch_instruction, target, std::move(field), case_index});
+    }
 };
 
 // One staged battle-background set: the resolver selection validated
@@ -228,48 +243,49 @@ struct LoweringState final {
                                     {"taskKind", str("battle-particle-system")}});
 }
 
-[[nodiscard]] Result<Literal> decode_particle_operands(LoweringState& state, std::int64_t start,
-                                                       std::uint32_t opcode,
-                                                       const std::string& label,
-                                                       std::int64_t& offset) {
+[[nodiscard]] Result<std::monostate> particle_action_setup(LoweringState& state, std::int64_t start,
+                                                           std::uint32_t opcode,
+                                                           const std::string& label,
+                                                           std::int64_t& offset, Fields& fields,
+                                                           std::uint32_t& callback_index) {
     const Literal* definition = source_input(state.effect_sources, opcode);
     if (definition == nullptr)
-        return Result<Literal>::failure(
+        return Result<std::monostate>::failure(
             decode_error(start, "particle handler frame is source-declared"));
     const auto operand_count_field = lit_int(lit_get(*definition, "operandCount"));
     if (!operand_count_field || *operand_count_field < 0)
-        return Result<Literal>::failure(
+        return Result<std::monostate>::failure(
             decode_error(start, "particle handler definition has no operand count"));
     const std::int64_t operand_count = *operand_count_field;
     std::vector<std::uint32_t> operands;
     for (std::int64_t index = 0; index < operand_count; ++index) {
         auto word = state.word(offset + index * 4);
         if (!word)
-            return Result<Literal>::failure(word.error());
+            return Result<std::monostate>::failure(word.error());
         operands.push_back(word.value());
     }
     if (opcode == 47U && operands.size() > 1 && operands[1] > 70U)
-        return Result<Literal>::failure(decode_error(
+        return Result<std::monostate>::failure(decode_error(
             start, "particle continuation slot is outside the source-allocated table", offset + 4));
     Resolution resolved = state.resolver("battler-particle-action", operands);
     if (!resolved.resolved || !lit_is_table(resolved.value))
-        return Result<Literal>::failure(decode_error(
+        return Result<std::monostate>::failure(decode_error(
             start, "handler " + label + " requires an unresolved particle action profile",
             offset + static_cast<std::int64_t>(operands.size()) * 4));
     if (lit_string(lit_get(resolved.value, "taskKind")) !=
         std::string("battler-effect-continuation"))
-        return Result<Literal>::failure(
+        return Result<std::monostate>::failure(
             decode_error(start, "particle action resolver returned an unknown task kind",
                          offset + static_cast<std::int64_t>(operands.size()) * 4));
     if (!operands.empty() && operands[0] > 15U)
-        return Result<Literal>::failure(
+        return Result<std::monostate>::failure(
             decode_error(start, "particle handler names a system outside the 16 slots", offset));
-    Fields fields{{"op", str("create-parameterized-battler-effect")},
-                  {"actionProfile", lit_get(resolved.value, "actionProfile") != nullptr
-                                        ? *lit_get(resolved.value, "actionProfile")
-                                        : literal_string("")},
-                  {"systemIndex", num(operands.empty() ? 0U : operands[0])},
-                  {"taskKind", str("battler-effect-continuation")}};
+    fields = {{"op", str("create-parameterized-battler-effect")},
+              {"actionProfile", lit_get(resolved.value, "actionProfile") != nullptr
+                                    ? *lit_get(resolved.value, "actionProfile")
+                                    : literal_string("")},
+              {"systemIndex", num(operands.empty() ? 0U : operands[0])},
+              {"taskKind", str("battler-effect-continuation")}};
     const auto* emitter = lit_get(resolved.value, "emitter");
     const auto* emitter_cases = lit_get(resolved.value, "emitterCases");
     const auto* callback_cases = lit_get(resolved.value, "callbackCases");
@@ -279,7 +295,7 @@ struct LoweringState final {
         if (action_profile == nullptr || !std::get_if<std::string>(&action_profile->value) ||
             emitter == nullptr || !std::get_if<double>(&emitter->value) ||
             emitter_cases != nullptr || callback_cases != nullptr || runtime_selection != nullptr)
-            return Result<Literal>::failure(decode_error(
+            return Result<std::monostate>::failure(decode_error(
                 start, "particle action resolver returned an invalid fixed emitter plan",
                 offset + static_cast<std::int64_t>(operands.size()) * 4));
         fields.emplace_back("emitter", literal_number(lit_int(emitter).value_or(0)));
@@ -290,7 +306,7 @@ struct LoweringState final {
             emitter_cases == nullptr || !lit_is_table(*emitter_cases) ||
             action_profile == nullptr || !std::get_if<std::string>(&action_profile->value) ||
             emitter != nullptr || callback_cases != nullptr)
-            return Result<Literal>::failure(decode_error(
+            return Result<std::monostate>::failure(decode_error(
                 start, "particle action resolver returned an invalid position-pair emitter map",
                 offset + static_cast<std::int64_t>(operands.size()) * 4));
         fields.emplace_back("runtimeSelection", str("battler-particle-position-pair"));
@@ -299,1237 +315,1655 @@ struct LoweringState final {
     offset += static_cast<std::int64_t>(operands.size()) * 4;
     const std::int64_t callback_operand =
         lit_int(lit_get(*definition, "callbackOperand")).value_or(0);
-    const std::uint32_t callback_index =
+    callback_index =
         callback_operand >= 1 && static_cast<std::size_t>(callback_operand) <= operands.size()
             ? operands[static_cast<std::size_t>(callback_operand) - 1]
             : 0U;
-    const auto trailer_word = [&state](std::int64_t at) -> Result<std::uint32_t> {
-        return state.word(at);
-    };
-    if (callback_index == 17U) {
-        auto config_count = trailer_word(offset + 4);
-        if (!config_count)
-            return Result<Literal>::failure(config_count.error());
-        if (config_count.value() != 6U)
-            return Result<Literal>::failure(
-                decode_error(offset, "emitter config count disagrees with the source reader"));
-        std::array<std::uint32_t, 6> config{};
-        for (std::size_t index = 0; index < config.size(); ++index) {
-            auto word = trailer_word(offset + 8 + static_cast<std::int64_t>(index) * 4);
-            if (!word)
-                return Result<Literal>::failure(word.error());
-            config[index] = word.value();
-        }
-        fields.emplace_back("emitterConfig", literal_record({{"zMode", num(config[0])},
-                                                             {"battlerOrder", num(config[1])},
-                                                             {"positionMode", num(config[2])},
-                                                             {"axisMode", num(config[3])},
-                                                             {"flags", num(config[4])},
-                                                             {"cameraMode", num(config[5])}}));
-        offset += 8 + static_cast<std::int64_t>(config_count.value()) * 4;
-        const std::uint32_t position_mode = config[2];
-        if (position_mode == 100U || position_mode == 101U) {
-            std::vector<Literal> type_offsets;
-            for (std::uint32_t type_index = 0; type_index < 6U; ++type_index) {
-                auto block_count = trailer_word(offset + 4);
-                if (!block_count)
-                    return Result<Literal>::failure(block_count.error());
-                if (block_count.value() != 4U)
-                    return Result<Literal>::failure(decode_error(
-                        offset, "emitter type offset count disagrees with the source reader"));
-                auto ignore_side = trailer_word(offset + 8);
-                auto x = trailer_word(offset + 12);
-                auto y = trailer_word(offset + 16);
-                auto z = trailer_word(offset + 20);
-                if (!ignore_side || !x || !y || !z)
-                    return Result<Literal>::failure(invalid("emitter type offset is truncated"));
-                type_offsets.push_back(literal_record({{"ignoreSide", num(ignore_side.value())},
-                                                       {"x", num_signed(signed32_of(x.value()))},
-                                                       {"y", num_signed(signed32_of(y.value()))},
-                                                       {"z", num_signed(signed32_of(z.value()))}}));
-                offset += 8 + static_cast<std::int64_t>(block_count.value()) * 4;
-            }
-            fields.emplace_back("typeOffsets", literal_array(std::move(type_offsets)));
-        }
-        if (position_mode == 3U || position_mode == 4U || position_mode == 5U ||
-            position_mode == 12U || position_mode == 13U) {
-            auto offset_count = trailer_word(offset + 4);
-            if (!offset_count)
-                return Result<Literal>::failure(offset_count.error());
-            if (offset_count.value() != 4U)
-                return Result<Literal>::failure(
-                    decode_error(offset, "emitter offset count disagrees with the source reader"));
-            auto ignore_side = trailer_word(offset + 8);
-            auto x = trailer_word(offset + 12);
-            auto y = trailer_word(offset + 16);
-            auto z = trailer_word(offset + 20);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> append_emitter_type_offsets(LoweringState& state, std::int64_t,
+                                                                 std::int64_t& offset,
+                                                                 Fields& fields,
+                                                                 std::uint32_t position_mode) {
+    if (position_mode == 100U || position_mode == 101U) {
+        std::vector<Literal> type_offsets;
+        for (std::uint32_t type_index = 0; type_index < 6U; ++type_index) {
+            auto block_count = state.word(offset + 4);
+            if (!block_count)
+                return Result<std::monostate>::failure(block_count.error());
+            if (block_count.value() != 4U)
+                return Result<std::monostate>::failure(decode_error(
+                    offset, "emitter type offset count disagrees with the source reader"));
+            auto ignore_side = state.word(offset + 8);
+            auto x = state.word(offset + 12);
+            auto y = state.word(offset + 16);
+            auto z = state.word(offset + 20);
             if (!ignore_side || !x || !y || !z)
-                return Result<Literal>::failure(invalid("emitter offset is truncated"));
-            fields.emplace_back("emitterOffset",
-                                literal_record({{"ignoreSide", num(ignore_side.value())},
+                return Result<std::monostate>::failure(invalid("emitter type offset is truncated"));
+            type_offsets.push_back(literal_record({{"ignoreSide", num(ignore_side.value())},
+                                                   {"x", num_signed(signed32_of(x.value()))},
+                                                   {"y", num_signed(signed32_of(y.value()))},
+                                                   {"z", num_signed(signed32_of(z.value()))}}));
+            offset += 8 + static_cast<std::int64_t>(block_count.value()) * 4;
+        }
+        fields.emplace_back("typeOffsets", literal_array(std::move(type_offsets)));
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> append_emitter_offset(LoweringState& state, std::int64_t,
+                                                           std::int64_t& offset, Fields& fields,
+                                                           std::uint32_t position_mode) {
+    if (position_mode == 3U || position_mode == 4U || position_mode == 5U || position_mode == 12U ||
+        position_mode == 13U) {
+        auto offset_count = state.word(offset + 4);
+        if (!offset_count)
+            return Result<std::monostate>::failure(offset_count.error());
+        if (offset_count.value() != 4U)
+            return Result<std::monostate>::failure(
+                decode_error(offset, "emitter offset count disagrees with the source reader"));
+        auto ignore_side = state.word(offset + 8);
+        auto x = state.word(offset + 12);
+        auto y = state.word(offset + 16);
+        auto z = state.word(offset + 20);
+        if (!ignore_side || !x || !y || !z)
+            return Result<std::monostate>::failure(invalid("emitter offset is truncated"));
+        fields.emplace_back("emitterOffset",
+                            literal_record({{"ignoreSide", num(ignore_side.value())},
+                                            {"x", num_signed(signed32_of(x.value()))},
+                                            {"y", num_signed(signed32_of(y.value()))},
+                                            {"z", num_signed(signed32_of(z.value()))}}));
+        offset += 8 + static_cast<std::int64_t>(offset_count.value()) * 4;
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+append_emitter_field_scripts(LoweringState& state, std::int64_t, std::int64_t& offset,
+                             Fields& fields, std::uint32_t flags) {
+    std::vector<Literal> field_scripts;
+    for (const std::uint32_t mask : {2U, 16U, 32U, 64U, 128U, 4096U, 8192U}) {
+        if ((flags / mask) % 2U != 1U)
+            continue;
+        auto field_count = state.word(offset + 4);
+        if (!field_count)
+            return Result<std::monostate>::failure(field_count.error());
+        if (field_count.value() != 5U)
+            return Result<std::monostate>::failure(
+                decode_error(offset, "emitter field count disagrees with the source reader"));
+        auto mode = state.word(offset + 8);
+        auto ignore_side = state.word(offset + 12);
+        auto x = state.word(offset + 16);
+        auto y = state.word(offset + 20);
+        auto z = state.word(offset + 24);
+        if (!mode || !ignore_side || !x || !y || !z)
+            return Result<std::monostate>::failure(invalid("emitter field script is truncated"));
+        field_scripts.push_back(literal_record({{"mask", num(mask)},
+                                                {"mode", num(mode.value())},
+                                                {"ignoreSide", num(ignore_side.value())},
                                                 {"x", num_signed(signed32_of(x.value()))},
                                                 {"y", num_signed(signed32_of(y.value()))},
                                                 {"z", num_signed(signed32_of(z.value()))}}));
-            offset += 8 + static_cast<std::int64_t>(offset_count.value()) * 4;
-        }
-        std::vector<Literal> field_scripts;
-        for (const std::uint32_t mask : {2U, 16U, 32U, 64U, 128U, 4096U, 8192U}) {
-            if ((config[4] / mask) % 2U != 1U)
-                continue;
-            auto field_count = trailer_word(offset + 4);
-            if (!field_count)
-                return Result<Literal>::failure(field_count.error());
-            if (field_count.value() != 5U)
-                return Result<Literal>::failure(
-                    decode_error(offset, "emitter field count disagrees with the source reader"));
-            auto mode = trailer_word(offset + 8);
-            auto ignore_side = trailer_word(offset + 12);
-            auto x = trailer_word(offset + 16);
-            auto y = trailer_word(offset + 20);
-            auto z = trailer_word(offset + 24);
-            if (!mode || !ignore_side || !x || !y || !z)
-                return Result<Literal>::failure(invalid("emitter field script is truncated"));
-            field_scripts.push_back(literal_record({{"mask", num(mask)},
-                                                    {"mode", num(mode.value())},
-                                                    {"ignoreSide", num(ignore_side.value())},
-                                                    {"x", num_signed(signed32_of(x.value()))},
-                                                    {"y", num_signed(signed32_of(y.value()))},
-                                                    {"z", num_signed(signed32_of(z.value()))}}));
-            offset += 8 + static_cast<std::int64_t>(field_count.value()) * 4;
-        }
-        if (!field_scripts.empty())
-            fields.emplace_back("fieldScripts", literal_array(std::move(field_scripts)));
-        // The camera trailer is consumed last (position, then flags,
-        // then camera).
-        if (config[5] == 2U) {
-            auto camera_count = trailer_word(offset + 4);
-            if (!camera_count)
-                return Result<Literal>::failure(camera_count.error());
-            if (camera_count.value() != 4U)
-                return Result<Literal>::failure(
-                    decode_error(offset, "emitter camera count disagrees with the source reader"));
-            auto x = trailer_word(offset + 12);
-            auto y = trailer_word(offset + 16);
-            auto z = trailer_word(offset + 20);
-            if (!x || !y || !z)
-                return Result<Literal>::failure(invalid("emitter camera angles are truncated"));
-            fields.emplace_back("cameraAngles", literal_record({{"x", num(x.value())},
-                                                                {"y", num(y.value())},
-                                                                {"z", num(z.value())}}));
-            offset += 8 + static_cast<std::int64_t>(camera_count.value()) * 4;
-        }
+        offset += 8 + static_cast<std::int64_t>(field_count.value()) * 4;
+    }
+    if (!field_scripts.empty())
+        fields.emplace_back("fieldScripts", literal_array(std::move(field_scripts)));
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> append_emitter_camera(LoweringState& state, std::int64_t,
+                                                           std::int64_t& offset, Fields& fields,
+                                                           std::uint32_t camera_mode) {
+    if (camera_mode == 2U) {
+        auto camera_count = state.word(offset + 4);
+        if (!camera_count)
+            return Result<std::monostate>::failure(camera_count.error());
+        if (camera_count.value() != 4U)
+            return Result<std::monostate>::failure(
+                decode_error(offset, "emitter camera count disagrees with the source reader"));
+        auto x = state.word(offset + 12);
+        auto y = state.word(offset + 16);
+        auto z = state.word(offset + 20);
+        if (!x || !y || !z)
+            return Result<std::monostate>::failure(invalid("emitter camera angles are truncated"));
+        fields.emplace_back(
+            "cameraAngles",
+            literal_record({{"x", num(x.value())}, {"y", num(y.value())}, {"z", num(z.value())}}));
+        offset += 8 + static_cast<std::int64_t>(camera_count.value()) * 4;
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> append_emitter_config(LoweringState& state, std::int64_t start,
+                                                           std::int64_t& offset, Fields& fields) {
+    auto config_count = state.word(offset + 4);
+    if (!config_count)
+        return Result<std::monostate>::failure(config_count.error());
+    if (config_count.value() != 6U)
+        return Result<std::monostate>::failure(
+            decode_error(offset, "emitter config count disagrees with the source reader"));
+    std::array<std::uint32_t, 6> config{};
+    for (std::size_t index = 0; index < config.size(); ++index) {
+        auto word = state.word(offset + 8 + static_cast<std::int64_t>(index) * 4);
+        if (!word)
+            return Result<std::monostate>::failure(word.error());
+        config[index] = word.value();
+    }
+    fields.emplace_back("emitterConfig", literal_record({{"zMode", num(config[0])},
+                                                         {"battlerOrder", num(config[1])},
+                                                         {"positionMode", num(config[2])},
+                                                         {"axisMode", num(config[3])},
+                                                         {"flags", num(config[4])},
+                                                         {"cameraMode", num(config[5])}}));
+    offset += 8 + static_cast<std::int64_t>(config_count.value()) * 4;
+    if (auto checked = append_emitter_type_offsets(state, start, offset, fields, config[2]);
+        !checked)
+        return checked;
+    if (auto checked = append_emitter_offset(state, start, offset, fields, config[2]); !checked)
+        return checked;
+    if (auto checked = append_emitter_field_scripts(state, start, offset, fields, config[4]);
+        !checked)
+        return checked;
+    return append_emitter_camera(state, start, offset, fields, config[5]);
+}
+
+[[nodiscard]] Result<std::monostate> append_script_target(LoweringState& state, std::int64_t,
+                                                          std::int64_t& offset, Fields& fields,
+                                                          std::uint32_t callback_index) {
+    if (callback_index == 11U || callback_index == 16U) {
+        auto target_count = state.word(offset + 4);
+        if (!target_count)
+            return Result<std::monostate>::failure(target_count.error());
+        if (target_count.value() != 4U)
+            return Result<std::monostate>::failure(decode_error(
+                offset, "emitter script target count disagrees with the source reader"));
+        auto tx = state.word(offset + 8);
+        auto ty = state.word(offset + 12);
+        auto tz = state.word(offset + 16);
+        auto scale_kind = state.word(offset + 20);
+        if (!tx || !ty || !tz || !scale_kind)
+            return Result<std::monostate>::failure(invalid("emitter script target is truncated"));
+        fields.emplace_back("scriptTarget",
+                            literal_record({{"x", num_signed(signed32_of(tx.value()))},
+                                            {"y", num_signed(signed32_of(ty.value()))},
+                                            {"z", num_signed(signed32_of(tz.value()))},
+                                            {"scaleKind", num(scale_kind.value())}}));
+        offset += 8 + static_cast<std::int64_t>(target_count.value()) * 4;
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> append_script_vectors(LoweringState& state, std::int64_t start,
+                                                           std::int64_t& offset, Fields& fields,
+                                                           std::uint32_t callback_index) {
+    std::vector<Literal> script_vectors;
+    for (std::uint32_t vector_index = 0; vector_index < 7U; ++vector_index) {
+        auto vector_count = state.word(offset + 4);
+        if (!vector_count)
+            return Result<std::monostate>::failure(vector_count.error());
+        if (vector_count.value() != 3U)
+            return Result<std::monostate>::failure(decode_error(
+                offset, "emitter script vector count disagrees with the source reader"));
+        auto x = state.word(offset + 8);
+        auto y = state.word(offset + 12);
+        auto z = state.word(offset + 16);
+        if (!x || !y || !z)
+            return Result<std::monostate>::failure(invalid("emitter script vector is truncated"));
+        script_vectors.push_back(literal_record({{"x", num_signed(signed32_of(x.value()))},
+                                                 {"y", num_signed(signed32_of(y.value()))},
+                                                 {"z", num_signed(signed32_of(z.value()))}}));
+        offset += 8 + static_cast<std::int64_t>(vector_count.value()) * 4;
+    }
+    fields.emplace_back("scriptVectors", literal_array(std::move(script_vectors)));
+    auto position_count = state.word(offset + 4);
+    if (!position_count)
+        return Result<std::monostate>::failure(position_count.error());
+    if (position_count.value() != 3U)
+        return Result<std::monostate>::failure(
+            decode_error(offset, "emitter script position count disagrees with the source reader"));
+    auto px = state.word(offset + 8);
+    auto py = state.word(offset + 12);
+    auto pz = state.word(offset + 16);
+    if (!px || !py || !pz)
+        return Result<std::monostate>::failure(invalid("emitter script position is truncated"));
+    fields.emplace_back("scriptPosition",
+                        literal_record({{"x", num_signed(signed32_of(px.value()))},
+                                        {"y", num_signed(signed32_of(py.value()))},
+                                        {"z", num_signed(signed32_of(pz.value()))}}));
+    offset += 8 + static_cast<std::int64_t>(position_count.value()) * 4;
+    if (auto checked = append_script_target(state, start, offset, fields, callback_index); !checked)
+        return checked;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<Literal> decode_particle_operands(LoweringState& state, std::int64_t start,
+                                                       std::uint32_t opcode,
+                                                       const std::string& label,
+                                                       std::int64_t& offset) {
+    Fields fields;
+    std::uint32_t callback_index = 0;
+    if (auto checked =
+            particle_action_setup(state, start, opcode, label, offset, fields, callback_index);
+        !checked)
+        return Result<Literal>::failure(checked.error());
+    if (callback_index == 17U) {
+        if (auto checked = append_emitter_config(state, start, offset, fields); !checked)
+            return Result<Literal>::failure(checked.error());
     }
     if (callback_index >= 5U && callback_index <= 16U) {
-        std::vector<Literal> script_vectors;
-        for (std::uint32_t vector_index = 0; vector_index < 7U; ++vector_index) {
-            auto vector_count = trailer_word(offset + 4);
-            if (!vector_count)
-                return Result<Literal>::failure(vector_count.error());
-            if (vector_count.value() != 3U)
-                return Result<Literal>::failure(decode_error(
-                    offset, "emitter script vector count disagrees with the source reader"));
-            auto x = trailer_word(offset + 8);
-            auto y = trailer_word(offset + 12);
-            auto z = trailer_word(offset + 16);
-            if (!x || !y || !z)
-                return Result<Literal>::failure(invalid("emitter script vector is truncated"));
-            script_vectors.push_back(literal_record({{"x", num_signed(signed32_of(x.value()))},
-                                                     {"y", num_signed(signed32_of(y.value()))},
-                                                     {"z", num_signed(signed32_of(z.value()))}}));
-            offset += 8 + static_cast<std::int64_t>(vector_count.value()) * 4;
-        }
-        fields.emplace_back("scriptVectors", literal_array(std::move(script_vectors)));
-        auto position_count = trailer_word(offset + 4);
-        if (!position_count)
-            return Result<Literal>::failure(position_count.error());
-        if (position_count.value() != 3U)
-            return Result<Literal>::failure(decode_error(
-                offset, "emitter script position count disagrees with the source reader"));
-        auto px = trailer_word(offset + 8);
-        auto py = trailer_word(offset + 12);
-        auto pz = trailer_word(offset + 16);
-        if (!px || !py || !pz)
-            return Result<Literal>::failure(invalid("emitter script position is truncated"));
-        fields.emplace_back("scriptPosition",
-                            literal_record({{"x", num_signed(signed32_of(px.value()))},
-                                            {"y", num_signed(signed32_of(py.value()))},
-                                            {"z", num_signed(signed32_of(pz.value()))}}));
-        offset += 8 + static_cast<std::int64_t>(position_count.value()) * 4;
-        if (callback_index == 11U || callback_index == 16U) {
-            auto target_count = trailer_word(offset + 4);
-            if (!target_count)
-                return Result<Literal>::failure(target_count.error());
-            if (target_count.value() != 4U)
-                return Result<Literal>::failure(decode_error(
-                    offset, "emitter script target count disagrees with the source reader"));
-            auto tx = trailer_word(offset + 8);
-            auto ty = trailer_word(offset + 12);
-            auto tz = trailer_word(offset + 16);
-            auto scale_kind = trailer_word(offset + 20);
-            if (!tx || !ty || !tz || !scale_kind)
-                return Result<Literal>::failure(invalid("emitter script target is truncated"));
-            fields.emplace_back("scriptTarget",
-                                literal_record({{"x", num_signed(signed32_of(tx.value()))},
-                                                {"y", num_signed(signed32_of(ty.value()))},
-                                                {"z", num_signed(signed32_of(tz.value()))},
-                                                {"scaleKind", num(scale_kind.value())}}));
-            offset += 8 + static_cast<std::int64_t>(target_count.value()) * 4;
-        }
+        if (auto checked = append_script_vectors(state, start, offset, fields, callback_index);
+            !checked)
+            return Result<Literal>::failure(checked.error());
     }
     return Result<Literal>::success(literal_record(std::move(fields)));
 }
 
 } // namespace
 
-Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& key,
-                                    const std::vector<std::byte>& stream,
-                                    const SourceResolver& resolver) {
-    if (stream.empty() || stream.size() % 4U != 0U)
-        return Result<LoweredProgram>::failure(
-            decode_error(0, "command stream must contain complete 32-bit words"));
-    LoweringState state{sources, key, stream, resolver, {}, {}, {}, {}, {}};
-    // Branch targets are indexed by owning instruction as they are
-    // recorded, so the per-instruction checks below never rescan the
-    // whole target list.
-    std::map<std::size_t, std::vector<BranchRef>> targets_by_instruction;
-    std::size_t targets_indexed = 0;
-    const std::int64_t stream_size = static_cast<std::int64_t>(stream.size());
-    std::optional<std::int64_t> offset = 0;
-    while (true) {
-        while (offset && (*offset >= stream_size || state.parsed.contains(*offset))) {
-            offset = std::nullopt;
-            while (!state.pending.empty()) {
-                const std::int64_t candidate = state.pending.front();
-                state.pending.erase(state.pending.begin());
-                if (candidate < stream_size && !state.parsed.contains(candidate)) {
-                    offset = candidate;
-                    break;
-                }
-            }
-            if (!offset)
-                break;
-        }
-        if (!offset)
-            break;
-        const std::int64_t start = *offset;
-        state.parsed[start] = true;
-        state.pending.erase(std::remove(state.pending.begin(), state.pending.end(), start),
-                            state.pending.end());
-        state.instruction_offsets.push_back(start);
-        auto opcode_result = state.word(*offset);
-        if (!opcode_result)
-            return Result<LoweredProgram>::failure(opcode_result.error());
-        const std::uint32_t opcode = opcode_result.value();
-        offset = *offset + 4;
-        const auto label = handler_label(state.effect_sources, opcode);
-        if (!label)
-            return Result<LoweredProgram>::failure(
-                decode_error(start, "unknown dispatch opcode " + std::to_string(opcode)));
-        const std::size_t instruction_index = state.next_index();
-        const auto add_target = [&state, instruction_index](std::int64_t target,
-                                                            std::optional<std::string> field,
-                                                            std::optional<std::size_t> case_index) {
-            state.targets.push_back(
-                BranchRef{instruction_index, target, std::move(field), case_index});
-        };
-        Fields fields;
-        bool have_instruction = true;
-        const auto word_at = [&state](std::int64_t at) -> Result<std::uint32_t> {
-            return state.word(at);
-        };
-        if (is_source_noop(opcode)) {
-            fields = {{"op", str("noop")}};
-        } else if (opcode == 0U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("interpreter-wait")}, {"values", words_array({value.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 5U) {
-            auto sound_id = word_at(*offset);
-            if (!sound_id)
-                return Result<LoweredProgram>::failure(sound_id.error());
-            sound_id = Result<std::uint32_t>::success(sound_id.value() % 65536U);
-            if (sound_id.value() == 0U) {
-                fields = {{"op", str("noop")}};
-            } else {
-                auto sound = resolve_sound(state.effect_sources, sound_id.value(), start);
-                if (!sound)
-                    return Result<LoweredProgram>::failure(sound.error());
-                fields = {{"op", str("play-sound")}, {"sound", str(sound.value())}};
-            }
-            offset = *offset + 4;
-        } else if (opcode == 8U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 4);
-            if (!first || !second)
-                return Result<LoweredProgram>::failure(
-                    invalid("set-blend-alpha operands are truncated"));
-            fields = {{"op", str("set-blend-alpha")},
-                      {"values", words_array({first.value() % 65536U, second.value() % 65536U})}};
-            offset = *offset + 8;
-        } else if (opcode == 9U) {
-            fields = {{"op", str("reset-blend-alpha")}};
-        } else if (opcode == 12U) {
-            auto slot = word_at(*offset);
-            auto value = word_at(*offset + 4);
-            if (!slot || !value)
-                return Result<LoweredProgram>::failure(
-                    invalid("set-parameter operands are truncated"));
-            fields = slot.value() >= 10U
-                         ? Fields{{"op", str("noop")}}
-                         : Fields{{"op", str("set-parameter")},
-                                  {"values", words_array({slot.value(), value.value()})}};
-            offset = *offset + 8;
-        } else if (opcode == 17U) {
-            auto component = word_at(*offset);
-            auto value = word_at(*offset + 4);
-            if (!component || !value)
-                return Result<LoweredProgram>::failure(
-                    invalid("set-background-component operands are truncated"));
-            fields = {{"op", str("set-background-component")},
-                      {"values", literal_array({num(component.value()),
-                                                num_signed(signed16_of(value.value()))})}};
-            offset = *offset + 8;
-        } else if (opcode == 15U) {
-            auto skip = word_at(*offset);
-            if (!skip)
-                return Result<LoweredProgram>::failure(skip.error());
-            offset = *offset + static_cast<std::int64_t>(skip.value()) * 4;
-            if (*offset > stream_size)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "word-count skip leaves the program"));
-            fields = {{"op", str("skip-words")}};
-            add_target(*offset, std::nullopt, std::nullopt);
-        } else if (opcode == 32U) {
-            auto operand = word_at(*offset);
-            if (!operand)
-                return Result<LoweredProgram>::failure(operand.error());
-            fields = {{"op", str("clear-background-plane")}, {"values", words_array({2U})}};
-            offset = *offset + 4;
-        } else if (opcode == 4U) {
-            fields = {{"op", str("reset-battle-presentation")}};
-        } else if (opcode == 56U) {
-            fields = {{"op", str("create-managed-sprite-manager")}};
-        } else if (opcode == 59U) {
-            fields = {{"op", str("dispose-shared-sprite-manager")}};
-        } else if (opcode == 1U) {
-            fields = {
-                {"op", str("wait-interpreter-counter")},
-                {"cursorRule",
-                 str("pending-redispatch-current-opcode; zero-advances-past-current-opcode")}};
-            add_target(start, std::string("branchTarget"), std::nullopt);
-        } else if (opcode == 19U || opcode == 20U) {
-            fields = {{"op", str("wait-for-battle-phase")},
-                      {"values", words_array({opcode == 19U ? 2U : 0U})},
-                      {"cursorRule", str("advance-when-phase-matches")}};
-        } else if (opcode == 29U) {
-            fields = {{"op", str("wait-for-sound")},
-                      {"values", words_array({90U})},
-                      {"cursorRule", str("advance-when-sound-finishes")}};
-        } else if (opcode == 22U) {
-            auto sound_id = word_at(*offset);
-            auto pan = word_at(*offset + 4);
-            if (!sound_id || !pan)
-                return Result<LoweredProgram>::failure(
-                    invalid("positioned sound operands are truncated"));
-            if (sound_id.value() % 65536U == 0U) {
-                fields = {{"op", str("noop")}};
-            } else {
-                auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
-                if (!sound)
-                    return Result<LoweredProgram>::failure(sound.error());
-                fields = {{"op", str("play-positioned-sound")},
-                          {"sound", str(sound.value())},
-                          {"values", literal_array({num_signed(signed8_of(pan.value()))})}};
-            }
-            offset = *offset + 8;
-        } else if (opcode == 23U) {
-            auto pan = word_at(*offset);
-            if (!pan)
-                return Result<LoweredProgram>::failure(pan.error());
-            fields = {{"op", str("set-effect-pan")},
-                      {"values", literal_array({num_signed(signed8_of(pan.value()))})}};
-            offset = *offset + 4;
-        } else if (opcode == 24U || opcode == 35U || opcode == 36U) {
-            auto sound_id = word_at(*offset);
-            if (!sound_id)
-                return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
-            if (!sound)
-                return Result<LoweredProgram>::failure(sound.error());
-            auto v1 = word_at(*offset + 4);
-            auto v2 = word_at(*offset + 8);
-            auto v3 = word_at(*offset + 12);
-            auto v4 = word_at(*offset + 16);
-            if (!v1 || !v2 || !v3 || !v4)
-                return Result<LoweredProgram>::failure(
-                    invalid("sound action operands are truncated"));
-            fields = {{"op", str("submit-sound-action")},
-                      {"sound", str(sound.value())},
-                      {"taskKind", str("positioned-sound-motion")},
-                      {"panConversion", str(opcode == 24U ? "converted-step"
-                                                          : (opcode == 35U ? "raw" : "converted"))},
-                      {"values",
-                       literal_array(
-                           {num_signed(signed8_of(v1.value())), num_signed(signed8_of(v2.value())),
-                            num_signed(signed8_of(v3.value())), num(v4.value() % 256U)})}};
-            offset = *offset + 20;
-        } else if (opcode == 25U) {
-            auto sound_id = word_at(*offset);
-            if (!sound_id)
-                return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
-            if (!sound)
-                return Result<LoweredProgram>::failure(sound.error());
-            auto v1 = word_at(*offset + 4);
-            auto v2 = word_at(*offset + 8);
-            auto v3 = word_at(*offset + 12);
-            if (!v1 || !v2 || !v3)
-                return Result<LoweredProgram>::failure(
-                    invalid("sound action operands are truncated"));
-            fields = {{"op", str("submit-sound-action")},
-                      {"sound", str(sound.value())},
-                      {"taskKind", str("repeated-sound-playback")},
-                      {"values", literal_array({num_signed(signed8_of(v1.value())),
-                                                num(v2.value() % 256U), num(v3.value() % 256U)})}};
-            offset = *offset + 16;
-        } else if (opcode == 26U) {
-            auto sound_id = word_at(*offset);
-            if (!sound_id)
-                return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
-            if (!sound)
-                return Result<LoweredProgram>::failure(sound.error());
-            auto v1 = word_at(*offset + 4);
-            auto v2 = word_at(*offset + 8);
-            if (!v1 || !v2)
-                return Result<LoweredProgram>::failure(
-                    invalid("sound action operands are truncated"));
-            fields = {{"op", str("submit-sound-action")},
-                      {"sound", str(sound.value())},
-                      {"taskKind", str("delayed-sound-playback")},
-                      {"values", literal_array({num_signed(signed8_of(v1.value())),
-                                                num(v2.value() % 256U)})}};
-            offset = *offset + 12;
-        } else if (opcode >= 46U && opcode <= 49U) {
-            auto instruction = decode_particle_operands(state, start, opcode, *label, *offset);
-            if (!instruction)
-                return Result<LoweredProgram>::failure(instruction.error());
-            state.instructions.push_back(instruction.value());
-            have_instruction = false;
-        } else if (opcode == 50U) {
-            fields = {{"op", str("wait-for-battler-effects")},
-                      {"cursorRule", str("advance-when-effects-finish")}};
-        } else if (opcode == 51U || opcode == 52U) {
-            std::vector<std::uint32_t> operands;
-            const std::int64_t word_count = opcode == 51U ? 2 : 3;
-            for (std::int64_t index = 0; index < word_count; ++index) {
-                auto operand = word_at(*offset + index * 4);
-                if (!operand)
-                    return Result<LoweredProgram>::failure(
-                        invalid("particle resource operands are truncated"));
-                operands.push_back(operand.value());
-            }
-            auto created = particle_resource_fields(
-                state, opcode == 51U ? "battler-particle-resource" : "battler-particle-resource-ex",
-                start, *offset, operands, *offset + word_count * 4);
-            if (!created)
-                return Result<LoweredProgram>::failure(created.error());
-            fields = created.value();
-            offset = *offset + word_count * 4;
-        } else if (opcode == 82U) {
-            auto mode_word = word_at(*offset);
-            auto first = word_at(*offset + 4);
-            auto second = word_at(*offset + 8);
-            if (!mode_word || !first || !second)
-                return Result<LoweredProgram>::failure(
-                    invalid("sprite effect operands are truncated"));
-            fields = {
-                {"op", str("start-sprite-effect")},
-                {"taskKind", str("managed-sprite-draw-loop")},
-                {"taskStartRule", str("battle-helper-equals-one")},
-                {"mode", str(resolve_sprite_effect_mode(state.effect_sources, mode_word.value()))},
-                {"values", words_array({first.value(), second.value()})}};
-            offset = *offset + 12;
-        } else if (opcode == 86U) {
-            auto first = word_at(*offset);
-            auto packed_task = word_at(*offset + 4);
-            auto packed_update = word_at(*offset + 8);
-            if (!first || !packed_task || !packed_update)
-                return Result<LoweredProgram>::failure(
-                    invalid("visual update operands are truncated"));
-            const auto task_kind = resolve_task_kind(
-                state.effect_sources, static_cast<std::int64_t>(packed_task.value() % 65536U));
-            if (!task_kind)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "invalid visual update task selector", *offset + 12));
-            // Native packing: kind is the low s16 of packedUpdate and the
-            // signed amount is its high half.
-            const auto update_kind = resolve_update_kind(
-                state.effect_sources,
-                static_cast<std::int64_t>(signed16_of(packed_update.value() % 65536U)));
-            if (!update_kind)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "invalid visual axis adjustment", *offset + 12));
-            fields = {{"op", str("update-battle-visual")},
-                      {"taskKind", str(*task_kind)},
-                      {"updateKind", str(*update_kind)},
-                      {"values",
-                       literal_array({num(first.value()), num(packed_task.value() / 65536U),
-                                      num_signed(signed16_of(packed_update.value() / 65536U))})}};
-            {
-                auto resource_keys =
-                    background_resource_keys(state, *label, start, first.value(), *offset + 12);
-                if (!resource_keys)
-                    return Result<LoweredProgram>::failure(resource_keys.error());
-                fields.emplace_back("resourceKeys", resource_keys.value());
-                fields.emplace_back("runtimeSelection", str("battle-background-screen-selection"));
-            }
-            offset = *offset + 12;
-        } else if (opcode == 53U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("destroy-battler-effect")},
-                      {"values", words_array({value.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 84U) {
-            fields = {{"op", str("wait-for-confirm-input")},
-                      {"values", words_array({1U})},
-                      {"cursorRule", str("advance-when-confirm-input-matches")}};
-        } else if (opcode == 30U) {
-            auto parameter = word_at(*offset);
-            auto expected = word_at(*offset + 4);
-            auto target = word_at(*offset + 8);
-            if (!parameter || !expected || !target)
-                return Result<LoweredProgram>::failure(
-                    invalid("branch-on-parameter operands are truncated"));
-            if (parameter.value() >= 10U)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "parameter index is outside the ten-slot context"));
-            fields = {{"op", str("branch-on-parameter")},
-                      {"values", words_array({parameter.value(), expected.value()})}};
-            add_target(static_cast<std::int64_t>(target.value()), std::string("branchTarget"),
-                       std::nullopt);
-            offset = *offset + 12;
-        } else if (opcode == 31U) {
-            auto selector_word = word_at(*offset);
-            auto mode = word_at(*offset + 4);
-            if (!selector_word || !mode)
-                return Result<LoweredProgram>::failure(
-                    invalid("show-pokemon-picture operands are truncated"));
-            fields = {{"op", str("show-pokemon-picture")},
-                      {"values", words_array({selector_word.value(), mode.value()})}};
-            if (mode.value() == 1U)
-                fields.emplace_back("taskKind", str("pokemon-picture-animation"));
-            offset = *offset + 8;
-        } else if (opcode == 33U) {
-            auto operand = word_at(*offset);
-            if (!operand)
-                return Result<LoweredProgram>::failure(operand.error());
-            fields = {{"op", str("branch-on-interpreter-state")}, {"values", literal_array({})}};
-            offset = *offset + 4;
-        } else if (opcode == 14U) {
-            auto expected = word_at(*offset);
-            auto count = word_at(*offset + 4);
-            if (!expected || !count)
-                return Result<LoweredProgram>::failure(
-                    invalid("branch-on-battle-field operands are truncated"));
-            fields = {{"op", str("branch-on-battle-field")},
-                      {"values", words_array({expected.value()})}};
-            add_target(*offset + 4 + static_cast<std::int64_t>(count.value()) * 4,
-                       std::string("branchTarget"), std::nullopt);
-            offset = *offset + 8;
-        } else if (opcode == 13U) {
-            auto clear_count = word_at(*offset);
-            auto set_count = word_at(*offset + 4);
-            if (!clear_count || !set_count)
-                return Result<LoweredProgram>::failure(
-                    invalid("branch-on-battle-flag operands are truncated"));
-            const std::int64_t clear_target =
-                *offset + static_cast<std::int64_t>(clear_count.value()) * 4;
-            const std::int64_t set_target =
-                *offset + 4 + static_cast<std::int64_t>(set_count.value()) * 4;
-            fields = {{"op", str("branch-on-battle-flag")}, {"values", words_array({1U})}};
-            add_target(set_target, std::string("branchTarget"), std::nullopt);
-            add_target(clear_target, std::string("alternateTarget"), std::nullopt);
-            offset = std::min(clear_target, set_target);
-        } else if (opcode == 16U || opcode == 18U) {
-            auto action = word_at(*offset);
-            auto packed = word_at(*offset + 4);
-            if (!action || !packed)
-                return Result<LoweredProgram>::failure(
-                    invalid("visual task operands are truncated"));
-            // SwitchBackground (16) always loads the background and
-            // RestoreBackground (18) always cleans up; the low word only
-            // picks the transition func (0-5, or low+3 for restore).
-            const std::uint32_t source_selector = packed.value() % 65536U;
-            const std::string task_kind = opcode == 16U ? "battle-background-resource-load"
-                                                        : "battle-presentation-resource-cleanup";
-            if ((opcode == 16U && source_selector > 5U) || (opcode == 18U && source_selector > 2U))
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "invalid visual task selector", *offset + 8));
-            fields = {{"op", str("start-visual-task")},
-                      {"taskKind", str(task_kind)},
-                      {"values", words_array({action.value(), packed.value() / 65536U})}};
-            if (task_kind == "battle-background-resource-load") {
-                auto resource_keys =
-                    background_resource_keys(state, *label, start, action.value(), *offset + 8);
-                if (!resource_keys)
-                    return Result<LoweredProgram>::failure(resource_keys.error());
-                fields.emplace_back("resourceKeys", resource_keys.value());
-                fields.emplace_back("runtimeSelection", str("battle-background-screen-selection"));
-            }
-            offset = *offset + 8;
-        } else if (opcode == 2U) {
-            auto count = word_at(*offset);
-            if (!count)
-                return Result<LoweredProgram>::failure(count.error());
-            const std::int64_t body_offset = *offset + 4;
-            fields = {
-                {"op", str("reserve-loop-slot")},
-                {"values", words_array({count.value() % 256U})},
-                {"cursorRule",
-                 str("advance-to-body-when-loop-slot-free; otherwise-redispatch-count-word")}};
-            add_target(body_offset, std::string("branchTarget"), std::nullopt);
-            add_target(body_offset, std::string("resumeTarget"), std::nullopt);
-            offset = body_offset;
-        } else if (opcode == 10U) {
-            auto count = word_at(*offset);
-            if (!count)
-                return Result<LoweredProgram>::failure(count.error());
-            const std::int64_t call_target = *offset + static_cast<std::int64_t>(count.value()) * 4;
-            fields = {
-                {"op", str("call-subprogram")},
-                {"cursorRule",
-                 str("call-first-free-subprogram-slot; all-slots-busy-redispatch-count-word")}};
-            add_target(call_target, std::string("branchTarget"), std::nullopt);
-            add_target(*offset + 4, std::string("returnTarget"), std::nullopt);
-            offset = call_target;
-        } else if (opcode == 11U) {
-            fields = {{"op", str("return-subprogram")},
-                      {"cursorRule", str("return-to-active-subprogram-slot")}};
-            offset = *offset + 4;
-        } else if (opcode == 3U) {
-            fields = {{"op", str("advance-loop-slot")},
-                      {"cursorRule", str("rewind-to-active-loop-body-until-count")}};
-        } else if (opcode == 34U) {
-            // SwitchBackgroundBySide selects among three staged
-            // backgrounds at runtime (defender side, opposing side,
-            // contest); every set stages so the selection never goes
-            // unstaged.
-            std::vector<std::uint32_t> background_ids;
-            for (std::int64_t index = 0; index < 3; ++index) {
-                auto background_id = word_at(*offset + index * 4);
-                if (!background_id)
-                    return Result<LoweredProgram>::failure(
-                        invalid("visual task operands are truncated"));
-                background_ids.push_back(background_id.value());
-            }
-            fields = {{"op", str("start-visual-task")},
-                      {"taskKind", str("battle-background-resource-load")},
-                      {"values", words_array(background_ids)}};
-            std::vector<std::pair<std::string, Literal>> sets;
-            for (const auto& [side, background_id] :
-                 std::array<std::pair<const char*, std::uint32_t>, 3>{
-                     {{"player", background_ids[0]},
-                      {"enemy", background_ids[1]},
-                      {"contest", background_ids[2]}}}) {
-                auto resource_keys =
-                    background_resource_keys(state, *label, start, background_id, *offset + 12);
-                if (!resource_keys)
-                    return Result<LoweredProgram>::failure(resource_keys.error());
-                sets.emplace_back(side, resource_keys.value());
-            }
-            fields.emplace_back("backgroundResourceSets", literal_record(std::move(sets)));
-            fields.emplace_back("runtimeSelection", str("battle-background-screen-selection"));
-            offset = *offset + 12;
-        } else if (opcode == 70U) {
-            static constexpr std::array<const char*, 6> conditions{"clear", "rain", "sand",
-                                                                   "sun",   "hail", "other"};
-            std::vector<Literal> cases;
-            cases.reserve(conditions.size());
-            for (const char* condition : conditions)
-                cases.push_back(literal_record({{"condition", str(condition)}}));
-            std::int64_t next_offset = stream_size;
-            for (std::size_t case_index = 0; case_index < 6U; ++case_index) {
-                auto count = word_at(*offset + static_cast<std::int64_t>(case_index) * 4);
-                if (!count)
-                    return Result<LoweredProgram>::failure(count.error());
-                const std::int64_t target = *offset + static_cast<std::int64_t>(case_index) * 4 +
-                                            static_cast<std::int64_t>(count.value()) * 4;
-                next_offset = std::min(next_offset, target);
-                add_target(target, std::nullopt, case_index + 1);
-            }
-            fields = {{"op", str("branch-on-weather-condition")},
-                      {"branchCases", literal_array(std::move(cases))}};
-            offset = next_offset;
-        } else if (opcode == 71U) {
-            auto count = word_at(*offset);
-            if (!count)
-                return Result<LoweredProgram>::failure(count.error());
-            const std::int64_t match_target =
-                *offset + static_cast<std::int64_t>(count.value()) * 4;
-            const std::int64_t other_target = *offset + 4;
-            fields = {{"op", str("branch-on-interpreter-state")}, {"values", words_array({1U})}};
-            add_target(match_target, std::string("branchTarget"), std::nullopt);
-            add_target(other_target, std::string("alternateTarget"), std::nullopt);
-            offset = std::min(match_target, other_target);
-        } else if (opcode == 64U) {
-            auto selector_word = word_at(*offset);
-            auto ordinary_count = word_at(*offset + 4);
-            auto special_count = word_at(*offset + 8);
-            if (!selector_word || !ordinary_count || !special_count)
-                return Result<LoweredProgram>::failure(
-                    invalid("branch-on-side-predicate operands are truncated"));
-            const std::int64_t ordinary_target =
-                *offset + 4 + static_cast<std::int64_t>(ordinary_count.value()) * 4;
-            const std::int64_t special_target =
-                *offset + 8 + static_cast<std::int64_t>(special_count.value()) * 4;
-            fields = {{"op", str("branch-on-side-predicate")},
-                      {"values", words_array({selector_word.value()})}};
-            add_target(special_target, std::string("branchTarget"), std::nullopt);
-            add_target(ordinary_target, std::string("alternateTarget"), std::nullopt);
-            offset = std::min(ordinary_target, special_target);
-        } else if (opcode == 66U) {
-            auto stop_selector = word_at(*offset);
-            if (!stop_selector)
-                return Result<LoweredProgram>::failure(stop_selector.error());
-            fields = {{"op", str("wait-for-cry")},
-                      {"values", words_array({stop_selector.value()})},
-                      {"cursorRule", str("leave-on-finished-cry; otherwise-consume-stop-word")}};
-            add_target(start, std::string("branchTarget"), std::nullopt);
-            add_target(*offset + 4, std::string("alternateTarget"), std::nullopt);
-            offset = *offset + 4;
-        } else if (opcode == 72U) {
-            auto count = word_at(*offset);
-            if (!count)
-                return Result<LoweredProgram>::failure(count.error());
-            const std::int64_t equal_target =
-                *offset + static_cast<std::int64_t>(count.value()) * 4;
-            const std::int64_t unequal_target = *offset + 4;
-            fields = {{"op", str("branch-on-side-equality")}, {"values", literal_array({})}};
-            add_target(equal_target, std::string("branchTarget"), std::nullopt);
-            add_target(unequal_target, std::string("alternateTarget"), std::nullopt);
-            offset = std::min(equal_target, unequal_target);
-        } else if (opcode == 87U) {
-            auto count = word_at(*offset);
-            if (!count)
-                return Result<LoweredProgram>::failure(count.error());
-            const std::int64_t set_target = *offset + static_cast<std::int64_t>(count.value()) * 4;
-            const std::int64_t clear_target = *offset + 4;
-            fields = {{"op", str("branch-on-battle-flag")}, {"values", words_array({2U})}};
-            add_target(set_target, std::string("branchTarget"), std::nullopt);
-            add_target(clear_target, std::string("alternateTarget"), std::nullopt);
-            offset = std::min(set_target, clear_target);
-        } else if (opcode == 44U) {
-            auto sound_id = word_at(*offset);
-            if (!sound_id)
-                return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
-            if (!sound)
-                return Result<LoweredProgram>::failure(sound.error());
-            fields = {{"op", str("stop-sound")}, {"sound", str(sound.value())}};
-            offset = *offset + 4;
-        } else if (opcode == 45U) {
-            auto selector_word = word_at(*offset);
-            auto count = word_at(*offset + 4);
-            if (!selector_word || !count)
-                return Result<LoweredProgram>::failure(invalid("callback operands are truncated"));
-            if (count.value() > 10U)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "parameter count exceeds the ten-slot context"));
-            std::vector<std::uint32_t> source_operands{selector_word.value(), count.value()};
-            for (std::uint32_t index = 0; index < count.value(); ++index) {
-                auto value = word_at(*offset + 8 + static_cast<std::int64_t>(index) * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                source_operands.push_back(value.value());
-            }
-            Resolution resolved = resolver("battle-animation-callback", source_operands);
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start,
-                                 "handler " + *label +
-                                     " requires an unresolved source callback: " + resolved.reason,
-                                 *offset));
-            if (lit_get(resolved.value, "op") != nullptr) {
-                auto resource_keys = check_source_result(*offset, resolved.value, {}, {});
-                if (!resource_keys)
-                    return Result<LoweredProgram>::failure(resource_keys.error());
-                const std::string op_name = lit_string(lit_get(resolved.value, "op")).value_or("");
-                const bool vanished =
-                    op_name == "set-pokemon-picture-vanished" &&
-                    lit_get(resolved.value, "pictureSets") != nullptr &&
-                    lit_is_table(*lit_get(resolved.value, "pictureSets")) &&
-                    std::holds_alternative<bool>(lit_get(resolved.value, "vanished")->value);
-                const bool palette_op = op_name == "restore-main-background-from-grayscale" ||
-                                        op_name == "grayscale-main-background-fade-buffer";
-                const bool noop = op_name == "noop";
-                if (!vanished && !palette_op && !noop)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start, "source resolver returned an invalid direct callback operation",
-                        *offset));
-                if (lit_entry_count(resource_keys.value()) != 0)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        *offset, "direct callback operation cannot return resource keys"));
-                if (noop) {
-                    fields = {{"op", str("noop")}};
-                } else if (vanished) {
-                    fields = {{"op", str(op_name)},
-                              {"pictureSets", *lit_get(resolved.value, "pictureSets")},
-                              {"vanished", *lit_get(resolved.value, "vanished")}};
-                } else {
-                    fields = {{"op", str(op_name)}};
-                }
-                offset = *offset + 8 + static_cast<std::int64_t>(count.value()) * 4;
-            } else {
-                const auto callback = lit_string(lit_get(resolved.value, "callback"));
-                const auto task_kind = lit_string(lit_get(resolved.value, "taskKind"));
-                const auto context = lit_string(lit_get(resolved.value, "context"));
-                const Literal* parameters = lit_get(resolved.value, "parameters");
-                if (!callback || callback->empty() || !task_kind || task_kind->empty() ||
-                    !context || context->empty() || parameters == nullptr ||
-                    !lit_is_table(*parameters))
-                    return Result<LoweredProgram>::failure(decode_error(
-                        *offset, "source resolver returned an invalid semantic callback"));
-                std::vector<std::string> expected_slots;
-                if (*task_kind == "battle-background-alpha-scroll-transition" ||
-                    *task_kind == "battle-background-sprite-slide-transition") {
-                    expected_slots = {"character", "palette", "screenDefault",
-                                      "screenBattlerClassFour", "screenContextFlag"};
-                } else if (*task_kind == "battle-sprite-panel-slide") {
-                    for (std::uint32_t graphic = 0; graphic < 4U; ++graphic) {
-                        expected_slots.push_back("stripeGraphic" + std::to_string(graphic) +
-                                                 "Char");
-                        expected_slots.push_back("stripeGraphic" + std::to_string(graphic) +
-                                                 "Palette");
-                        expected_slots.push_back("stripeGraphic" + std::to_string(graphic) +
-                                                 "Screen");
-                    }
-                }
-                auto resource_keys =
-                    check_source_result(*offset, resolved.value, expected_slots, {});
-                if (!resource_keys)
-                    return Result<LoweredProgram>::failure(resource_keys.error());
-                const bool has_resources = lit_entry_count(resource_keys.value()) != 0;
-                if (has_resources) {
-                    const auto selection = lit_string(lit_get(resolved.value, "runtimeSelection"));
-                    if (selection != std::string("battle-background-three-way-screen-selection") &&
-                        selection != std::string("object-window-stripe-selection"))
-                        return Result<LoweredProgram>::failure(decode_error(
-                            *offset, "source callback resources have no runtime selection"));
-                }
-                fields = {{"op", str("invoke-battle-animation-callback")},
-                          {"callback", str(*callback)},
-                          {"taskKind", str(*task_kind)},
-                          {"taskContext", str(*context)}};
-                if (const Literal* target = lit_get(resolved.value, "battlerTarget"))
-                    fields.emplace_back("battlerTarget", *target);
-                fields.emplace_back("parameters", *parameters);
-                if (has_resources)
-                    fields.emplace_back("resourceKeys", resource_keys.value());
-                if (const Literal* selection = lit_get(resolved.value, "runtimeSelection"))
-                    fields.emplace_back("runtimeSelection", *selection);
-                if (const Literal* args = lit_get(resolved.value, "args")) {
-                    fields.emplace_back("args", *args);
-                } else {
-                    // Native CallFunc copies every script word into the
-                    // scratch context before invoking.
-                    fields.emplace_back(
-                        "args", words_array(std::vector<std::uint32_t>(source_operands.begin() + 2,
-                                                                       source_operands.end())));
-                }
-                offset = *offset + 8 + static_cast<std::int64_t>(count.value()) * 4;
-            }
-        } else if (opcode == 60U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("delete-managed-sprite")},
-                      {"values", words_array({value.value()})},
-                      {"taskKind", str("pokemon-battler-sprite-slot")}};
-            offset = *offset + 4;
-        } else if (opcode == 61U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("destroy-effect-slot")}, {"values", words_array({value.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 62U || opcode == 63U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 4);
-            if (!first || !second)
-                return Result<LoweredProgram>::failure(
-                    invalid("battler byte operands are truncated"));
-            fields = {
-                {"op", str(opcode == 62U ? "set-battler-state-byte" : "set-battler-effect-byte")},
-                {"values", words_array({first.value(), second.value() % 256U})}};
-            offset = *offset + 8;
-        } else if (opcode == 65U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 4);
-            auto third = word_at(*offset + 8);
-            if (!first || !second || !third)
-                return Result<LoweredProgram>::failure(invalid("play-cry operands are truncated"));
-            fields = {{"op", str("play-cry")},
-                      {"values",
-                       literal_array({num(first.value()), num_signed(signed8_of(second.value())),
-                                      num(third.value())})}};
-            offset = *offset + 12;
-        } else if (opcode == 67U) {
-            fields = {{"op", str("clear-parameters")}};
-        } else if (opcode == 68U || opcode == 69U) {
-            auto selector_word = word_at(*offset);
-            if (!selector_word)
-                return Result<LoweredProgram>::failure(selector_word.error());
-            if (opcode == 68U && selector_word.value() > 3U)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "presentation layout selector exceeds the source table"));
-            fields = {{"op", str(opcode == 68U ? "submit-presentation-layout"
-                                               : "submit-presentation-update")},
-                      {"values", words_array({selector_word.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 21U) {
-            auto selector_word = word_at(*offset);
-            if (!selector_word)
-                return Result<LoweredProgram>::failure(selector_word.error());
-            Resolution resolved = resolver("battle-background", {selector_word.value()});
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "handler " + *label + " requires unresolved battle background resource",
-                    *offset + 4));
-            if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
-                std::string("battle-background-screen-selection"))
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "source resolver returned an unknown battle background selection",
-                    *offset + 4));
-            auto resource_keys = check_source_result(
-                *offset + 4, resolved.value,
-                {"character", "palette", "screenDefault", "screenAlternate"}, {});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            fields = {{"op", str("load-battle-background")},
-                      {"resourceKeys", resource_keys.value()},
-                      {"runtimeSelection", str("battle-background-screen-selection")}};
-            offset = *offset + 4;
-        } else if (opcode == 57U) {
-            auto selector_word = word_at(*offset);
-            if (!selector_word)
-                return Result<LoweredProgram>::failure(selector_word.error());
-            Resolution resolved = resolver("managed-sprite-resource-set", {selector_word.value()});
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "handler " + *label + " requires unresolved managed sprite resources",
-                    *offset + 4));
-            if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
-                std::string("battler-resource-selection"))
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "source resolver returned an unknown battler resource selection",
-                    *offset + 4));
-            auto resource_keys = check_source_result(
-                *offset + 4, resolved.value, {"character", "palette", "cell", "animation"}, {});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            fields = {{"op", str("load-managed-sprite-resources")},
-                      {"resourceKeys", resource_keys.value()},
-                      {"runtimeSelection", str("battler-resource-selection")}};
-            offset = *offset + 4;
-        } else if (opcode == 58U) {
-            std::vector<std::uint32_t> operands;
-            for (std::int64_t index = 0; index < 4; ++index) {
-                auto value = word_at(*offset + index * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                operands.push_back(value.value());
-            }
-            Resolution resolved = resolver("battler-sprite-resource-set", operands);
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start,
-                    "handler " + *label + " requires unresolved battler Pokémon picture selection",
-                    *offset + 16));
-            if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
-                std::string("battler-pokemon-picture-resource"))
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "source resolver returned an unknown battler Pokémon picture selection",
-                    *offset + 16));
-            auto resource_keys = check_source_result(*offset + 16, resolved.value, {}, {});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            const auto battler_target = lit_string(lit_get(resolved.value, "battlerTarget"));
-            if (!battler_target || battler_target->empty())
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "source resolver returned no semantic battler target", *offset + 16));
-            fields = {{"op", str("create-pokemon-sprite")},
-                      {"values", words_array({operands[1]})},
-                      {"battlerTarget", str(*battler_target)},
-                      {"spriteSlot", num(operands[2])},
-                      {"runtimeSelection", str("battler-pokemon-picture-resource")},
-                      {"taskKind", str("pokemon-battler-sprite-slot")}};
-            offset = *offset + 16;
-        } else if (opcode == 79U) {
-            std::vector<std::uint32_t> operands;
-            for (std::int64_t index = 0; index < 8; ++index) {
-                auto value = word_at(*offset + index * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                operands.push_back(value.value());
-            }
-            Resolution resolved = resolver("managed-sprite-template", operands);
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start,
-                    "handler " + *label + " requires unresolved managed sprite template resources",
-                    *offset + 32));
-            auto resource_keys = check_source_result(*offset + 32, resolved.value,
-                                                     {"character", "palette", "cell", "animation"},
-                                                     {"multiCell", "multiAnimation"});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            for (const auto& [slot, operand_index] :
-                 std::array<std::pair<const char*, std::size_t>, 2>{
-                     {{"multiCell", 6U}, {"multiAnimation", 7U}}}) {
-                const bool absent = operands[operand_index] == 0xffffffffU;
-                if (absent && lit_get(resource_keys.value(), slot) != nullptr)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start,
-                        "managed sprite optional resource does not match its source sentinel",
-                        *offset + 32));
-            }
-            fields = {{"op", str("create-managed-sprite")},
-                      {"values", words_array({operands[0], operands[1]})},
-                      {"resourceKeys", resource_keys.value()}};
-            offset = *offset + 32;
-        } else if (opcode == 78U) {
-            std::vector<std::uint32_t> operands;
-            for (std::int64_t index = 0; index < 9; ++index) {
-                auto value = word_at(*offset + index * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                operands.push_back(value.value());
-            }
-            const std::uint32_t parameter_count = operands[8];
-            if (parameter_count > 10U)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "configured sprite parameter count exceeds the ten-slot context",
-                    *offset + 32));
-            std::vector<std::uint32_t> source_operands = operands;
-            for (std::uint32_t index = 0; index < parameter_count; ++index) {
-                auto value = word_at(*offset + 36 + static_cast<std::int64_t>(index) * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                source_operands.push_back(value.value());
-            }
-            Resolution resolved = resolver("configured-sprite-action", source_operands);
-            const std::int64_t instruction_offset =
-                *offset + 36 + static_cast<std::int64_t>(parameter_count) * 4;
-            if (!resolved.resolved) {
-                const std::int64_t selector_offset =
-                    resolved.reason.find("callback selector") != std::string::npos
-                        ? *offset + 4
-                        : instruction_offset;
-                return Result<LoweredProgram>::failure(decode_error(
-                    start,
-                    "handler " + *label + " requires unresolved configured sprite action: " +
-                        (resolved.reason.empty() ? std::string("source selection is unavailable")
-                                                 : resolved.reason),
-                    selector_offset));
-            }
-            auto resource_keys = check_source_result(instruction_offset, resolved.value,
-                                                     {"character", "palette", "cell", "animation"},
-                                                     {"multiCell", "multiAnimation"});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            const auto task_kind = lit_string(lit_get(resolved.value, "taskKind"));
-            if (!task_kind || task_kind->empty())
-                return Result<LoweredProgram>::failure(decode_error(
-                    instruction_offset, "source resolver returned no configured sprite task kind"));
-            const auto context = lit_string(lit_get(resolved.value, "context"));
-            if (!context || context->empty())
-                return Result<LoweredProgram>::failure(decode_error(
-                    instruction_offset, "source resolver returned no configured sprite context"));
-            const Literal* parameters = lit_get(resolved.value, "parameters");
-            if (parameters == nullptr || !lit_is_table(*parameters))
-                return Result<LoweredProgram>::failure(
-                    decode_error(instruction_offset,
-                                 "source resolver returned no typed configured sprite parameters"));
-            fields = {{"op", str("create-configured-sprite")},
-                      {"parameters", *parameters},
-                      {"taskKind", str(*task_kind)},
-                      {"taskContext", str(*context)},
-                      {"resourceKeys", resource_keys.value()},
-                      {"args", words_array(std::vector<std::uint32_t>(source_operands.begin() + 9,
-                                                                      source_operands.end()))}};
-            offset = instruction_offset;
-        } else if (opcode >= 74U && opcode <= 77U) {
-            auto manager_slot = word_at(*offset);
-            auto member_selector = word_at(*offset + 4);
-            if (!manager_slot || !member_selector)
-                return Result<LoweredProgram>::failure(
-                    invalid("sprite resource operands are truncated"));
-            std::string role;
-            std::string op_name;
-            std::string slot;
-            switch (opcode) {
-            case 74U:
-                role = "sprite-character";
-                op_name = "load-sprite-character";
-                slot = "character";
-                break;
-            case 75U:
-                role = "sprite-palette";
-                op_name = "load-sprite-palette";
-                slot = "palette";
-                break;
-            case 76U:
-                role = "sprite-cell";
-                op_name = "load-sprite-cell";
-                slot = "cell";
-                break;
-            default:
-                role = "sprite-animation";
-                op_name = "load-sprite-animation";
-                slot = "animation";
-                break;
-            }
-            std::vector<std::uint32_t> operands{manager_slot.value(), member_selector.value()};
-            if (opcode == 75U) {
-                auto third = word_at(*offset + 8);
-                if (!third)
-                    return Result<LoweredProgram>::failure(third.error());
-                operands.push_back(third.value());
-            }
-            Resolution resolved = resolver(role, operands);
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "handler " + *label + " requires unresolved " + role,
-                                 *offset + static_cast<std::int64_t>(operands.size()) * 4));
-            auto resource_keys =
-                check_source_result(*offset + static_cast<std::int64_t>(operands.size()) * 4,
-                                    resolved.value, {slot}, {});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            fields = {{"op", str(op_name)},
-                      {"resourceKeys", resource_keys.value()},
-                      {"values", opcode == 75U ? words_array({manager_slot.value(), operands[2]})
-                                               : words_array({manager_slot.value()})}};
-            offset = *offset + static_cast<std::int64_t>(operands.size()) * 4;
-        } else if (opcode == 73U) {
-            std::vector<std::uint32_t> values;
-            for (std::int64_t index = 0; index < 8; ++index) {
-                auto value = word_at(*offset + index * 4);
-                if (!value)
-                    return Result<LoweredProgram>::failure(value.error());
-                values.push_back(value.value());
-            }
-            const Resolution capacities = resolver("managed-sprite-manager-capacities", values);
-            if (!capacities.resolved)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, capacities.reason.empty()
-                                            ? "managed sprite manager capacities are unresolved"
-                                            : capacities.reason));
-            fields = {{"op", str("create-sprite-manager")}, {"values", words_array(values)}};
-            offset = *offset + 32;
-        } else if (opcode == 80U) {
-            auto manager_index = word_at(*offset);
-            if (!manager_index)
-                return Result<LoweredProgram>::failure(manager_index.error());
-            const Resolution disposal =
-                resolver("managed-sprite-manager-disposal", {manager_index.value()});
-            if (!disposal.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, disposal.reason.empty() ? "managed sprite manager disposal is unresolved"
-                                                   : disposal.reason));
-            fields = {{"op", str("dispose-sprite-manager")},
-                      {"values", words_array({manager_index.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 81U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 4);
-            if (!first || !second)
-                return Result<LoweredProgram>::failure(invalid("draw flag operands are truncated"));
-            fields = {{"op", str("set-managed-sprite-draw-flag")},
-                      {"values", words_array({first.value(), second.value()})}};
-            offset = *offset + 8;
-        } else if (opcode == 83U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("clear-effect-slot")}, {"values", words_array({value.value()})}};
-            offset = *offset + 4;
-        } else if (opcode == 85U) {
-            auto value = word_at(*offset);
-            if (!value)
-                return Result<LoweredProgram>::failure(value.error());
-            fields = {{"op", str("start-brightness-transition")},
-                      {"values", words_array({value.value() % 256U})}};
-            offset = *offset + 4;
-        } else if (opcode == 55U) {
-            fields = {{"op", str("source-assertion")},
-                      {"target", num(static_cast<std::uint32_t>(instruction_index))},
-                      {"cursorRule",
-                       str("invoke-assert-service; redispatch-current-word-if-it-returns")}};
-            offset = stream_size;
-        } else {
-            auto next_offset = read_unresolved_frame(opcode, stream, start, *offset);
-            if (!next_offset)
-                return Result<LoweredProgram>::failure(next_offset.error());
-            static const std::map<std::uint32_t, const char*> unresolved_map{
-                {21U, "battle background resource"}, {46U, "battler animation callback"},
-                {47U, "battler animation callback"}, {48U, "battler animation callback"},
-                {49U, "battler animation callback"}, {57U, "managed sprite resources"},
-                {58U, "battler sprite resources"},   {74U, "sprite character resource"},
-                {75U, "sprite palette resource"},    {76U, "sprite cell resource"},
-                {77U, "sprite animation resource"},  {79U, "managed sprite template"}};
-            const auto found = unresolved_map.find(opcode);
-            if (found == unresolved_map.end())
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "handler " + *label + " has no semantic lowering", next_offset.value()));
-            return Result<LoweredProgram>::failure(
-                decode_error(start, "handler " + *label + " requires unresolved " + found->second,
-                             next_offset.value()));
-        }
-        while (targets_indexed < state.targets.size()) {
-            const BranchRef& branch = state.targets[targets_indexed++];
-            targets_by_instruction[branch.instruction].push_back(branch);
-        }
-        const auto owned_targets = targets_by_instruction.find(instruction_index);
-        if (opcode == 13U || opcode == 64U || opcode == 66U || opcode == 71U || opcode == 72U ||
-            opcode == 87U) {
-            if (owned_targets != targets_by_instruction.end())
-                for (const BranchRef& branch : owned_targets->second)
-                    if (branch.offset > stream_size)
-                        return Result<LoweredProgram>::failure(
-                            decode_error(start, "count-derived branch target leaves the program",
-                                         branch.offset));
-        }
-        {
-            std::vector<std::int64_t> branch_targets;
-            if (owned_targets != targets_by_instruction.end())
-                for (const BranchRef& branch : owned_targets->second)
-                    branch_targets.push_back(branch.offset);
-            if (!branch_targets.empty()) {
-                const std::int64_t current_offset = *offset;
-                for (const std::int64_t branch_offset : branch_targets)
-                    if (branch_offset < stream_size && !state.parsed.contains(branch_offset) &&
-                        branch_offset != current_offset)
-                        state.pending.push_back(branch_offset);
-                std::sort(state.pending.begin(), state.pending.end());
-                if (!state.pending.empty() && state.pending.front() < current_offset) {
-                    if (current_offset < stream_size && !state.parsed.contains(current_offset)) {
-                        state.pending.push_back(current_offset);
-                        std::sort(state.pending.begin(), state.pending.end());
-                    }
-                    offset = state.pending.front();
-                    state.pending.erase(state.pending.begin());
-                }
-            }
-        }
-        if (have_instruction)
-            state.instructions.push_back(literal_record(std::move(fields)));
+namespace {
+[[nodiscard]] Result<std::monostate> lower_op_noop(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("noop")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_0(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("interpreter-wait")},
+                             {"values", words_array({value.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_5(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    if (!sound_id)
+        return Result<std::monostate>::failure(sound_id.error());
+    sound_id = Result<std::uint32_t>::success(sound_id.value() % 65536U);
+    if (sound_id.value() == 0U) {
+        state.dispatch_fields = {{"op", str("noop")}};
+    } else {
+        auto sound = resolve_sound(state.effect_sources, sound_id.value(), state.dispatch_start);
+        if (!sound)
+            return Result<std::monostate>::failure(sound.error());
+        state.dispatch_fields = {{"op", str("play-sound")}, {"sound", str(sound.value())}};
     }
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_8(LoweringState& state) {
+    auto first = state.word(state.dispatch_offset);
+    auto second = state.word(state.dispatch_offset + 4);
+    if (!first || !second)
+        return Result<std::monostate>::failure(invalid("set-blend-alpha operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("set-blend-alpha")},
+        {"values", words_array({first.value() % 65536U, second.value() % 65536U})}};
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_9(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("reset-blend-alpha")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_12(LoweringState& state) {
+    auto slot = state.word(state.dispatch_offset);
+    auto value = state.word(state.dispatch_offset + 4);
+    if (!slot || !value)
+        return Result<std::monostate>::failure(invalid("set-parameter operands are truncated"));
+    state.dispatch_fields = slot.value() >= 10U
+                                ? Fields{{"op", str("noop")}}
+                                : Fields{{"op", str("set-parameter")},
+                                         {"values", words_array({slot.value(), value.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_17(LoweringState& state) {
+    auto component = state.word(state.dispatch_offset);
+    auto value = state.word(state.dispatch_offset + 4);
+    if (!component || !value)
+        return Result<std::monostate>::failure(
+            invalid("set-background-component operands are truncated"));
+    state.dispatch_fields = {{"op", str("set-background-component")},
+                             {"values", literal_array({num(component.value()),
+                                                       num_signed(signed16_of(value.value()))})}};
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_15(LoweringState& state) {
+    auto skip = state.word(state.dispatch_offset);
+    if (!skip)
+        return Result<std::monostate>::failure(skip.error());
+    state.dispatch_offset = state.dispatch_offset + static_cast<std::int64_t>(skip.value()) * 4;
+    if (state.dispatch_offset > state.dispatch_stream_size)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start, "word-count skip leaves the program"));
+    state.dispatch_fields = {{"op", str("skip-words")}};
+    state.add_target(state.dispatch_offset, std::nullopt, std::nullopt);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_32(LoweringState& state) {
+    auto operand = state.word(state.dispatch_offset);
+    if (!operand)
+        return Result<std::monostate>::failure(operand.error());
+    state.dispatch_fields = {{"op", str("clear-background-plane")}, {"values", words_array({2U})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_4(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("reset-battle-presentation")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_56(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("create-managed-sprite-manager")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_59(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("dispose-shared-sprite-manager")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_1(LoweringState& state) {
+    state.dispatch_fields = {
+        {"op", str("wait-interpreter-counter")},
+        {"cursorRule",
+         str("pending-redispatch-current-opcode; zero-advances-past-current-opcode")}};
+    state.add_target(state.dispatch_start, std::string("branchTarget"), std::nullopt);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_19_20(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("wait-for-battle-phase")},
+                             {"values", words_array({state.dispatch_opcode == 19U ? 2U : 0U})},
+                             {"cursorRule", str("advance-when-phase-matches")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_29(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("wait-for-sound")},
+                             {"values", words_array({90U})},
+                             {"cursorRule", str("advance-when-sound-finishes")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_22(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    auto pan = state.word(state.dispatch_offset + 4);
+    if (!sound_id || !pan)
+        return Result<std::monostate>::failure(invalid("positioned sound operands are truncated"));
+    if (sound_id.value() % 65536U == 0U) {
+        state.dispatch_fields = {{"op", str("noop")}};
+    } else {
+        auto sound =
+            resolve_sound(state.effect_sources, sound_id.value() % 65536U, state.dispatch_start);
+        if (!sound)
+            return Result<std::monostate>::failure(sound.error());
+        state.dispatch_fields = {{"op", str("play-positioned-sound")},
+                                 {"sound", str(sound.value())},
+                                 {"values", literal_array({num_signed(signed8_of(pan.value()))})}};
+    }
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_23(LoweringState& state) {
+    auto pan = state.word(state.dispatch_offset);
+    if (!pan)
+        return Result<std::monostate>::failure(pan.error());
+    state.dispatch_fields = {{"op", str("set-effect-pan")},
+                             {"values", literal_array({num_signed(signed8_of(pan.value()))})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_24_35_36(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    if (!sound_id)
+        return Result<std::monostate>::failure(sound_id.error());
+    auto sound =
+        resolve_sound(state.effect_sources, sound_id.value() % 65536U, state.dispatch_start);
+    if (!sound)
+        return Result<std::monostate>::failure(sound.error());
+    auto v1 = state.word(state.dispatch_offset + 4);
+    auto v2 = state.word(state.dispatch_offset + 8);
+    auto v3 = state.word(state.dispatch_offset + 12);
+    auto v4 = state.word(state.dispatch_offset + 16);
+    if (!v1 || !v2 || !v3 || !v4)
+        return Result<std::monostate>::failure(invalid("sound action operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("submit-sound-action")},
+        {"sound", str(sound.value())},
+        {"taskKind", str("positioned-sound-motion")},
+        {"panConversion",
+         str(state.dispatch_opcode == 24U ? "converted-step"
+                                          : (state.dispatch_opcode == 35U ? "raw" : "converted"))},
+        {"values",
+         literal_array({num_signed(signed8_of(v1.value())), num_signed(signed8_of(v2.value())),
+                        num_signed(signed8_of(v3.value())), num(v4.value() % 256U)})}};
+    state.dispatch_offset = state.dispatch_offset + 20;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_25(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    if (!sound_id)
+        return Result<std::monostate>::failure(sound_id.error());
+    auto sound =
+        resolve_sound(state.effect_sources, sound_id.value() % 65536U, state.dispatch_start);
+    if (!sound)
+        return Result<std::monostate>::failure(sound.error());
+    auto v1 = state.word(state.dispatch_offset + 4);
+    auto v2 = state.word(state.dispatch_offset + 8);
+    auto v3 = state.word(state.dispatch_offset + 12);
+    if (!v1 || !v2 || !v3)
+        return Result<std::monostate>::failure(invalid("sound action operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("submit-sound-action")},
+        {"sound", str(sound.value())},
+        {"taskKind", str("repeated-sound-playback")},
+        {"values", literal_array({num_signed(signed8_of(v1.value())), num(v2.value() % 256U),
+                                  num(v3.value() % 256U)})}};
+    state.dispatch_offset = state.dispatch_offset + 16;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_26(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    if (!sound_id)
+        return Result<std::monostate>::failure(sound_id.error());
+    auto sound =
+        resolve_sound(state.effect_sources, sound_id.value() % 65536U, state.dispatch_start);
+    if (!sound)
+        return Result<std::monostate>::failure(sound.error());
+    auto v1 = state.word(state.dispatch_offset + 4);
+    auto v2 = state.word(state.dispatch_offset + 8);
+    if (!v1 || !v2)
+        return Result<std::monostate>::failure(invalid("sound action operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("submit-sound-action")},
+        {"sound", str(sound.value())},
+        {"taskKind", str("delayed-sound-playback")},
+        {"values", literal_array({num_signed(signed8_of(v1.value())), num(v2.value() % 256U)})}};
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_46_49(LoweringState& state) {
+    auto instruction = decode_particle_operands(state, state.dispatch_start, state.dispatch_opcode,
+                                                state.dispatch_label, state.dispatch_offset);
+    if (!instruction)
+        return Result<std::monostate>::failure(instruction.error());
+    state.instructions.push_back(instruction.value());
+    state.dispatch_have_instruction = false;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_50(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("wait-for-battler-effects")},
+                             {"cursorRule", str("advance-when-effects-finish")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_51_52(LoweringState& state) {
+    std::vector<std::uint32_t> operands;
+    const std::int64_t word_count = state.dispatch_opcode == 51U ? 2 : 3;
+    for (std::int64_t index = 0; index < word_count; ++index) {
+        auto operand = state.word(state.dispatch_offset + index * 4);
+        if (!operand)
+            return Result<std::monostate>::failure(
+                invalid("particle resource operands are truncated"));
+        operands.push_back(operand.value());
+    }
+    auto created = particle_resource_fields(
+        state,
+        state.dispatch_opcode == 51U ? "battler-particle-resource" : "battler-particle-resource-ex",
+        state.dispatch_start, state.dispatch_offset, operands,
+        state.dispatch_offset + word_count * 4);
+    if (!created)
+        return Result<std::monostate>::failure(created.error());
+    state.dispatch_fields = created.value();
+    state.dispatch_offset = state.dispatch_offset + word_count * 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_82(LoweringState& state) {
+    auto mode_word = state.word(state.dispatch_offset);
+    auto first = state.word(state.dispatch_offset + 4);
+    auto second = state.word(state.dispatch_offset + 8);
+    if (!mode_word || !first || !second)
+        return Result<std::monostate>::failure(invalid("sprite effect operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("start-sprite-effect")},
+        {"taskKind", str("managed-sprite-draw-loop")},
+        {"taskStartRule", str("battle-helper-equals-one")},
+        {"mode", str(resolve_sprite_effect_mode(state.effect_sources, mode_word.value()))},
+        {"values", words_array({first.value(), second.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_86(LoweringState& state) {
+    auto first = state.word(state.dispatch_offset);
+    auto packed_task = state.word(state.dispatch_offset + 4);
+    auto packed_update = state.word(state.dispatch_offset + 8);
+    if (!first || !packed_task || !packed_update)
+        return Result<std::monostate>::failure(invalid("visual update operands are truncated"));
+    const auto task_kind = resolve_task_kind(
+        state.effect_sources, static_cast<std::int64_t>(packed_task.value() % 65536U));
+    if (!task_kind)
+        return Result<std::monostate>::failure(decode_error(state.dispatch_start,
+                                                            "invalid visual update task selector",
+                                                            state.dispatch_offset + 12));
+    // Native packing: kind is the low s16 of packedUpdate and the
+    // signed amount is its high half.
+    const auto update_kind =
+        resolve_update_kind(state.effect_sources,
+                            static_cast<std::int64_t>(signed16_of(packed_update.value() % 65536U)));
+    if (!update_kind)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "invalid visual axis adjustment", state.dispatch_offset + 12));
+    state.dispatch_fields = {
+        {"op", str("update-battle-visual")},
+        {"taskKind", str(*task_kind)},
+        {"updateKind", str(*update_kind)},
+        {"values", literal_array({num(first.value()), num(packed_task.value() / 65536U),
+                                  num_signed(signed16_of(packed_update.value() / 65536U))})}};
+    {
+        auto resource_keys =
+            background_resource_keys(state, state.dispatch_label, state.dispatch_start,
+                                     first.value(), state.dispatch_offset + 12);
+        if (!resource_keys)
+            return Result<std::monostate>::failure(resource_keys.error());
+        state.dispatch_fields.emplace_back("resourceKeys", resource_keys.value());
+        state.dispatch_fields.emplace_back("runtimeSelection",
+                                           str("battle-background-screen-selection"));
+    }
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_53(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("destroy-battler-effect")},
+                             {"values", words_array({value.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_84(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("wait-for-confirm-input")},
+                             {"values", words_array({1U})},
+                             {"cursorRule", str("advance-when-confirm-input-matches")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_30(LoweringState& state) {
+    auto parameter = state.word(state.dispatch_offset);
+    auto expected = state.word(state.dispatch_offset + 4);
+    auto target = state.word(state.dispatch_offset + 8);
+    if (!parameter || !expected || !target)
+        return Result<std::monostate>::failure(
+            invalid("branch-on-parameter operands are truncated"));
+    if (parameter.value() >= 10U)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start, "parameter index is outside the ten-slot context"));
+    state.dispatch_fields = {{"op", str("branch-on-parameter")},
+                             {"values", words_array({parameter.value(), expected.value()})}};
+    state.add_target(static_cast<std::int64_t>(target.value()), std::string("branchTarget"),
+                     std::nullopt);
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_31(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    auto mode = state.word(state.dispatch_offset + 4);
+    if (!selector_word || !mode)
+        return Result<std::monostate>::failure(
+            invalid("show-pokemon-picture operands are truncated"));
+    state.dispatch_fields = {{"op", str("show-pokemon-picture")},
+                             {"values", words_array({selector_word.value(), mode.value()})}};
+    if (mode.value() == 1U)
+        state.dispatch_fields.emplace_back("taskKind", str("pokemon-picture-animation"));
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_33(LoweringState& state) {
+    auto operand = state.word(state.dispatch_offset);
+    if (!operand)
+        return Result<std::monostate>::failure(operand.error());
+    state.dispatch_fields = {{"op", str("branch-on-interpreter-state")},
+                             {"values", literal_array({})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_14(LoweringState& state) {
+    auto expected = state.word(state.dispatch_offset);
+    auto count = state.word(state.dispatch_offset + 4);
+    if (!expected || !count)
+        return Result<std::monostate>::failure(
+            invalid("branch-on-battle-field operands are truncated"));
+    state.dispatch_fields = {{"op", str("branch-on-battle-field")},
+                             {"values", words_array({expected.value()})}};
+    state.add_target(state.dispatch_offset + 4 + static_cast<std::int64_t>(count.value()) * 4,
+                     std::string("branchTarget"), std::nullopt);
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_13(LoweringState& state) {
+    auto clear_count = state.word(state.dispatch_offset);
+    auto set_count = state.word(state.dispatch_offset + 4);
+    if (!clear_count || !set_count)
+        return Result<std::monostate>::failure(
+            invalid("branch-on-battle-flag operands are truncated"));
+    const std::int64_t clear_target =
+        state.dispatch_offset + static_cast<std::int64_t>(clear_count.value()) * 4;
+    const std::int64_t set_target =
+        state.dispatch_offset + 4 + static_cast<std::int64_t>(set_count.value()) * 4;
+    state.dispatch_fields = {{"op", str("branch-on-battle-flag")}, {"values", words_array({1U})}};
+    state.add_target(set_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(clear_target, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = std::min(clear_target, set_target);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_16_18(LoweringState& state) {
+    auto action = state.word(state.dispatch_offset);
+    auto packed = state.word(state.dispatch_offset + 4);
+    if (!action || !packed)
+        return Result<std::monostate>::failure(invalid("visual task operands are truncated"));
+    // SwitchBackground (16) always loads the background and
+    // RestoreBackground (18) always cleans up; the low word only
+    // picks the transition func (0-5, or low+3 for restore).
+    const std::uint32_t source_selector = packed.value() % 65536U;
+    const std::string task_kind = state.dispatch_opcode == 16U
+                                      ? "battle-background-resource-load"
+                                      : "battle-presentation-resource-cleanup";
+    if ((state.dispatch_opcode == 16U && source_selector > 5U) ||
+        (state.dispatch_opcode == 18U && source_selector > 2U))
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "invalid visual task selector", state.dispatch_offset + 8));
+    state.dispatch_fields = {{"op", str("start-visual-task")},
+                             {"taskKind", str(task_kind)},
+                             {"values", words_array({action.value(), packed.value() / 65536U})}};
+    if (task_kind == "battle-background-resource-load") {
+        auto resource_keys =
+            background_resource_keys(state, state.dispatch_label, state.dispatch_start,
+                                     action.value(), state.dispatch_offset + 8);
+        if (!resource_keys)
+            return Result<std::monostate>::failure(resource_keys.error());
+        state.dispatch_fields.emplace_back("resourceKeys", resource_keys.value());
+        state.dispatch_fields.emplace_back("runtimeSelection",
+                                           str("battle-background-screen-selection"));
+    }
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_2(LoweringState& state) {
+    auto count = state.word(state.dispatch_offset);
+    if (!count)
+        return Result<std::monostate>::failure(count.error());
+    const std::int64_t body_offset = state.dispatch_offset + 4;
+    state.dispatch_fields = {
+        {"op", str("reserve-loop-slot")},
+        {"values", words_array({count.value() % 256U})},
+        {"cursorRule",
+         str("advance-to-body-when-loop-slot-free; otherwise-redispatch-count-word")}};
+    state.add_target(body_offset, std::string("branchTarget"), std::nullopt);
+    state.add_target(body_offset, std::string("resumeTarget"), std::nullopt);
+    state.dispatch_offset = body_offset;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_10(LoweringState& state) {
+    auto count = state.word(state.dispatch_offset);
+    if (!count)
+        return Result<std::monostate>::failure(count.error());
+    const std::int64_t call_target =
+        state.dispatch_offset + static_cast<std::int64_t>(count.value()) * 4;
+    state.dispatch_fields = {
+        {"op", str("call-subprogram")},
+        {"cursorRule",
+         str("call-first-free-subprogram-slot; all-slots-busy-redispatch-count-word")}};
+    state.add_target(call_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(state.dispatch_offset + 4, std::string("returnTarget"), std::nullopt);
+    state.dispatch_offset = call_target;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_11(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("return-subprogram")},
+                             {"cursorRule", str("return-to-active-subprogram-slot")}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_3(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("advance-loop-slot")},
+                             {"cursorRule", str("rewind-to-active-loop-body-until-count")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_34(LoweringState& state) {
+    // SwitchBackgroundBySide selects among three staged
+    // backgrounds at runtime (defender side, opposing side,
+    // contest); every set stages so the selection never goes
+    // unstaged.
+    std::vector<std::uint32_t> background_ids;
+    for (std::int64_t index = 0; index < 3; ++index) {
+        auto background_id = state.word(state.dispatch_offset + index * 4);
+        if (!background_id)
+            return Result<std::monostate>::failure(invalid("visual task operands are truncated"));
+        background_ids.push_back(background_id.value());
+    }
+    state.dispatch_fields = {{"op", str("start-visual-task")},
+                             {"taskKind", str("battle-background-resource-load")},
+                             {"values", words_array(background_ids)}};
+    std::vector<std::pair<std::string, Literal>> sets;
+    for (const auto& [side, background_id] :
+         std::array<std::pair<const char*, std::uint32_t>, 3>{{{"player", background_ids[0]},
+                                                               {"enemy", background_ids[1]},
+                                                               {"contest", background_ids[2]}}}) {
+        auto resource_keys =
+            background_resource_keys(state, state.dispatch_label, state.dispatch_start,
+                                     background_id, state.dispatch_offset + 12);
+        if (!resource_keys)
+            return Result<std::monostate>::failure(resource_keys.error());
+        sets.emplace_back(side, resource_keys.value());
+    }
+    state.dispatch_fields.emplace_back("backgroundResourceSets", literal_record(std::move(sets)));
+    state.dispatch_fields.emplace_back("runtimeSelection",
+                                       str("battle-background-screen-selection"));
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_70(LoweringState& state) {
+    static constexpr std::array<const char*, 6> conditions{"clear", "rain", "sand",
+                                                           "sun",   "hail", "other"};
+    std::vector<Literal> cases;
+    cases.reserve(conditions.size());
+    for (const char* condition : conditions)
+        cases.push_back(literal_record({{"condition", str(condition)}}));
+    std::int64_t next_offset = state.dispatch_stream_size;
+    for (std::size_t case_index = 0; case_index < 6U; ++case_index) {
+        auto count = state.word(state.dispatch_offset + static_cast<std::int64_t>(case_index) * 4);
+        if (!count)
+            return Result<std::monostate>::failure(count.error());
+        const std::int64_t target = state.dispatch_offset +
+                                    static_cast<std::int64_t>(case_index) * 4 +
+                                    static_cast<std::int64_t>(count.value()) * 4;
+        next_offset = std::min(next_offset, target);
+        state.add_target(target, std::nullopt, case_index + 1);
+    }
+    state.dispatch_fields = {{"op", str("branch-on-weather-condition")},
+                             {"branchCases", literal_array(std::move(cases))}};
+    state.dispatch_offset = next_offset;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_71(LoweringState& state) {
+    auto count = state.word(state.dispatch_offset);
+    if (!count)
+        return Result<std::monostate>::failure(count.error());
+    const std::int64_t match_target =
+        state.dispatch_offset + static_cast<std::int64_t>(count.value()) * 4;
+    const std::int64_t other_target = state.dispatch_offset + 4;
+    state.dispatch_fields = {{"op", str("branch-on-interpreter-state")},
+                             {"values", words_array({1U})}};
+    state.add_target(match_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(other_target, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = std::min(match_target, other_target);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_64(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    auto ordinary_count = state.word(state.dispatch_offset + 4);
+    auto special_count = state.word(state.dispatch_offset + 8);
+    if (!selector_word || !ordinary_count || !special_count)
+        return Result<std::monostate>::failure(
+            invalid("branch-on-side-predicate operands are truncated"));
+    const std::int64_t ordinary_target =
+        state.dispatch_offset + 4 + static_cast<std::int64_t>(ordinary_count.value()) * 4;
+    const std::int64_t special_target =
+        state.dispatch_offset + 8 + static_cast<std::int64_t>(special_count.value()) * 4;
+    state.dispatch_fields = {{"op", str("branch-on-side-predicate")},
+                             {"values", words_array({selector_word.value()})}};
+    state.add_target(special_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(ordinary_target, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = std::min(ordinary_target, special_target);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_66(LoweringState& state) {
+    auto stop_selector = state.word(state.dispatch_offset);
+    if (!stop_selector)
+        return Result<std::monostate>::failure(stop_selector.error());
+    state.dispatch_fields = {
+        {"op", str("wait-for-cry")},
+        {"values", words_array({stop_selector.value()})},
+        {"cursorRule", str("leave-on-finished-cry; otherwise-consume-stop-word")}};
+    state.add_target(state.dispatch_start, std::string("branchTarget"), std::nullopt);
+    state.add_target(state.dispatch_offset + 4, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_72(LoweringState& state) {
+    auto count = state.word(state.dispatch_offset);
+    if (!count)
+        return Result<std::monostate>::failure(count.error());
+    const std::int64_t equal_target =
+        state.dispatch_offset + static_cast<std::int64_t>(count.value()) * 4;
+    const std::int64_t unequal_target = state.dispatch_offset + 4;
+    state.dispatch_fields = {{"op", str("branch-on-side-equality")}, {"values", literal_array({})}};
+    state.add_target(equal_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(unequal_target, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = std::min(equal_target, unequal_target);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_87(LoweringState& state) {
+    auto count = state.word(state.dispatch_offset);
+    if (!count)
+        return Result<std::monostate>::failure(count.error());
+    const std::int64_t set_target =
+        state.dispatch_offset + static_cast<std::int64_t>(count.value()) * 4;
+    const std::int64_t clear_target = state.dispatch_offset + 4;
+    state.dispatch_fields = {{"op", str("branch-on-battle-flag")}, {"values", words_array({2U})}};
+    state.add_target(set_target, std::string("branchTarget"), std::nullopt);
+    state.add_target(clear_target, std::string("alternateTarget"), std::nullopt);
+    state.dispatch_offset = std::min(set_target, clear_target);
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_44(LoweringState& state) {
+    auto sound_id = state.word(state.dispatch_offset);
+    if (!sound_id)
+        return Result<std::monostate>::failure(sound_id.error());
+    auto sound =
+        resolve_sound(state.effect_sources, sound_id.value() % 65536U, state.dispatch_start);
+    if (!sound)
+        return Result<std::monostate>::failure(sound.error());
+    state.dispatch_fields = {{"op", str("stop-sound")}, {"sound", str(sound.value())}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate>
+lower_semantic_callback(LoweringState& state, const Resolution& resolved,
+                        const std::vector<std::uint32_t>& source_operands, std::uint32_t count) {
+    const auto callback = lit_string(lit_get(resolved.value, "callback"));
+    const auto task_kind = lit_string(lit_get(resolved.value, "taskKind"));
+    const auto context = lit_string(lit_get(resolved.value, "context"));
+    const Literal* parameters = lit_get(resolved.value, "parameters");
+    if (!callback || callback->empty() || !task_kind || task_kind->empty() || !context ||
+        context->empty() || parameters == nullptr || !lit_is_table(*parameters))
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_offset, "source resolver returned an invalid semantic callback"));
+    std::vector<std::string> expected_slots;
+    if (*task_kind == "battle-background-alpha-scroll-transition" ||
+        *task_kind == "battle-background-sprite-slide-transition") {
+        expected_slots = {"character", "palette", "screenDefault", "screenBattlerClassFour",
+                          "screenContextFlag"};
+    } else if (*task_kind == "battle-sprite-panel-slide") {
+        for (std::uint32_t graphic = 0; graphic < 4U; ++graphic) {
+            expected_slots.push_back("stripeGraphic" + std::to_string(graphic) + "Char");
+            expected_slots.push_back("stripeGraphic" + std::to_string(graphic) + "Palette");
+            expected_slots.push_back("stripeGraphic" + std::to_string(graphic) + "Screen");
+        }
+    }
+    auto resource_keys =
+        check_source_result(state.dispatch_offset, resolved.value, expected_slots, {});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    const bool has_resources = lit_entry_count(resource_keys.value()) != 0;
+    if (has_resources) {
+        const auto selection = lit_string(lit_get(resolved.value, "runtimeSelection"));
+        if (selection != std::string("battle-background-three-way-screen-selection") &&
+            selection != std::string("object-window-stripe-selection"))
+            return Result<std::monostate>::failure(decode_error(
+                state.dispatch_offset, "source callback resources have no runtime selection"));
+    }
+    state.dispatch_fields = {{"op", str("invoke-battle-animation-callback")},
+                             {"callback", str(*callback)},
+                             {"taskKind", str(*task_kind)},
+                             {"taskContext", str(*context)}};
+    if (const Literal* target = lit_get(resolved.value, "battlerTarget"))
+        state.dispatch_fields.emplace_back("battlerTarget", *target);
+    state.dispatch_fields.emplace_back("parameters", *parameters);
+    if (has_resources)
+        state.dispatch_fields.emplace_back("resourceKeys", resource_keys.value());
+    if (const Literal* selection = lit_get(resolved.value, "runtimeSelection"))
+        state.dispatch_fields.emplace_back("runtimeSelection", *selection);
+    if (const Literal* args = lit_get(resolved.value, "args")) {
+        state.dispatch_fields.emplace_back("args", *args);
+    } else {
+        // Native CallFunc copies every script word into the
+        // scratch context before invoking.
+        state.dispatch_fields.emplace_back(
+            "args", words_array(std::vector<std::uint32_t>(source_operands.begin() + 2,
+                                                           source_operands.end())));
+    }
+    state.dispatch_offset = state.dispatch_offset + 8 + static_cast<std::int64_t>(count) * 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_45(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    auto count = state.word(state.dispatch_offset + 4);
+    if (!selector_word || !count)
+        return Result<std::monostate>::failure(invalid("callback operands are truncated"));
+    if (count.value() > 10U)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start, "parameter count exceeds the ten-slot context"));
+    std::vector<std::uint32_t> source_operands{selector_word.value(), count.value()};
+    for (std::uint32_t index = 0; index < count.value(); ++index) {
+        auto value = state.word(state.dispatch_offset + 8 + static_cast<std::int64_t>(index) * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        source_operands.push_back(value.value());
+    }
+    Resolution resolved = state.resolver("battle-animation-callback", source_operands);
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start,
+                         "handler " + state.dispatch_label +
+                             " requires an unresolved source callback: " + resolved.reason,
+                         state.dispatch_offset));
+    if (lit_get(resolved.value, "op") != nullptr) {
+        auto resource_keys = check_source_result(state.dispatch_offset, resolved.value, {}, {});
+        if (!resource_keys)
+            return Result<std::monostate>::failure(resource_keys.error());
+        const std::string op_name = lit_string(lit_get(resolved.value, "op")).value_or("");
+        const bool vanished =
+            op_name == "set-pokemon-picture-vanished" &&
+            lit_get(resolved.value, "pictureSets") != nullptr &&
+            lit_is_table(*lit_get(resolved.value, "pictureSets")) &&
+            std::holds_alternative<bool>(lit_get(resolved.value, "vanished")->value);
+        const bool palette_op = op_name == "restore-main-background-from-grayscale" ||
+                                op_name == "grayscale-main-background-fade-buffer";
+        const bool noop = op_name == "noop";
+        if (!vanished && !palette_op && !noop)
+            return Result<std::monostate>::failure(
+                decode_error(state.dispatch_start,
+                             "source resolver returned an invalid direct callback operation",
+                             state.dispatch_offset));
+        if (lit_entry_count(resource_keys.value()) != 0)
+            return Result<std::monostate>::failure(decode_error(
+                state.dispatch_offset, "direct callback operation cannot return resource keys"));
+        if (noop) {
+            state.dispatch_fields = {{"op", str("noop")}};
+        } else if (vanished) {
+            state.dispatch_fields = {{"op", str(op_name)},
+                                     {"pictureSets", *lit_get(resolved.value, "pictureSets")},
+                                     {"vanished", *lit_get(resolved.value, "vanished")}};
+        } else {
+            state.dispatch_fields = {{"op", str(op_name)}};
+        }
+        state.dispatch_offset =
+            state.dispatch_offset + 8 + static_cast<std::int64_t>(count.value()) * 4;
+    } else {
+        return lower_semantic_callback(state, resolved, source_operands, count.value());
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_60(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("delete-managed-sprite")},
+                             {"values", words_array({value.value()})},
+                             {"taskKind", str("pokemon-battler-sprite-slot")}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_61(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("destroy-effect-slot")},
+                             {"values", words_array({value.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_62_63(LoweringState& state) {
+    auto first = state.word(state.dispatch_offset);
+    auto second = state.word(state.dispatch_offset + 4);
+    if (!first || !second)
+        return Result<std::monostate>::failure(invalid("battler byte operands are truncated"));
+    state.dispatch_fields = {{"op", str(state.dispatch_opcode == 62U ? "set-battler-state-byte"
+                                                                     : "set-battler-effect-byte")},
+                             {"values", words_array({first.value(), second.value() % 256U})}};
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_65(LoweringState& state) {
+    auto first = state.word(state.dispatch_offset);
+    auto second = state.word(state.dispatch_offset + 4);
+    auto third = state.word(state.dispatch_offset + 8);
+    if (!first || !second || !third)
+        return Result<std::monostate>::failure(invalid("play-cry operands are truncated"));
+    state.dispatch_fields = {
+        {"op", str("play-cry")},
+        {"values", literal_array({num(first.value()), num_signed(signed8_of(second.value())),
+                                  num(third.value())})}};
+    state.dispatch_offset = state.dispatch_offset + 12;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_67(LoweringState& state) {
+    state.dispatch_fields = {{"op", str("clear-parameters")}};
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_68_69(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    if (!selector_word)
+        return Result<std::monostate>::failure(selector_word.error());
+    if (state.dispatch_opcode == 68U && selector_word.value() > 3U)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "presentation layout selector exceeds the source table"));
+    state.dispatch_fields = {
+        {"op", str(state.dispatch_opcode == 68U ? "submit-presentation-layout"
+                                                : "submit-presentation-update")},
+        {"values", words_array({selector_word.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_21(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    if (!selector_word)
+        return Result<std::monostate>::failure(selector_word.error());
+    Resolution resolved = state.resolver("battle-background", {selector_word.value()});
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start,
+            "handler " + state.dispatch_label + " requires unresolved battle background resource",
+            state.dispatch_offset + 4));
+    if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
+        std::string("battle-background-screen-selection"))
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "source resolver returned an unknown battle background selection",
+            state.dispatch_offset + 4));
+    auto resource_keys =
+        check_source_result(state.dispatch_offset + 4, resolved.value,
+                            {"character", "palette", "screenDefault", "screenAlternate"}, {});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    state.dispatch_fields = {{"op", str("load-battle-background")},
+                             {"resourceKeys", resource_keys.value()},
+                             {"runtimeSelection", str("battle-background-screen-selection")}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_57(LoweringState& state) {
+    auto selector_word = state.word(state.dispatch_offset);
+    if (!selector_word)
+        return Result<std::monostate>::failure(selector_word.error());
+    Resolution resolved = state.resolver("managed-sprite-resource-set", {selector_word.value()});
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start,
+            "handler " + state.dispatch_label + " requires unresolved managed sprite resources",
+            state.dispatch_offset + 4));
+    if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
+        std::string("battler-resource-selection"))
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "source resolver returned an unknown battler resource selection",
+            state.dispatch_offset + 4));
+    auto resource_keys = check_source_result(state.dispatch_offset + 4, resolved.value,
+                                             {"character", "palette", "cell", "animation"}, {});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    state.dispatch_fields = {{"op", str("load-managed-sprite-resources")},
+                             {"resourceKeys", resource_keys.value()},
+                             {"runtimeSelection", str("battler-resource-selection")}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_58(LoweringState& state) {
+    std::vector<std::uint32_t> operands;
+    for (std::int64_t index = 0; index < 4; ++index) {
+        auto value = state.word(state.dispatch_offset + index * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        operands.push_back(value.value());
+    }
+    Resolution resolved = state.resolver("battler-sprite-resource-set", operands);
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start,
+                         "handler " + state.dispatch_label +
+                             " requires unresolved battler Pokémon picture selection",
+                         state.dispatch_offset + 16));
+    if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
+        std::string("battler-pokemon-picture-resource"))
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start,
+                         "source resolver returned an unknown battler Pokémon picture selection",
+                         state.dispatch_offset + 16));
+    auto resource_keys = check_source_result(state.dispatch_offset + 16, resolved.value, {}, {});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    const auto battler_target = lit_string(lit_get(resolved.value, "battlerTarget"));
+    if (!battler_target || battler_target->empty())
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "source resolver returned no semantic battler target",
+            state.dispatch_offset + 16));
+    state.dispatch_fields = {{"op", str("create-pokemon-sprite")},
+                             {"values", words_array({operands[1]})},
+                             {"battlerTarget", str(*battler_target)},
+                             {"spriteSlot", num(operands[2])},
+                             {"runtimeSelection", str("battler-pokemon-picture-resource")},
+                             {"taskKind", str("pokemon-battler-sprite-slot")}};
+    state.dispatch_offset = state.dispatch_offset + 16;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_79(LoweringState& state) {
+    std::vector<std::uint32_t> operands;
+    for (std::int64_t index = 0; index < 8; ++index) {
+        auto value = state.word(state.dispatch_offset + index * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        operands.push_back(value.value());
+    }
+    Resolution resolved = state.resolver("managed-sprite-template", operands);
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start,
+                         "handler " + state.dispatch_label +
+                             " requires unresolved managed sprite template resources",
+                         state.dispatch_offset + 32));
+    auto resource_keys = check_source_result(state.dispatch_offset + 32, resolved.value,
+                                             {"character", "palette", "cell", "animation"},
+                                             {"multiCell", "multiAnimation"});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    for (const auto& [slot, operand_index] : std::array<std::pair<const char*, std::size_t>, 2>{
+             {{"multiCell", 6U}, {"multiAnimation", 7U}}}) {
+        const bool absent = operands[operand_index] == 0xffffffffU;
+        if (absent && lit_get(resource_keys.value(), slot) != nullptr)
+            return Result<std::monostate>::failure(
+                decode_error(state.dispatch_start,
+                             "managed sprite optional resource does not match its source sentinel",
+                             state.dispatch_offset + 32));
+    }
+    state.dispatch_fields = {{"op", str("create-managed-sprite")},
+                             {"values", words_array({operands[0], operands[1]})},
+                             {"resourceKeys", resource_keys.value()}};
+    state.dispatch_offset = state.dispatch_offset + 32;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_78(LoweringState& state) {
+    std::vector<std::uint32_t> operands;
+    for (std::int64_t index = 0; index < 9; ++index) {
+        auto value = state.word(state.dispatch_offset + index * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        operands.push_back(value.value());
+    }
+    const std::uint32_t parameter_count = operands[8];
+    if (parameter_count > 10U)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "configured sprite parameter count exceeds the ten-slot context",
+            state.dispatch_offset + 32));
+    std::vector<std::uint32_t> source_operands = operands;
+    for (std::uint32_t index = 0; index < parameter_count; ++index) {
+        auto value = state.word(state.dispatch_offset + 36 + static_cast<std::int64_t>(index) * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        source_operands.push_back(value.value());
+    }
+    Resolution resolved = state.resolver("configured-sprite-action", source_operands);
+    const std::int64_t instruction_offset =
+        state.dispatch_offset + 36 + static_cast<std::int64_t>(parameter_count) * 4;
+    if (!resolved.resolved) {
+        const std::int64_t selector_offset =
+            resolved.reason.find("callback selector") != std::string::npos
+                ? state.dispatch_offset + 4
+                : instruction_offset;
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start,
+            "handler " + state.dispatch_label + " requires unresolved configured sprite action: " +
+                (resolved.reason.empty() ? std::string("source selection is unavailable")
+                                         : resolved.reason),
+            selector_offset));
+    }
+    auto resource_keys = check_source_result(instruction_offset, resolved.value,
+                                             {"character", "palette", "cell", "animation"},
+                                             {"multiCell", "multiAnimation"});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    const auto task_kind = lit_string(lit_get(resolved.value, "taskKind"));
+    if (!task_kind || task_kind->empty())
+        return Result<std::monostate>::failure(decode_error(
+            instruction_offset, "source resolver returned no configured sprite task kind"));
+    const auto context = lit_string(lit_get(resolved.value, "context"));
+    if (!context || context->empty())
+        return Result<std::monostate>::failure(decode_error(
+            instruction_offset, "source resolver returned no configured sprite context"));
+    const Literal* parameters = lit_get(resolved.value, "parameters");
+    if (parameters == nullptr || !lit_is_table(*parameters))
+        return Result<std::monostate>::failure(decode_error(
+            instruction_offset, "source resolver returned no typed configured sprite parameters"));
+    state.dispatch_fields = {{"op", str("create-configured-sprite")},
+                             {"parameters", *parameters},
+                             {"taskKind", str(*task_kind)},
+                             {"taskContext", str(*context)},
+                             {"resourceKeys", resource_keys.value()},
+                             {"args", words_array(std::vector<std::uint32_t>(
+                                          source_operands.begin() + 9, source_operands.end()))}};
+    state.dispatch_offset = instruction_offset;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_74_77(LoweringState& state) {
+    auto manager_slot = state.word(state.dispatch_offset);
+    auto member_selector = state.word(state.dispatch_offset + 4);
+    if (!manager_slot || !member_selector)
+        return Result<std::monostate>::failure(invalid("sprite resource operands are truncated"));
+    std::string role;
+    std::string op_name;
+    std::string slot;
+    switch (state.dispatch_opcode) {
+    case 74U:
+        role = "sprite-character";
+        op_name = "load-sprite-character";
+        slot = "character";
+        break;
+    case 75U:
+        role = "sprite-palette";
+        op_name = "load-sprite-palette";
+        slot = "palette";
+        break;
+    case 76U:
+        role = "sprite-cell";
+        op_name = "load-sprite-cell";
+        slot = "cell";
+        break;
+    default:
+        role = "sprite-animation";
+        op_name = "load-sprite-animation";
+        slot = "animation";
+        break;
+    }
+    std::vector<std::uint32_t> operands{manager_slot.value(), member_selector.value()};
+    if (state.dispatch_opcode == 75U) {
+        auto third = state.word(state.dispatch_offset + 8);
+        if (!third)
+            return Result<std::monostate>::failure(third.error());
+        operands.push_back(third.value());
+    }
+    Resolution resolved = state.resolver(role, operands);
+    if (!resolved.resolved)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start,
+                         "handler " + state.dispatch_label + " requires unresolved " + role,
+                         state.dispatch_offset + static_cast<std::int64_t>(operands.size()) * 4));
+    auto resource_keys =
+        check_source_result(state.dispatch_offset + static_cast<std::int64_t>(operands.size()) * 4,
+                            resolved.value, {slot}, {});
+    if (!resource_keys)
+        return Result<std::monostate>::failure(resource_keys.error());
+    state.dispatch_fields = {{"op", str(op_name)},
+                             {"resourceKeys", resource_keys.value()},
+                             {"values", state.dispatch_opcode == 75U
+                                            ? words_array({manager_slot.value(), operands[2]})
+                                            : words_array({manager_slot.value()})}};
+    state.dispatch_offset = state.dispatch_offset + static_cast<std::int64_t>(operands.size()) * 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_73(LoweringState& state) {
+    std::vector<std::uint32_t> values;
+    for (std::int64_t index = 0; index < 8; ++index) {
+        auto value = state.word(state.dispatch_offset + index * 4);
+        if (!value)
+            return Result<std::monostate>::failure(value.error());
+        values.push_back(value.value());
+    }
+    const Resolution capacities = state.resolver("managed-sprite-manager-capacities", values);
+    if (!capacities.resolved)
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, capacities.reason.empty()
+                                      ? "managed sprite manager capacities are unresolved"
+                                      : capacities.reason));
+    state.dispatch_fields = {{"op", str("create-sprite-manager")}, {"values", words_array(values)}};
+    state.dispatch_offset = state.dispatch_offset + 32;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_80(LoweringState& state) {
+    auto manager_index = state.word(state.dispatch_offset);
+    if (!manager_index)
+        return Result<std::monostate>::failure(manager_index.error());
+    const Resolution disposal =
+        state.resolver("managed-sprite-manager-disposal", {manager_index.value()});
+    if (!disposal.resolved)
+        return Result<std::monostate>::failure(
+            decode_error(state.dispatch_start, disposal.reason.empty()
+                                                   ? "managed sprite manager disposal is unresolved"
+                                                   : disposal.reason));
+    state.dispatch_fields = {{"op", str("dispose-sprite-manager")},
+                             {"values", words_array({manager_index.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_81(LoweringState& state) {
+    auto first = state.word(state.dispatch_offset);
+    auto second = state.word(state.dispatch_offset + 4);
+    if (!first || !second)
+        return Result<std::monostate>::failure(invalid("draw flag operands are truncated"));
+    state.dispatch_fields = {{"op", str("set-managed-sprite-draw-flag")},
+                             {"values", words_array({first.value(), second.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 8;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_83(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("clear-effect-slot")},
+                             {"values", words_array({value.value()})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_85(LoweringState& state) {
+    auto value = state.word(state.dispatch_offset);
+    if (!value)
+        return Result<std::monostate>::failure(value.error());
+    state.dispatch_fields = {{"op", str("start-brightness-transition")},
+                             {"values", words_array({value.value() % 256U})}};
+    state.dispatch_offset = state.dispatch_offset + 4;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_55(LoweringState& state) {
+    state.dispatch_fields = {
+        {"op", str("source-assertion")},
+        {"target", num(static_cast<std::uint32_t>(state.dispatch_instruction))},
+        {"cursorRule", str("invoke-assert-service; redispatch-current-word-if-it-returns")}};
+    state.dispatch_offset = state.dispatch_stream_size;
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<std::monostate> lower_op_unresolved(LoweringState& state) {
+    auto next_offset = read_unresolved_frame(state.dispatch_opcode, state.stream,
+                                             state.dispatch_start, state.dispatch_offset);
+    if (!next_offset)
+        return Result<std::monostate>::failure(next_offset.error());
+    const std::int64_t resolved_offset = next_offset.value();
+    static const std::map<std::uint32_t, const char*> unresolved_map{
+        {21U, "battle background resource"}, {46U, "battler animation callback"},
+        {47U, "battler animation callback"}, {48U, "battler animation callback"},
+        {49U, "battler animation callback"}, {57U, "managed sprite resources"},
+        {58U, "battler sprite resources"},   {74U, "sprite character resource"},
+        {75U, "sprite palette resource"},    {76U, "sprite cell resource"},
+        {77U, "sprite animation resource"},  {79U, "managed sprite template"}};
+    const auto found = unresolved_map.find(state.dispatch_opcode);
+    if (found == unresolved_map.end())
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "handler " + state.dispatch_label + " has no semantic lowering",
+            resolved_offset));
+    return Result<std::monostate>::failure(
+        decode_error(state.dispatch_start,
+                     "handler " + state.dispatch_label + " requires unresolved " + found->second,
+                     resolved_offset));
+    return Result<std::monostate>::success();
+}
+[[nodiscard]] Result<std::monostate> dispatch_lower_low(LoweringState& state);
+[[nodiscard]] Result<std::monostate> dispatch_lower_mid(LoweringState& state);
+[[nodiscard]] Result<std::monostate> dispatch_lower_high(LoweringState& state);
+
+[[nodiscard]] Result<std::monostate> dispatch_lower_opcode(LoweringState& state) {
+    if (is_source_noop(state.dispatch_opcode))
+        return lower_op_noop(state);
+    if (state.dispatch_opcode < 32U)
+        return dispatch_lower_low(state);
+    if (state.dispatch_opcode < 64U)
+        return dispatch_lower_mid(state);
+    return dispatch_lower_high(state);
+}
+
+[[nodiscard]] Result<std::monostate> dispatch_lower_low(LoweringState& state) {
+    switch (state.dispatch_opcode) {
+    case 0U:
+        return lower_op_0(state);
+    case 1U:
+        return lower_op_1(state);
+    case 2U:
+        return lower_op_2(state);
+    case 3U:
+        return lower_op_3(state);
+    case 4U:
+        return lower_op_4(state);
+    case 5U:
+        return lower_op_5(state);
+    case 8U:
+        return lower_op_8(state);
+    case 9U:
+        return lower_op_9(state);
+    case 10U:
+        return lower_op_10(state);
+    case 11U:
+        return lower_op_11(state);
+    case 12U:
+        return lower_op_12(state);
+    case 13U:
+        return lower_op_13(state);
+    case 14U:
+        return lower_op_14(state);
+    case 15U:
+        return lower_op_15(state);
+    case 16U:
+    case 18U:
+        return lower_op_16_18(state);
+    case 17U:
+        return lower_op_17(state);
+    case 19U:
+    case 20U:
+        return lower_op_19_20(state);
+    case 21U:
+        return lower_op_21(state);
+    case 22U:
+        return lower_op_22(state);
+    case 23U:
+        return lower_op_23(state);
+    case 24U:
+        return lower_op_24_35_36(state);
+    case 25U:
+        return lower_op_25(state);
+    case 26U:
+        return lower_op_26(state);
+    case 29U:
+        return lower_op_29(state);
+    case 30U:
+        return lower_op_30(state);
+    case 31U:
+        return lower_op_31(state);
+    default:
+        return lower_op_unresolved(state);
+    }
+}
+
+[[nodiscard]] Result<std::monostate> dispatch_lower_mid(LoweringState& state) {
+    switch (state.dispatch_opcode) {
+    case 32U:
+        return lower_op_32(state);
+    case 33U:
+        return lower_op_33(state);
+    case 34U:
+        return lower_op_34(state);
+    case 35U:
+    case 36U:
+        return lower_op_24_35_36(state);
+    case 44U:
+        return lower_op_44(state);
+    case 45U:
+        return lower_op_45(state);
+    case 46U:
+    case 47U:
+    case 48U:
+    case 49U:
+        return lower_op_46_49(state);
+    case 50U:
+        return lower_op_50(state);
+    case 51U:
+    case 52U:
+        return lower_op_51_52(state);
+    case 53U:
+        return lower_op_53(state);
+    case 55U:
+        return lower_op_55(state);
+    case 56U:
+        return lower_op_56(state);
+    case 57U:
+        return lower_op_57(state);
+    case 58U:
+        return lower_op_58(state);
+    case 59U:
+        return lower_op_59(state);
+    case 60U:
+        return lower_op_60(state);
+    case 61U:
+        return lower_op_61(state);
+    case 62U:
+    case 63U:
+        return lower_op_62_63(state);
+    default:
+        return lower_op_unresolved(state);
+    }
+}
+
+[[nodiscard]] Result<std::monostate> dispatch_lower_high(LoweringState& state) {
+    switch (state.dispatch_opcode) {
+    case 64U:
+        return lower_op_64(state);
+    case 65U:
+        return lower_op_65(state);
+    case 66U:
+        return lower_op_66(state);
+    case 67U:
+        return lower_op_67(state);
+    case 68U:
+    case 69U:
+        return lower_op_68_69(state);
+    case 70U:
+        return lower_op_70(state);
+    case 71U:
+        return lower_op_71(state);
+    case 72U:
+        return lower_op_72(state);
+    case 73U:
+        return lower_op_73(state);
+    case 74U:
+    case 75U:
+    case 76U:
+    case 77U:
+        return lower_op_74_77(state);
+    case 78U:
+        return lower_op_78(state);
+    case 79U:
+        return lower_op_79(state);
+    case 80U:
+        return lower_op_80(state);
+    case 81U:
+        return lower_op_81(state);
+    case 82U:
+        return lower_op_82(state);
+    case 83U:
+        return lower_op_83(state);
+    case 84U:
+        return lower_op_84(state);
+    case 85U:
+        return lower_op_85(state);
+    case 86U:
+        return lower_op_86(state);
+    case 87U:
+        return lower_op_87(state);
+    default:
+        return lower_op_unresolved(state);
+    }
+}
+
+[[nodiscard]] Result<std::monostate> index_branch_targets(LoweringState& state,
+                                                          std::optional<std::int64_t>& offset) {
+    while (state.targets_indexed < state.targets.size()) {
+        const BranchRef& branch = state.targets[state.targets_indexed++];
+        state.targets_by_instruction[branch.instruction].push_back(branch);
+    }
+    if (!offset)
+        return Result<std::monostate>::success();
+    const auto owned_targets = state.targets_by_instruction.find(state.dispatch_instruction);
+    if (state.dispatch_opcode == 13U || state.dispatch_opcode == 64U ||
+        state.dispatch_opcode == 66U || state.dispatch_opcode == 71U ||
+        state.dispatch_opcode == 72U || state.dispatch_opcode == 87U) {
+        if (owned_targets != state.targets_by_instruction.end())
+            for (const BranchRef& branch : owned_targets->second)
+                if (branch.offset > state.dispatch_stream_size)
+                    return Result<std::monostate>::failure(decode_error(
+                        state.dispatch_start, "count-derived branch target leaves the program",
+                        branch.offset));
+    }
+    {
+        std::vector<std::int64_t> branch_targets;
+        if (owned_targets != state.targets_by_instruction.end())
+            for (const BranchRef& branch : owned_targets->second)
+                branch_targets.push_back(branch.offset);
+        if (!branch_targets.empty()) {
+            const std::int64_t current_offset = *offset;
+            for (const std::int64_t branch_offset : branch_targets)
+                if (branch_offset < state.dispatch_stream_size &&
+                    !state.parsed.contains(branch_offset) && branch_offset != current_offset)
+                    state.pending.push_back(branch_offset);
+            std::sort(state.pending.begin(), state.pending.end());
+            if (!state.pending.empty() && state.pending.front() < current_offset) {
+                if (current_offset < state.dispatch_stream_size &&
+                    !state.parsed.contains(current_offset)) {
+                    state.pending.push_back(current_offset);
+                    std::sort(state.pending.begin(), state.pending.end());
+                }
+                offset = state.pending.front();
+                state.pending.erase(state.pending.begin());
+            }
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
+[[nodiscard]] Result<LoweredProgram> finish_lowered_program(LoweringState& state) {
+    const std::int64_t stream_size = static_cast<std::int64_t>(state.stream.size());
     std::map<std::int64_t, std::size_t> instruction_at_offset;
     for (std::size_t index = 0; index < state.instruction_offsets.size(); ++index)
         instruction_at_offset[state.instruction_offsets[index]] = index + 1;
@@ -1597,6 +2031,72 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
             program.task_kinds.push_back(*task_kind);
     }
     return Result<LoweredProgram>::success(std::move(program));
+}
+
+} // namespace
+
+Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& key,
+                                    const std::vector<std::byte>& stream,
+                                    const SourceResolver& resolver) {
+    if (stream.empty() || stream.size() % 4U != 0U)
+        return Result<LoweredProgram>::failure(
+            decode_error(0, "command stream must contain complete 32-bit words"));
+    LoweringState state{sources, key, stream, resolver, {}, {}, {}, {}, {}};
+    // Branch targets are indexed by owning instruction as they are
+    // recorded, so the per-instruction checks below never rescan the
+    // whole target list.
+    const std::int64_t stream_size = static_cast<std::int64_t>(stream.size());
+    std::optional<std::int64_t> offset = 0;
+    while (true) {
+        while (offset && (*offset >= stream_size || state.parsed.contains(*offset))) {
+            offset = std::nullopt;
+            while (!state.pending.empty()) {
+                const std::int64_t candidate = state.pending.front();
+                state.pending.erase(state.pending.begin());
+                if (candidate < stream_size && !state.parsed.contains(candidate)) {
+                    offset = candidate;
+                    break;
+                }
+            }
+            if (!offset)
+                break;
+        }
+        if (!offset)
+            break;
+        const std::int64_t start = *offset;
+        state.parsed[start] = true;
+        state.pending.erase(std::remove(state.pending.begin(), state.pending.end(), start),
+                            state.pending.end());
+        state.instruction_offsets.push_back(start);
+        auto opcode_result = state.word(*offset);
+        if (!opcode_result)
+            return Result<LoweredProgram>::failure(opcode_result.error());
+        const std::uint32_t opcode = opcode_result.value();
+        offset = *offset + 4;
+        const auto label = handler_label(state.effect_sources, opcode);
+        if (!label)
+            return Result<LoweredProgram>::failure(
+                decode_error(start, "unknown dispatch opcode " + std::to_string(opcode)));
+        const std::size_t instruction_index = state.next_index();
+        state.dispatch_offset = *offset;
+        state.dispatch_fields = {};
+        state.dispatch_have_instruction = true;
+        state.dispatch_instruction = instruction_index;
+        state.dispatch_start = start;
+        state.dispatch_opcode = opcode;
+        state.dispatch_label = *label;
+        state.dispatch_stream_size = stream_size;
+        if (auto dispatched = dispatch_lower_opcode(state); !dispatched)
+            return Result<LoweredProgram>::failure(dispatched.error());
+        offset = state.dispatch_offset;
+        Fields fields = state.dispatch_fields;
+        bool have_instruction = state.dispatch_have_instruction;
+        if (auto indexed = index_branch_targets(state, offset); !indexed)
+            return Result<LoweredProgram>::failure(indexed.error());
+        if (have_instruction)
+            state.instructions.push_back(literal_record(std::move(fields)));
+    }
+    return finish_lowered_program(state);
 }
 
 } // namespace portemon::runtime::producer::operation_detail::effect_detail

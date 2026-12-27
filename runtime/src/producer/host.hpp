@@ -117,6 +117,20 @@ struct CloseRead final {
     std::uint64_t lease_id;
 };
 
+// Read one source input fully into a sealed buffer on the host
+// worker: the chunk loop, lease lifetime, and close all stay
+// inside the host, checking `cancelled` and publishing the byte
+// progress counter between chunks. Callers observe one completion
+// instead of driving open/read/close state machines per chunk.
+struct ReadFully final {
+    OperationOwner owner;
+    SourceInput source;
+    std::shared_ptr<const std::atomic<bool>> cancelled;
+    std::shared_ptr<std::atomic<std::uint64_t>> progress_bytes;
+    std::shared_ptr<storage::ByteAccounting> accounting;
+    storage::ByteCategory category = storage::ByteCategory::source;
+};
+
 struct ReadOwned final {
     OperationOwner owner;
     std::string relative_path;
@@ -147,8 +161,8 @@ struct EncodeIconPng final {
     storage::ImmutableBuffer rgba8;
 };
 
-using IoRequest = std::variant<OpenRead, ReadRange, ReadIntoBuilder, CloseRead, ReadOwned,
-                               WriteOwned, RotateOwned, RemoveOwned, EncodeIconPng>;
+using IoRequest = std::variant<OpenRead, ReadRange, ReadIntoBuilder, CloseRead, ReadFully,
+                               ReadOwned, WriteOwned, RotateOwned, RemoveOwned, EncodeIconPng>;
 // Requests are moved per submission; keep kilobyte payloads out of the variant.
 static_assert(sizeof(IoRequest) <= 256);
 using IoToken = std::uint64_t;
@@ -175,6 +189,12 @@ struct CloseReadCompletion final {
     IoToken token;
     OperationOwner owner;
     Result<std::monostate> result;
+};
+
+struct ReadFullyCompletion final {
+    IoToken token;
+    OperationOwner owner;
+    Result<storage::ImmutableBuffer> result;
 };
 
 struct ReadOwnedCompletion final {
@@ -209,8 +229,9 @@ struct EncodeIconPngCompletion final {
 
 using IoCompletion =
     std::variant<OpenReadCompletion, ReadRangeCompletion, ReadIntoBuilderCompletion,
-                 CloseReadCompletion, ReadOwnedCompletion, WriteOwnedCompletion,
-                 RotateOwnedCompletion, RemoveOwnedCompletion, EncodeIconPngCompletion>;
+                 CloseReadCompletion, ReadFullyCompletion, ReadOwnedCompletion,
+                 WriteOwnedCompletion, RotateOwnedCompletion, RemoveOwnedCompletion,
+                 EncodeIconPngCompletion>;
 
 class HostIo {
   public:

@@ -6,14 +6,13 @@ extern "C" {
 #include "lua.h"
 }
 
+#include "runtime/src/bridge/lua_result_push.hpp"
+
 namespace portemon::runtime::bridge::lua_producer_detail {
 
 void push_pokemon_care_catalog_metadata(lua_State* state,
                                         const producer::PokemonCareCatalogResult& care) {
-    lua_createtable(state, 0, 1);
-    const int result = lua_gettop(state);
-    set_field(state, result, "catalog", care.catalog);
-    return;
+    push_fields_table(state, care);
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

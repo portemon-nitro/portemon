@@ -119,7 +119,7 @@ template <typename T> class [[nodiscard]] Result final {
 
     // A const rvalue result cannot move out of its value; doing so
     // silently copies instead. Make it a compile error.
-    const T&& value() const&& = delete;
+    [[nodiscard]] const T&& value() const&& = delete;
 
     [[nodiscard]] Error& error() & noexcept {
         Error* result = std::get_if<Error>(&value_);
@@ -153,11 +153,11 @@ namespace detail {
 
 template <class R> decltype(auto) try_unwrap(R&& result) { return std::move(result).value(); }
 
-template <class T> struct allocate_result {
+template <class T> struct AllocateResult {
     using type = Result<T>;
 };
 
-template <> struct allocate_result<void> {
+template <> struct AllocateResult<void> {
     using type = Result<std::monostate>;
 };
 
@@ -193,9 +193,9 @@ template <> struct allocate_result<void> {
 // fatal (allocation_fatal), never caught here.
 template <class F>
 auto allocate_or_error(F&& allocate, const char* context = "input buffer allocation failed") ->
-    typename detail::allocate_result<std::decay_t<std::invoke_result_t<F&>>>::type {
+    typename detail::AllocateResult<std::decay_t<std::invoke_result_t<F&>>>::type {
     using return_type = std::decay_t<std::invoke_result_t<F&>>;
-    using result_type = typename detail::allocate_result<return_type>::type;
+    using result_type = typename detail::AllocateResult<return_type>::type;
     try {
         if constexpr (std::is_void_v<return_type>) {
             std::invoke(allocate);

@@ -243,22 +243,61 @@ Result<std::vector<MotionRecord>> decode_motion(std::span<const std::byte> bytes
     return Result<std::vector<MotionRecord>>::success(std::move(records));
 }
 
-Result<FollowerInteractionsCatalogResult>
-assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLists& members) {
-    const auto fail = [](const char* message) {
-        return Result<FollowerInteractionsCatalogResult>::failure(invalid(message));
-    };
-    if (members.rules.size() != static_cast<std::size_t>(operation.map_section_count) + 1U ||
-        members.programs.size() != operation.program_count ||
-        members.motions.size() != operation.motion_count ||
-        members.species_classes.size() != operation.species_class_count)
-        return fail("follower-interaction archive member count is unexpected");
+Result<const std::vector<std::string>*> static follower_bank_texts(
+    std::uint32_t bank_id, const FollowerInteractionsOperation& operation,
+    const MemberLists& members, std::map<std::uint32_t, std::vector<std::string>>& banks,
+    std::map<std::uint32_t, std::string>& bank_hashes) {
+    const auto cached = banks.find(bank_id);
+    if (cached != banks.end())
+        return Result<const std::vector<std::string>*>::success(&cached->second);
+    if (bank_id >= members.messages.size())
+        return Result<const std::vector<std::string>*>::failure(
+            invalid("follower-interaction name bank is missing"));
+    const std::span<const std::byte> member = members.messages[bank_id];
+    std::vector<messages::Glyph> glyphs;
+    glyphs.reserve(operation.glyphs.size());
+    for (const FieldMessageGlyph& glyph : operation.glyphs)
+        glyphs.push_back(messages::Glyph{glyph.code, glyph.text});
+    std::vector<messages::TextControl> controls;
+    controls.reserve(operation.control_names.size());
+    for (const FieldMessageControlName& control : operation.control_names)
+        controls.push_back(messages::TextControl{control.code, control.name});
+    auto texts = messages::decode_text_bank(member, glyphs, controls);
+    if (!texts)
+        return Result<const std::vector<std::string>*>::failure(texts.error());
+    bank_hashes.emplace(bank_id, codec::sha1_hex(member));
+    const auto found = banks.emplace(bank_id, std::move(texts).value()).first;
+    return Result<const std::vector<std::string>*>::success(&found->second);
+}
 
+static Result<std::monostate>
+follower_name_at(std::uint32_t bank_id, std::uint32_t message_id, std::string& output,
+                 const FollowerInteractionsOperation& operation, const MemberLists& members,
+                 std::map<std::uint32_t, std::vector<std::string>>& banks,
+                 std::map<std::uint32_t, std::string>& bank_hashes) {
+    auto texts = follower_bank_texts(bank_id, operation, members, banks, bank_hashes);
+    if (!texts)
+        return Result<std::monostate>::failure(texts.error());
+    if (message_id >= texts.value()->size() || texts.value()->at(message_id).empty())
+        return Result<std::monostate>::failure(
+            invalid("follower-interaction display name is missing"));
+    output = texts.value()->at(message_id);
+    return Result<std::monostate>::success();
+}
+
+struct FollowerPrograms final {
+    std::vector<std::pair<std::uint32_t, LiteralValue>> rows;
+    std::set<std::uint32_t> motion_ids;
+};
+Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_rules(
+    const FollowerInteractionsOperation& operation, const MemberLists& members,
+    std::vector<std::uint32_t>& queue, std::set<std::uint32_t>& interaction_ids) {
     // Rules: common rows split at row 12; each section splices first ++
     // section rows ++ tail, dropping inactive (interaction 0) rows.
     if (members.rules[0].size() !=
         static_cast<std::size_t>(operation.common_rule_count) * operation.rule_size)
-        return fail("common follower-interaction rules have an unexpected size");
+        return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+            invalid("common follower-interaction rules have an unexpected size"));
     std::vector<Rule> common_first;
     std::vector<Rule> common_tail;
     for (std::uint32_t row = 0U; row < operation.common_rule_count; ++row) {
@@ -267,7 +306,8 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
             std::span<const std::byte>(members.rules[0]).subspan(offset, operation.rule_size),
             operation.rule_size);
         if (!decoded)
-            return Result<FollowerInteractionsCatalogResult>::failure(decoded.error());
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                decoded.error());
         if (decoded.value().interaction_id != 0U) {
             if (row < 12U)
                 common_first.push_back(std::move(decoded).value());
@@ -276,8 +316,6 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
         }
     }
     std::vector<std::pair<std::uint32_t, LiteralValue>> rules_by_section;
-    std::set<std::uint32_t> interaction_ids;
-    std::vector<std::uint32_t> queue;
     const auto enqueue = [&interaction_ids, &queue](std::uint32_t interaction_id) {
         if (interaction_ids.insert(interaction_id).second)
             queue.push_back(interaction_id);
@@ -286,7 +324,8 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
         const std::span<const std::byte> member = members.rules[section_id + 1U];
         if (member.size() !=
             static_cast<std::size_t>(operation.section_rule_count) * operation.rule_size)
-            return fail("section follower-interaction rules have an unexpected size");
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                invalid("section follower-interaction rules have an unexpected size"));
         std::vector<LiteralValue> ordered;
         ordered.reserve(common_first.size());
         for (const Rule& rule : common_first)
@@ -297,7 +336,8 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
                 decode_rule(std::span<const std::byte>(member).subspan(offset, operation.rule_size),
                             operation.rule_size);
             if (!decoded)
-                return Result<FollowerInteractionsCatalogResult>::failure(decoded.error());
+                return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                    decoded.error());
             if (decoded.value().interaction_id != 0U)
                 ordered.push_back(rule_literal(decoded.value()));
         }
@@ -315,8 +355,18 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
             enqueue(rule.interaction_id);
         rules_by_section.push_back({section_id, literal_array(std::move(ordered))});
     }
+    return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::success(
+        std::move(rules_by_section));
+}
 
-    // Programs by continuation closure, motions seeded with every member.
+static Result<FollowerPrograms>
+assemble_follower_programs(const FollowerInteractionsOperation& operation,
+                           const MemberLists& members, std::vector<std::uint32_t>& queue,
+                           std::set<std::uint32_t>& interaction_ids) {
+    const auto follower_enqueue = [&interaction_ids, &queue](std::uint32_t interaction_id) {
+        if (interaction_ids.insert(interaction_id).second)
+            queue.push_back(interaction_id);
+    };
     std::map<std::uint32_t, Program> programs;
     std::set<std::uint32_t> motion_ids;
     for (std::uint32_t motion_id = 1U; motion_id <= operation.motion_count; ++motion_id)
@@ -324,11 +374,12 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
     for (std::size_t queue_index = 0U; queue_index < queue.size(); ++queue_index) {
         const std::uint32_t interaction_id = queue[queue_index];
         if (interaction_id == 0U || interaction_id > operation.program_count)
-            return fail("follower-interaction program reference is outside the archive");
+            return Result<FollowerPrograms>::failure(
+                invalid("follower-interaction program reference is outside the archive"));
         auto decoded =
             decode_program(members.programs[interaction_id - 1U], operation.program_size);
         if (!decoded)
-            return Result<FollowerInteractionsCatalogResult>::failure(decoded.error());
+            return Result<FollowerPrograms>::failure(decoded.error());
         Program program = std::move(decoded).value();
         for (const ProgramStep& step : program.steps) {
             if (step.motion_id)
@@ -336,9 +387,9 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
         }
         if (program.continuation) {
             if (program.continuation->first != 0U)
-                enqueue(program.continuation->first);
+                follower_enqueue(program.continuation->first);
             if (program.continuation->second != 0U)
-                enqueue(program.continuation->second);
+                follower_enqueue(program.continuation->second);
         }
         programs.emplace(interaction_id, std::move(program));
     }
@@ -346,16 +397,107 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
     program_rows.reserve(programs.size());
     for (const auto& [interaction_id, program] : programs)
         program_rows.push_back({interaction_id, program_literal(program)});
+    return Result<FollowerPrograms>::success(
+        FollowerPrograms{std::move(program_rows), std::move(motion_ids)});
+}
 
+Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_motions(
+    const FollowerInteractionsOperation& operation, const MemberLists& members,
+    const std::set<std::uint32_t>& motion_ids) {
     std::vector<std::pair<std::uint32_t, LiteralValue>> motion_rows;
     for (const std::uint32_t motion_id : motion_ids) {
         if (motion_id > operation.motion_count)
-            return fail("follower-interaction program references a missing motion");
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                invalid("follower-interaction program references a missing motion"));
         auto decoded = decode_motion(members.motions[motion_id - 1U], operation.motion_size);
         if (!decoded)
-            return Result<FollowerInteractionsCatalogResult>::failure(decoded.error());
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                decoded.error());
         motion_rows.push_back({motion_id, motion_literal(decoded.value())});
     }
+    return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::success(
+        std::move(motion_rows));
+}
+
+Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_fashion_names(
+    const FollowerInteractionsOperation& operation, const MemberLists& members,
+    std::map<std::uint32_t, std::vector<std::string>>& banks,
+    std::map<std::uint32_t, std::string>& bank_hashes) {
+    std::vector<std::pair<std::uint32_t, LiteralValue>> fashion_rows;
+    for (std::uint32_t accessory_id = 0U; accessory_id < operation.accessory_count;
+         ++accessory_id) {
+        std::string name;
+        std::string name_with_article;
+        auto plain = follower_name_at(operation.plain_accessory_bank, accessory_id, name, operation,
+                                      members, banks, bank_hashes);
+        if (!plain)
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                plain.error());
+        auto article = follower_name_at(operation.article_accessory_bank, accessory_id,
+                                        name_with_article, operation, members, banks, bank_hashes);
+        if (!article)
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                article.error());
+        fashion_rows.push_back(
+            {accessory_id,
+             literal_record({{"name", literal_string(std::move(name))},
+                             {"nameWithArticle", literal_string(std::move(name_with_article))}})});
+    }
+    return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::success(
+        std::move(fashion_rows));
+}
+
+Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_location_names(
+    const FollowerInteractionsOperation& operation, const MemberLists& members,
+    std::map<std::uint32_t, std::vector<std::string>>& banks,
+    std::map<std::uint32_t, std::string>& bank_hashes) {
+    std::vector<std::pair<std::uint32_t, LiteralValue>> location_rows;
+    for (const std::uint32_t section_id : operation.section_ids) {
+        const std::uint32_t bank_id =
+            section_id == 0U ? operation.origin_location_bank : operation.location_bank;
+        const std::uint32_t message_id = section_id == 0U ? 0U : section_id;
+        std::string name;
+        auto decoded =
+            follower_name_at(bank_id, message_id, name, operation, members, banks, bank_hashes);
+        if (!decoded)
+            return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
+                decoded.error());
+        location_rows.push_back({section_id, literal_string(std::move(name))});
+    }
+    return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::success(
+        std::move(location_rows));
+}
+
+Result<FollowerInteractionsCatalogResult>
+assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLists& members) {
+    const auto fail = [](const char* message) {
+        return Result<FollowerInteractionsCatalogResult>::failure(invalid(message));
+    };
+    if (members.rules.size() != static_cast<std::size_t>(operation.map_section_count) + 1U ||
+        members.programs.size() != operation.program_count ||
+        members.motions.size() != operation.motion_count ||
+        members.species_classes.size() != operation.species_class_count)
+        return fail("follower-interaction archive member count is unexpected");
+
+    std::vector<std::uint32_t> queue;
+    std::set<std::uint32_t> interaction_ids;
+    auto rules_result = assemble_follower_rules(operation, members, queue, interaction_ids);
+    if (!rules_result)
+        return Result<FollowerInteractionsCatalogResult>::failure(rules_result.error());
+    auto rules_by_section = std::move(rules_result).value();
+
+    // Programs by continuation closure, motions seeded with every member.
+    auto programs_result = assemble_follower_programs(operation, members, queue, interaction_ids);
+    if (!programs_result)
+        return Result<FollowerInteractionsCatalogResult>::failure(programs_result.error());
+    auto programs_value = std::move(programs_result).value();
+    auto program_rows = std::move(programs_value.rows);
+
+    auto motion_rows_result =
+        assemble_follower_motions(operation, members, programs_value.motion_ids);
+    if (!motion_rows_result)
+        return Result<FollowerInteractionsCatalogResult>::failure(motion_rows_result.error());
+    auto motion_rows = std::move(motion_rows_result).value();
 
     std::vector<std::pair<std::uint32_t, LiteralValue>> reaction_rows;
     reaction_rows.reserve(operation.reactions.size());
@@ -377,66 +519,18 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
     // Names: fashion banks plus location banks for the selected sections.
     std::map<std::uint32_t, std::vector<std::string>> banks;
     std::map<std::uint32_t, std::string> bank_hashes;
-    const auto bank_texts = [&](std::uint32_t bank_id) -> Result<const std::vector<std::string>*> {
-        const auto cached = banks.find(bank_id);
-        if (cached != banks.end())
-            return Result<const std::vector<std::string>*>::success(&cached->second);
-        if (bank_id >= members.messages.size())
-            return Result<const std::vector<std::string>*>::failure(
-                invalid("follower-interaction name bank is missing"));
-        const std::span<const std::byte> member = members.messages[bank_id];
-        std::vector<messages::Glyph> glyphs;
-        glyphs.reserve(operation.glyphs.size());
-        for (const FieldMessageGlyph& glyph : operation.glyphs)
-            glyphs.push_back(messages::Glyph{glyph.code, glyph.text});
-        std::vector<messages::TextControl> controls;
-        controls.reserve(operation.control_names.size());
-        for (const FieldMessageControlName& control : operation.control_names)
-            controls.push_back(messages::TextControl{control.code, control.name});
-        auto texts = messages::decode_text_bank(member, glyphs, controls);
-        if (!texts)
-            return Result<const std::vector<std::string>*>::failure(texts.error());
-        bank_hashes.emplace(bank_id, codec::sha1_hex(member));
-        const auto found = banks.emplace(bank_id, std::move(texts).value()).first;
-        return Result<const std::vector<std::string>*>::success(&found->second);
-    };
-    const auto name_at = [&](std::uint32_t bank_id, std::uint32_t message_id, std::string& output) {
-        auto texts = bank_texts(bank_id);
-        if (!texts)
-            return Result<std::monostate>::failure(texts.error());
-        if (message_id >= texts.value()->size() || texts.value()->at(message_id).empty())
-            return Result<std::monostate>::failure(
-                invalid("follower-interaction display name is missing"));
-        output = texts.value()->at(message_id);
-        return Result<std::monostate>::success();
-    };
-    std::vector<std::pair<std::uint32_t, LiteralValue>> fashion_rows;
-    for (std::uint32_t accessory_id = 0U; accessory_id < operation.accessory_count;
-         ++accessory_id) {
-        std::string name;
-        std::string name_with_article;
-        auto plain = name_at(operation.plain_accessory_bank, accessory_id, name);
-        if (!plain)
-            return Result<FollowerInteractionsCatalogResult>::failure(plain.error());
-        auto article = name_at(operation.article_accessory_bank, accessory_id, name_with_article);
-        if (!article)
-            return Result<FollowerInteractionsCatalogResult>::failure(article.error());
-        fashion_rows.push_back(
-            {accessory_id,
-             literal_record({{"name", literal_string(std::move(name))},
-                             {"nameWithArticle", literal_string(std::move(name_with_article))}})});
-    }
-    std::vector<std::pair<std::uint32_t, LiteralValue>> location_rows;
-    for (const std::uint32_t section_id : operation.section_ids) {
-        const std::uint32_t bank_id =
-            section_id == 0U ? operation.origin_location_bank : operation.location_bank;
-        const std::uint32_t message_id = section_id == 0U ? 0U : section_id;
-        std::string name;
-        auto decoded = name_at(bank_id, message_id, name);
-        if (!decoded)
-            return Result<FollowerInteractionsCatalogResult>::failure(decoded.error());
-        location_rows.push_back({section_id, literal_string(std::move(name))});
-    }
+
+    auto fashion_rows_result =
+        assemble_follower_fashion_names(operation, members, banks, bank_hashes);
+    if (!fashion_rows_result)
+        return Result<FollowerInteractionsCatalogResult>::failure(fashion_rows_result.error());
+    auto fashion_rows = std::move(fashion_rows_result).value();
+
+    auto location_rows_result =
+        assemble_follower_location_names(operation, members, banks, bank_hashes);
+    if (!location_rows_result)
+        return Result<FollowerInteractionsCatalogResult>::failure(location_rows_result.error());
+    auto location_rows = std::move(location_rows_result).value();
 
     FollowerInteractionsCatalogResult result;
     result.catalog = literal_record({
@@ -674,9 +768,6 @@ execute_follower_interactions(const FollowerInteractionsOperation& operation,
     if (!catalog)
         return Result<PreparedArtifact>::failure(catalog.error());
     OperationResult result{FollowerInteractionsCatalogResult{std::move(catalog).value()}};
-    auto valid_result = validate_operation_result(context.operation, context.selector, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     const std::vector<std::string> output_paths;
     auto valid_paths = validate_operation_result_paths(result, output_paths);
     if (!valid_paths)

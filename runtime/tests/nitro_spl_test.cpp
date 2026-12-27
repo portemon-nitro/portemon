@@ -4,6 +4,7 @@
 // the GX texel decode the particle compiler stages through.
 #include "runtime/src/nitro/gx/gx.hpp"
 #include "runtime/src/nitro/spl.hpp"
+#include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>
@@ -117,7 +118,7 @@ void gx_texture_decode_format4_matches_expected_rgba() {
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
-    PORTEMON_CHECK(decoded.value().rgba.size() == 8U * 8U * 4U);
+    PORTEMON_CHECK(decoded.value().rgba.size() == static_cast<std::size_t>(8U * 8U * 4U));
     for (std::size_t pixel = 0; pixel < 64U; ++pixel) {
         const std::size_t index = pixel * 4U;
         if (pixel == 0U) {

@@ -6,29 +6,13 @@ extern "C" {
 #include "lua.h"
 }
 
+#include "runtime/src/bridge/lua_result_push.hpp"
+
 namespace portemon::runtime::bridge::lua_producer_detail {
 
 void push_g2d_catalog_resources_metadata(lua_State* state,
                                          const producer::G2dCatalogResourcesResult& result) {
-    lua_createtable(state, 0, 1);
-    const int table = lua_gettop(state);
-    lua_createtable(state, static_cast<int>(result.resources.size()), 0);
-    const int resources_table = lua_gettop(state);
-    for (std::size_t index = 0; index < result.resources.size(); ++index) {
-        const producer::G2dCatalogResourceEntryResult& entry = result.resources[index];
-        lua_createtable(state, 0, 6);
-        const int entry_table = lua_gettop(state);
-        set_field(state, entry_table, "key", entry.key);
-        set_field(state, entry_table, "kind", entry.kind);
-        set_field(state, entry_table, "contentIdentity", entry.content_identity);
-        set_field(state, entry_table, "format", entry.format);
-        push_literal_value(state, entry.geometry);
-        lua_setfield(state, entry_table, "geometry");
-        push_literal_value(state, entry.payload);
-        lua_setfield(state, entry_table, "payload");
-        lua_rawseti(state, resources_table, lua_array_index(index));
-    }
-    lua_setfield(state, table, "resources");
+    push_fields_table(state, result);
 }
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

@@ -45,8 +45,4 @@ execute_script_summary(const ScriptSummaryOperation& script_summary,
 [[nodiscard]] Result<PreparedArtifact> execute_source_plan(const SourcePlan& source_plan,
                                                            OperationExecutionContext context);
 
-[[nodiscard]] bool valid_source_plan_configuration(const SourcePlan& configuration);
-[[nodiscard]] bool valid_script_member_configuration(const ScriptMemberOperation& configuration);
-[[nodiscard]] bool valid_script_summary_configuration(const ScriptSummaryOperation& configuration);
-
 } // namespace portemon::runtime::producer::operation_detail
