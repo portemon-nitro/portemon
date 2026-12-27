@@ -232,8 +232,7 @@ local function openSnapshot(versionId)
         producer:shutdown()
       end
     end
-    local status = coordinator.session:status()
-    if status ~= nil and status.state == "failed" then
+    if coordinator:state() == "failed" then
       coordinator:close()
       producer:shutdown()
       error("no readable prepared snapshot for " .. versionId)

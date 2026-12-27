@@ -1,4 +1,5 @@
--- Lua-owned production profile, discovery projections, and request membership.
+-- Lua-owned production profile, job graph declaration (dependencies and
+-- the closure walk), finalize payloads, and discovery projections.
 
 local GameVersion = require("romdump.src.source.GameVersion")
 local ScriptCommands = require("romdump.src.catalog.hgss.script_commands")
@@ -8,106 +9,25 @@ local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 local SummarySources = require("romdump.src.config.SummarySources")
 local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
+local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
 local PlanValidation = require("romdump.src.build.plan.PlanValidation")
 
 local ProductionPlan = {}
 ---@class ProductionPlanInstance
 ---@field version table<string, unknown>
----@field adopted table<string, unknown>
----@field adoptedResults table<string, true> committed results recorded present, keyed by job reference
+---@field adopted table<string, unknown> discovery inventories by family (`source-plan`, `mon-layout`)
 ---@field summaryBankIds integer[]?
----@field _payloadFetcher (fun(jobRef: table<string, unknown>): table<string, unknown>?))?
----@field _leafFetcher (fun(jobRef: table<string, unknown>, path: (string|integer)[]): userdata)? leaf-reference constructor injected by the session owner
----@field _bytesFetcher (fun(path: string): string?))? committed store byte reader injected by the session owner
----@field _generationId string?
+---@field _generationId string? epoch generation stamped on opening-scene and loader manifests
+---@field _indexes table<string, unknown> membership and cell indexes over the adopted inventories, built on first use
 ---@field scopes fun(self: ProductionPlanInstance): PortemonRuntimeScopes?, table<string, unknown>[]?
 ---@field validate fun(self: ProductionPlanInstance, cacheFs: CacheFs, jobRef: table<string, unknown>): boolean, string?
 local Plan = {}
 Plan.__index = Plan
 
 local FAMILIES = PlanRegistries.FAMILIES
-local MART_REQUIRED_NAMES = PlanRegistries.MART_REQUIRED_NAMES
-local PARTY_REQUIRED_NAMES = PlanRegistries.PARTY_REQUIRED_NAMES
-local BANK_REQUIRED_NAMES = PlanRegistries.BANK_REQUIRED_NAMES
-local ALPH_INSCRIPTION_REQUIRED_NAMES = PlanRegistries.ALPH_INSCRIPTION_REQUIRED_NAMES
-local ALPH_PUZZLE_REQUIRED_NAMES = PlanRegistries.ALPH_PUZZLE_REQUIRED_NAMES
-local BERRY_POTS_REQUIRED_NAMES = PlanRegistries.BERRY_POTS_REQUIRED_NAMES
-local BUG_CONTEST_SWAP_REQUIRED_NAMES = PlanRegistries.BUG_CONTEST_SWAP_REQUIRED_NAMES
-local UNOWN_REPORT_REQUIRED_NAMES = PlanRegistries.UNOWN_REPORT_REQUIRED_NAMES
-local VOLTORB_FLIP_REQUIRED_NAMES = PlanRegistries.VOLTORB_FLIP_REQUIRED_NAMES
-local SAFARI_OBJECT_MODEL_REQUIRED_NAMES = PlanRegistries.SAFARI_OBJECT_MODEL_REQUIRED_NAMES
-local SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES = PlanRegistries.SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES
-local SAFARI_DECORATION_REQUIRED_NAMES = PlanRegistries.SAFARI_DECORATION_REQUIRED_NAMES
-local POKEWALKER_REQUIRED_NAMES = PlanRegistries.POKEWALKER_REQUIRED_NAMES
 local SUMMARY_LEAF_NAMES = PlanRegistries.SUMMARY_LEAF_NAMES
-local summaryLeafRefs = PlanRegistries.summaryLeafRefs
-local EASY_CHAT_LEAF_NAMES = PlanRegistries.EASY_CHAT_LEAF_NAMES
-local pokedexLeafRefs = PlanRegistries.pokedexLeafRefs
-local pokedexPrerequisiteRefs = PlanRegistries.pokedexPrerequisiteRefs
-local easyChatLeafRefs = PlanRegistries.easyChatLeafRefs
-local APRICORN_REQUIRED_NAMES = PlanRegistries.APRICORN_REQUIRED_NAMES
-local MOVE_ICON_REQUIRED_NAMES = PlanRegistries.MOVE_ICON_REQUIRED_NAMES
-local careLeafNamesFor = PlanRegistries.careLeafNamesFor
-local careLeafRefs = PlanRegistries.careLeafRefs
-local FOLLOWER_INTERACTIONS_LEAF_NAME = PlanRegistries.FOLLOWER_INTERACTIONS_LEAF_NAME
-local NEW_GAME_INIT_LEAF_NAME = PlanRegistries.NEW_GAME_INIT_LEAF_NAME
-local STARTUP_LOADER_LEAF_NAME = PlanRegistries.STARTUP_LOADER_LEAF_NAME
-local INTRO_LEAF_NAMES = PlanRegistries.INTRO_LEAF_NAMES
-local introLeafRefs = PlanRegistries.introLeafRefs
-local ENDING_LEAF_NAMES = PlanRegistries.ENDING_LEAF_NAMES
-local endingLeafRefs = PlanRegistries.endingLeafRefs
-local STARTER_CHOICE_LEAF_NAMES = PlanRegistries.STARTER_CHOICE_LEAF_NAMES
-local starterChoiceLeafRefs = PlanRegistries.starterChoiceLeafRefs
-local STARTUP_TITLE_LEAF_NAMES = PlanRegistries.STARTUP_TITLE_LEAF_NAMES
-local startupTitleLeafRefs = PlanRegistries.startupTitleLeafRefs
-local openingSceneLeafRefs = PlanRegistries.openingSceneLeafRefs
-local ACTORS_LEAF_NAME = PlanRegistries.ACTORS_LEAF_NAME
-local FIELD_ENTRY_REQUIRED_NAMES = PlanRegistries.FIELD_ENTRY_REQUIRED_NAMES
-local CUT_IN_BANNER_REQUIRED_NAMES = PlanRegistries.CUT_IN_BANNER_REQUIRED_NAMES
-local FIELD_FONT_LEAF_NAMES = PlanRegistries.FIELD_FONT_LEAF_NAMES
-local fieldFontLeafRefs = PlanRegistries.fieldFontLeafRefs
-local fieldEffectsLeafNamesFor = PlanRegistries.fieldEffectsLeafNamesFor
-local fieldEffectsLeafRefs = PlanRegistries.fieldEffectsLeafRefs
-local FIELD_UI_REQUIRED_NAMES = PlanRegistries.FIELD_UI_REQUIRED_NAMES
-local fieldUiLeafRefs = PlanRegistries.fieldUiLeafRefs
-local fieldUiRequiredRef = PlanRegistries.fieldUiRequiredRef
-local trainerPictureLeafRefs = PlanRegistries.trainerPictureLeafRefs
-local ballLeafRefs = PlanRegistries.ballLeafRefs
-local evolutionLeafRefs = PlanRegistries.evolutionLeafRefs
-local battleGlobalLeafRefs = PlanRegistries.battleGlobalLeafRefs
-local battleSceneLeafRefs = PlanRegistries.battleSceneLeafRefs
-local battleEffectLeafRefs = PlanRegistries.battleEffectLeafRefs
 local COMPLETE_STATIC = PlanRegistries.COMPLETE_STATIC
 local FIELD_RUNTIME = PlanRegistries.FIELD_RUNTIME
-local easyChatPrerequisiteRefs = PlanRegistries.easyChatPrerequisiteRefs
-local martPrerequisiteRefs = PlanRegistries.martPrerequisiteRefs
-local BAG_REQUIRED_NAMES = PlanRegistries.BAG_REQUIRED_NAMES
-local bagLeafRefs = PlanRegistries.bagLeafRefs
-local PC_REQUIRED_NAMES = PlanRegistries.PC_REQUIRED_NAMES
-local pcLeafRefs = PlanRegistries.pcLeafRefs
-local pcPrerequisiteRefs = PlanRegistries.pcPrerequisiteRefs
-local POKEGEAR_REQUIRED_NAMES = PlanRegistries.POKEGEAR_REQUIRED_NAMES
-local pokegearLeafRefs = PlanRegistries.pokegearLeafRefs
-local martLeafRefs = PlanRegistries.martLeafRefs
-local partyLeafRefs = PlanRegistries.partyLeafRefs
-local bankLeafRefs = PlanRegistries.bankLeafRefs
-local alphInscriptionLeafRefs = PlanRegistries.alphInscriptionLeafRefs
-local alphPuzzleLeafRefs = PlanRegistries.alphPuzzleLeafRefs
-local berryPotsLeafRefs = PlanRegistries.berryPotsLeafRefs
-local bugContestSwapLeafRefs = PlanRegistries.bugContestSwapLeafRefs
-local unownReportLeafRefs = PlanRegistries.unownReportLeafRefs
-local voltorbFlipLeafRefs = PlanRegistries.voltorbFlipLeafRefs
-local safariObjectModelLeafRefs = PlanRegistries.safariObjectModelLeafRefs
-local safariAreaCustomizerLeafRefs = PlanRegistries.safariAreaCustomizerLeafRefs
-local safariDecorationLeafRefs = PlanRegistries.safariDecorationLeafRefs
-local pokewalkerLeafRefs = PlanRegistries.pokewalkerLeafRefs
-local bankSpriteRefs = PlanRegistries.bankSpriteRefs
-local fieldEntryLeafRefs = PlanRegistries.fieldEntryLeafRefs
-local cutInBannerLeafRefs = PlanRegistries.cutInBannerLeafRefs
-local moveIconsLeafRefs = PlanRegistries.moveIconsLeafRefs
-local apricornLeafRefs = PlanRegistries.apricornLeafRefs
-local apricornPrerequisiteRefs = PlanRegistries.apricornPrerequisiteRefs
-local partyPrerequisiteRefs = PlanRegistries.partyPrerequisiteRefs
 
 local copy = PlanValidation.copy
 local isId = PlanValidation.isId
@@ -120,9 +40,7 @@ function ProductionPlan.create(versionId)
   return setmetatable({
     version = copy(version),
     adopted = {},
-    adoptedResults = {},
-    sweepIndex = nil,
-    sweep = nil,
+    _indexes = {},
   }, Plan)
 end
 
@@ -401,385 +319,256 @@ function Plan:profile(luaDigest, assetContract)
   }
 end
 
--- Discovery inventories are fresh committed lookups; the first adoption wins.
-function Plan:adopt(kind, metadata)
+local FOLLOWER_INTERACTIONS_LEAF_NAME = PlanRegistries.FOLLOWER_INTERACTIONS_LEAF_NAME
+local ACTORS_LEAF_NAME = PlanRegistries.ACTORS_LEAF_NAME
+local NEW_GAME_INIT_LEAF_NAME = PlanRegistries.NEW_GAME_INIT_LEAF_NAME
+local STARTUP_LOADER_LEAF_NAME = PlanRegistries.STARTUP_LOADER_LEAF_NAME
+
+local function pokewalkerLeaves(plan)
+  local refs = PlanRegistries.pokewalkerLeafRefs(plan)
+  for _, combo in ipairs(require("romdump.src.build.recipes.Menus").pokewalkerFingerprintSelections()) do
+    refs[#refs + 1] = plan:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
+  end
+  return refs
+end
+
+local function trainerPictureLeaves(plan, selector)
+  local framesRef, paletteRef = PlanRegistries.trainerPictureLeafRefs(plan, selector)
+  return { framesRef, paletteRef }
+end
+
+local function pcPrerequisites(plan)
+  local refs = PlanRegistries.pcPrerequisiteRefs(plan)
+  refs[#refs + 1] = plan:reference("source-plan")
+  return refs
+end
+
+-- Families whose job depends on exactly their leaf references.
+local LEAF_DEPENDENCIES = {
+  ["field-entry"] = PlanRegistries.fieldEntryLeafRefs,
+  ["field-move-cut-in-banner"] = PlanRegistries.cutInBannerLeafRefs,
+  ["field-font"] = PlanRegistries.fieldFontLeafRefs,
+  ["field-effects"] = PlanRegistries.fieldEffectsLeafRefs,
+  ["intro"] = PlanRegistries.introLeafRefs,
+  ["ending"] = PlanRegistries.endingLeafRefs,
+  ["starter-choice"] = PlanRegistries.starterChoiceLeafRefs,
+  ["startup-title"] = PlanRegistries.startupTitleLeafRefs,
+  ["opening-scene"] = PlanRegistries.openingSceneLeafRefs,
+  ["field-ui"] = PlanRegistries.fieldUiLeafRefs,
+  ["move-icons"] = PlanRegistries.moveIconsLeafRefs,
+  ["bank"] = PlanRegistries.bankLeafRefs,
+  ["bank.pack-atlas"] = PlanRegistries.bankSpriteRefs,
+  ["alph-inscription"] = PlanRegistries.alphInscriptionLeafRefs,
+  ["alph-puzzle"] = PlanRegistries.alphPuzzleLeafRefs,
+  ["berry-pots"] = PlanRegistries.berryPotsLeafRefs,
+  ["bug-contest-swap"] = PlanRegistries.bugContestSwapLeafRefs,
+  ["unown-report"] = PlanRegistries.unownReportLeafRefs,
+  ["voltorb-flip"] = PlanRegistries.voltorbFlipLeafRefs,
+  ["safari-object-models"] = PlanRegistries.safariObjectModelLeafRefs,
+  ["safari-area-customizer"] = PlanRegistries.safariAreaCustomizerLeafRefs,
+  ["safari-decoration"] = PlanRegistries.safariDecorationLeafRefs,
+  ["pokewalker"] = pokewalkerLeaves,
+  ["bag"] = PlanRegistries.bagLeafRefs,
+  ["pokemon-care"] = PlanRegistries.careLeafRefs,
+  ["pokegear"] = PlanRegistries.pokegearLeafRefs,
+  ["battle-ball"] = PlanRegistries.ballLeafRefs,
+  ["battle-effect"] = PlanRegistries.battleEffectLeafRefs,
+  ["battle-scene"] = PlanRegistries.battleSceneLeafRefs,
+  ["battle-evolution"] = PlanRegistries.evolutionLeafRefs,
+  ["battle-presentation"] = PlanRegistries.battleGlobalLeafRefs,
+  ["battle-trainer-picture"] = trainerPictureLeaves,
+}
+
+-- Families whose job depends on shared prerequisites first, then their leaves.
+local PREREQUISITE_DEPENDENCIES = {
+  ["party"] = {
+    prerequisites = PlanRegistries.partyPrerequisiteRefs,
+    leaves = PlanRegistries.partyLeafRefs,
+    inventory = "source-plan",
+  },
+  ["mart"] = {
+    prerequisites = PlanRegistries.martPrerequisiteRefs,
+    leaves = PlanRegistries.martLeafRefs,
+    inventory = "source-plan",
+  },
+  ["easy-chat"] = {
+    prerequisites = PlanRegistries.easyChatPrerequisiteRefs,
+    leaves = PlanRegistries.easyChatLeafRefs,
+    inventory = "source-plan",
+  },
+  ["apricorn-box"] = {
+    prerequisites = PlanRegistries.apricornPrerequisiteRefs,
+    leaves = PlanRegistries.apricornLeafRefs,
+  },
+  ["pc"] = {
+    prerequisites = pcPrerequisites,
+    leaves = PlanRegistries.pcLeafRefs,
+  },
+  ["pokedex"] = {
+    prerequisites = PlanRegistries.pokedexPrerequisiteRefs,
+    leaves = PlanRegistries.pokedexLeafRefs,
+  },
+}
+
+local function idSet(ids)
+  local set = {}
+  for _, id in ipairs(ids) do
+    set[id] = true
+  end
+  return set
+end
+
+-- Discovery inventories fold in once; the first adoption wins.
+---@param kind string `source-plan` or `mon-layout`
+---@param inventory table<string, unknown>
+function Plan:adopt(kind, inventory)
   assert(kind == "source-plan" or kind == "mon-layout", "unsupported production inventory " .. tostring(kind))
-  assert(type(metadata) == "table", "production inventory must be a table")
+  assert(type(inventory) == "table", "production inventory must be a table")
   if self.adopted[kind] == nil then
-    self.adopted[kind] = metadata
+    self.adopted[kind] = inventory
   end
-  return true
 end
 
--- Record that a committed result is present. Metadata is never retained:
--- adoptedResult fetches the committed projection on demand.
----@param jobRef table<string, unknown>
----@return boolean recorded
-function Plan:adoptCommitted(jobRef)
-  local key = refKey(self:reference(jobRef.family, jobRef.selector))
-  if self.adoptedResults[key] ~= nil then
-    return false
+-- Membership sets over one inventory field, built on first use.
+---@param inventoryName string
+---@param field string
+---@return table<unknown, boolean>
+function Plan:_members(inventoryName, field)
+  local key = inventoryName .. "." .. field
+  local set = self._indexes[key]
+  if set == nil then
+    set = idSet(assert(self.adopted[inventoryName][field], "inventory lacks " .. key))
+    self._indexes[key] = set
   end
-  self.adoptedResults[key] = true
-  return true
+  return set
 end
 
--- Fetch the committed projection of an adopted result. Every fetch is a
--- fresh table the caller owns; a result without a projection (bundle
--- definitions, monostate leaves) reads as an empty table.
-function Plan:adoptedResult(jobRef)
-  assert(
-    type(jobRef) == "table" and type(jobRef.family) == "string" and type(jobRef.selector) == "table",
-    "adopted result requires a job reference"
-  )
-  if self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] == nil then
-    return nil
-  end
-  local payload = self._payloadFetcher(jobRef)
-  assert(payload ~= nil, "adopted result payload is unavailable for " .. jobRef.family)
-  return payload
-end
+---@class PlanCellIndex
+---@field cells table<string, boolean> every cell key `matrixMemberId:index`
+---@field groups table<integer, table<string, unknown>[]> cell groups by map
+---@field matrices table<integer, table<string, unknown>> per matrix its cells by header and grid position
 
--- One field of an adopted result: nil when absent along the path. Builders
--- that need a small fact out of a large result read it here instead of
--- holding the whole projection.
----@param jobRef table<string, unknown>
----@param path (string|integer)[]
----@return unknown field
-function Plan:adoptedField(jobRef, path)
-  local value = self:adoptedResult(jobRef)
-  for _, key in ipairs(path) do
-    if type(value) ~= "table" then
-      return nil
+-- Matrix cell lookups for map closures: the cell groups of each map, and per
+-- matrix its cells by header and by grid position.
+---@return PlanCellIndex index
+function Plan:_cellIndex()
+  local index = self._indexes.cells
+  if index ~= nil then
+    return index
+  end
+  local source = self.adopted["source-plan"]
+  local flat = {}
+  for _, cell in ipairs(source.cells) do
+    flat[cell.matrixMemberId .. ":" .. cell.index] = true
+  end
+  local groups, matrices = {}, {}
+  for _, group in ipairs(source.mapCells) do
+    local list = groups[group.mapId]
+    if list == nil then
+      list = {}
+      groups[group.mapId] = list
     end
-    value = value[key]
+    list[#list + 1] = group
   end
-  return value
-end
-
--- A finalize record value naming one subtree of an adopted result. The
--- native owner substitutes the committed projection at that path when the
--- bundle is emitted, so the data never enters Lua.
----@param jobRef table<string, unknown>
----@param path (string|integer)[]
----@return userdata leaf
-function Plan:leafValue(jobRef, path)
-  assert(
-    self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] ~= nil,
-    "leaf result is not adopted: " .. jobRef.family
-  )
-  return self._leafFetcher(jobRef, path)
-end
-
--- Read access a finalizer builder gets to adopted leaves: `leaf` for
--- pass-through subtrees, `field` for the facts it inspects (an empty path
--- reads the whole projection). A leaf is named by its family or by a
--- reference with a selector.
----@return { leaf: fun(leaf: string|table<string, unknown>, path: (string|integer)[]): userdata, field: fun(leaf: string|table<string, unknown>, path: (string|integer)[]): unknown }
-function Plan:leafSource()
-  local function referenceOf(leaf)
-    if type(leaf) == "string" then
-      return self:reference(leaf)
+  for _, matrix in ipairs(source.cellIndex or {}) do
+    local byHeader, byPosition = {}, {}
+    for _, cell in ipairs(matrix.cells) do
+      flat[matrix.matrixMemberId .. ":" .. cell.index] = true
+      local headerCells = byHeader[cell.mapHeaderId]
+      if headerCells == nil then
+        headerCells = {}
+        byHeader[cell.mapHeaderId] = headerCells
+      end
+      headerCells[#headerCells + 1] = cell
+      local position = cell.x .. ":" .. cell.z
+      local here = byPosition[position]
+      if here == nil then
+        here = {}
+        byPosition[position] = here
+      end
+      here[#here + 1] = cell
     end
-    return leaf
+    for _, cell in ipairs(matrix.safariVariants or {}) do
+      flat[matrix.matrixMemberId .. ":" .. cell.index] = true
+    end
+    matrices[matrix.matrixMemberId] = { id = matrix.matrixMemberId, byHeader = byHeader, byPosition = byPosition }
   end
-  local function leafOf(leaf, path)
-    return self:leafValue(referenceOf(leaf), path)
-  end
-  local function fieldOf(leaf, path)
-    return self:adoptedField(referenceOf(leaf), path)
-  end
-  return { leaf = leafOf, field = fieldOf }
+  index = { cells = flat, groups = groups, matrices = matrices }
+  self._indexes.cells = index
+  return index
 end
 
--- Presence-only check for coordinator polls.
----@param jobRef table<string, unknown>
----@return boolean present
-function Plan:hasAdoptedResult(jobRef)
-  return self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] ~= nil
-end
-
--- Finalize tables memoize per ref only until their job submits; after
--- submission the native owner holds the payload and re-expansions fetch
--- leaf results on demand again.
----@param jobRef table<string, unknown>
-function Plan:dropFinalizeCache(jobRef)
-  if self._finalizeCache ~= nil then
-    self._finalizeCache[refKey(jobRef)] = nil
-  end
-end
-
--- Opening-scene leaf refs ride a method so request() gains no new
--- upvalue (it sits at the Lua function upvalue limit).
-function Plan:openingSceneLeafRefs(selector)
-  return openingSceneLeafRefs(self, selector)
-end
-
--- Battle-scene leaf refs ride a method like opening scenes.
-function Plan:battleSceneLeafRefs(selector)
-  return battleSceneLeafRefs(self, selector)
-end
-
--- Battle-effect leaf refs ride a method like opening scenes.
-function Plan:battleEffectLeafRefs(selector)
-  return battleEffectLeafRefs(self, selector)
-end
-
--- Battle-global leaf refs ride a method like opening scenes.
-function Plan:battleGlobalLeafRefs()
-  return battleGlobalLeafRefs(self)
-end
-
--- Alph-inscription leaf refs when any required leaf is unadopted.
-function Plan:alphInscriptionMissingRefs()
-  for _, name in ipairs(ALPH_INSCRIPTION_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return alphInscriptionLeafRefs(self)
+-- The matrix cells that make up one map (every group the source inventory
+-- lists for it), in inventory order.
+---@param mapId integer
+---@return table<string, unknown>[] cells
+function Plan:mapGroupCells(mapId)
+  local cells = {}
+  for _, group in ipairs(self:_cellIndex().groups[mapId] or {}) do
+    for _, cell in ipairs(group.cells) do
+      cells[#cells + 1] = cell
     end
   end
-  return nil
+  return cells
 end
 
-function Plan:alphInscriptionLeafRefs()
-  return alphInscriptionLeafRefs(self)
-end
-
-function Plan:alphPuzzleMissingRefs()
-  for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return alphPuzzleLeafRefs(self)
+---@param mapId integer
+---@return table[] children the cells a map's scene reads: its own plus the eight neighbours of its central cell
+function Plan:_mapCells(mapId)
+  local index = self:_cellIndex()
+  local children, enrolled = {}, {}
+  local function enroll(cell)
+    local key = cell.matrixMemberId .. ":" .. cell.index
+    if not enrolled[key] then
+      enrolled[key] = true
+      children[#children + 1] = self:reference("field-cell", cell)
     end
   end
-  return nil
-end
-
-function Plan:alphPuzzleLeafRefs()
-  return alphPuzzleLeafRefs(self)
-end
-
-function Plan:berryPotsMissingRefs()
-  for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return berryPotsLeafRefs(self)
+  local groups = index.groups[mapId] or {}
+  for _, group in ipairs(groups) do
+    for _, cell in ipairs(group.cells) do
+      enroll(cell)
     end
   end
-  return nil
-end
-
-function Plan:berryPotsLeafRefs()
-  return berryPotsLeafRefs(self)
-end
-
-function Plan:pokewalkerMissingRefs()
-  local missing = {}
-  for _, name in ipairs(POKEWALKER_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      missing[#missing + 1] = self:reference(name)
+  -- Scene topology also reads the eight neighbouring cells around the
+  -- map's central cell in its matrix; those belong to adjacent maps.
+  local matrix
+  for _, group in ipairs(groups) do
+    if group.cells[1] ~= nil then
+      matrix = index.matrices[group.cells[1].matrixMemberId]
     end
   end
-  local Menus = require("romdump.src.build.recipes.Menus")
-  for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
-    local ref = self:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
-    if not self:hasAdoptedResult(ref) then
-      missing[#missing + 1] = ref
+  local matching = matrix ~= nil and matrix.byHeader[mapId] or nil
+  if matching == nil then
+    return children
+  end
+  local centerX, centerZ = 0, 0
+  for _, cell in ipairs(matching) do
+    centerX = centerX + cell.x
+    centerZ = centerZ + cell.z
+  end
+  centerX = centerX / #matching
+  centerZ = centerZ / #matching
+  local central, best = nil, nil
+  for _, cell in ipairs(matching) do
+    local dx, dz = cell.x - centerX, cell.z - centerZ
+    local distance = dx * dx + dz * dz
+    if best == nil or distance < best then
+      best = distance
+      central = cell
     end
   end
-  if #missing > 0 then
-    return missing
-  end
-  return nil
-end
-
-function Plan:pokewalkerLeafRefs()
-  return pokewalkerLeafRefs(self)
-end
-
-function Plan:safariObjectModelMissingRefs()
-  for _, name in ipairs(SAFARI_OBJECT_MODEL_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return safariObjectModelLeafRefs(self)
+  local centerCell = assert(central, "a non-empty cell match always centers on a cell")
+  for dz = -1, 1 do
+    for dx = -1, 1 do
+      if dx ~= 0 or dz ~= 0 then
+        for _, cell in ipairs(matrix.byPosition[(centerCell.x + dx) .. ":" .. (centerCell.z + dz)] or {}) do
+          enroll({ matrixMemberId = matrix.id, index = cell.index })
+        end
+      end
     end
   end
-  return nil
-end
-
-function Plan:safariObjectModelLeafRefs()
-  return safariObjectModelLeafRefs(self)
-end
-
-function Plan:safariAreaCustomizerMissingRefs()
-  for _, name in ipairs(SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return safariAreaCustomizerLeafRefs(self)
-    end
-  end
-  return nil
-end
-
-function Plan:safariAreaCustomizerLeafRefs()
-  return safariAreaCustomizerLeafRefs(self)
-end
-
-function Plan:safariDecorationMissingRefs()
-  for _, name in ipairs(SAFARI_DECORATION_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return safariDecorationLeafRefs(self)
-    end
-  end
-  return nil
-end
-
-function Plan:safariDecorationLeafRefs()
-  return safariDecorationLeafRefs(self)
-end
-
-function Plan:bugContestSwapMissingRefs()
-  for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return bugContestSwapLeafRefs(self)
-    end
-  end
-  return nil
-end
-
-function Plan:bugContestSwapLeafRefs()
-  return bugContestSwapLeafRefs(self)
-end
-
-function Plan:unownReportMissingRefs()
-  for _, name in ipairs(UNOWN_REPORT_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return unownReportLeafRefs(self)
-    end
-  end
-  return nil
-end
-
-function Plan:unownReportLeafRefs()
-  return unownReportLeafRefs(self)
-end
-
-function Plan:voltorbFlipMissingRefs()
-  for _, name in ipairs(VOLTORB_FLIP_REQUIRED_NAMES) do
-    if not self:hasAdoptedResult(self:reference(name)) then
-      return voltorbFlipLeafRefs(self)
-    end
-  end
-  return nil
-end
-
-function Plan:voltorbFlipLeafRefs()
-  return voltorbFlipLeafRefs(self)
-end
-
-function Plan:voltorbFlipFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(VOLTORB_FLIP_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "voltorb-flip leaf result is not adopted: " .. name)
-  end
-  return Menus.buildVoltorbFlipFinalize(results, self.version.id)
-end
-
-function Plan:unownReportFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(UNOWN_REPORT_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "unown-report leaf result is not adopted: " .. name)
-  end
-  return Menus.buildUnownReportFinalize(results)
-end
-
-function Plan:pokewalkerFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(POKEWALKER_REQUIRED_NAMES) do
-    results[name] = assert(self:adoptedResult(self:reference(name)), "pokewalker leaf result is not adopted: " .. name)
-  end
-  local fingerprints = {}
-  for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
-    local ref = self:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
-    local visual = assert(self:adoptedResult(ref), "pokewalker icon fingerprint is not adopted")
-    fingerprints[combo.naix .. ":" .. combo.palette] = visual.framePixels
-  end
-  return Menus.buildPokewalkerFinalize(results, self.version.id, fingerprints)
-end
-
-function Plan:safariObjectModelsFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(SAFARI_OBJECT_MODEL_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "safari-object-model leaf result is not adopted: " .. name)
-  end
-  return Menus.buildSafariObjectModelsFinalize(results)
-end
-
-function Plan:safariAreaCustomizerFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "safari-area-customizer leaf result is not adopted: " .. name)
-  end
-  assert(self._bytesFetcher ~= nil, "safari-area-customizer finalize needs the session byte reader")
-  local mainBytes = self._bytesFetcher(assert(results["safari-area-customizer.screen-main"].path))
-  return Menus.buildSafariAreaCustomizerFinalize(results, mainBytes)
-end
-
-function Plan:safariDecorationFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(SAFARI_DECORATION_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "safari-decoration leaf result is not adopted: " .. name)
-  end
-  return Menus.buildSafariDecorationFinalize(results)
-end
-
-function Plan:bugContestSwapFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "bug-contest-swap leaf result is not adopted: " .. name)
-  end
-  return Menus.buildBugContestSwapFinalize(results, self.version.id)
-end
-
-function Plan:berryPotsFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
-    results[name] = assert(self:adoptedResult(self:reference(name)), "berry-pots leaf result is not adopted: " .. name)
-  end
-  return Menus.buildBerryPotsFinalize(results, self.version.id)
-end
-
-function Plan:alphPuzzleFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
-    results[name] = assert(self:adoptedResult(self:reference(name)), "alph-puzzle leaf result is not adopted: " .. name)
-  end
-  return Menus.buildAlphPuzzleFinalize(results)
-end
-
-function Plan:alphInscriptionFinalize()
-  local Menus = require("romdump.src.build.recipes.Menus")
-  local results = {}
-  for _, name in ipairs(ALPH_INSCRIPTION_REQUIRED_NAMES) do
-    results[name] =
-      assert(self:adoptedResult(self:reference(name)), "alph-inscription leaf result is not adopted: " .. name)
-  end
-  return Menus.buildAlphInscriptionFinalize(results)
-end
-
--- Forced-rebuild omit refs for one root: root plus own leaves.
-function Plan:forcedRebuildRefs(ref)
-  return PlanRegistries.forcedRebuildRefs(self, ref)
+  return children
 end
 
 function Plan:reference(kind, selector)
@@ -790,1484 +579,475 @@ function Plan:reference(kind, selector)
   return result
 end
 
-function Plan:request(kind, selector)
-  local root = self:reference(kind, selector)
-  if
-    (
-      kind == "map"
-      or kind == "field-cell"
-      or kind == "script-member"
-      or kind == "message-bank"
-      or kind == "message-summary"
-      or kind == "script-summary"
-      or kind == "audio-bank"
-      or kind == "audio-catalog"
-      or kind == "audio-summary"
-      or kind == "apricorn-box"
-      or kind == "pc"
-      or kind == "mart"
-      or kind == "party"
-      or kind == "easy-chat"
-    ) and self.adopted["source-plan"] == nil
-  then
-    return nil, { self:reference("source-plan") }
-  end
-  if
-    (kind == "mon-icon-page" or kind == "mon-portrait-page" or kind == "mon-summary")
-    and self.adopted["mon-layout"] == nil
-  then
-    return nil, { self:reference("mon-layout") }
-  end
-  if kind == "summary" and self.adopted["mon-layout"] == nil then
-    return nil, { self:reference("mon-layout") }
-  end
-  if kind == "summary" then
-    local missing = false
-    for _, name in ipairs(SUMMARY_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, summaryLeafRefs(self)
-    end
-    if not self:hasAdoptedResult(self:reference("mon-catalog")) then
-      return nil, { self:reference("mon-catalog") }
-    end
-  end
-  if kind == "mart" then
-    local missing = false
-    for _, name in ipairs(MART_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      local prerequisites = martLeafRefs(self)
-      for _, ref in ipairs(martPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "field-entry" then
-    local missing = false
-    for _, name in ipairs(FIELD_ENTRY_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, fieldEntryLeafRefs(self)
-    end
-  end
-  if kind == "field-move-cut-in-banner" then
-    local missing = false
-    for _, name in ipairs(CUT_IN_BANNER_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, cutInBannerLeafRefs(self)
-    end
-  end
-  if kind == "field-font" then
-    local missing = false
-    for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, fieldFontLeafRefs(self)
-    end
-  end
-  if kind == "field-effects" then
-    local missing = false
-    for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, fieldEffectsLeafRefs(self)
-    end
-  end
-  if kind == "field-ui" then
-    local missing = false
-    for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(fieldUiRequiredRef(self, name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, fieldUiLeafRefs(self)
-    end
-  end
-  if kind == "move-icons" then
-    local missing = false
-    for _, name in ipairs(MOVE_ICON_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, moveIconsLeafRefs(self)
-    end
-  end
-  if kind == "bank" then
-    local missing = false
-    for _, name in ipairs(BANK_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, bankLeafRefs(self)
-    end
-  end
-  if kind == "alph-inscription" then
-    local missingRefs = self:alphInscriptionMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "alph-puzzle" then
-    local missingRefs = self:alphPuzzleMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "berry-pots" then
-    local missingRefs = self:berryPotsMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "bug-contest-swap" then
-    local missingRefs = self:bugContestSwapMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "unown-report" then
-    local missingRefs = self:unownReportMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "pokewalker" then
-    local missingRefs = self:pokewalkerMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "safari-object-models" then
-    local missingRefs = self:safariObjectModelMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "safari-area-customizer" then
-    local missingRefs = self:safariAreaCustomizerMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "safari-decoration" then
-    local missingRefs = self:safariDecorationMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "voltorb-flip" then
-    local missingRefs = self:voltorbFlipMissingRefs()
-    if missingRefs ~= nil then
-      return nil, missingRefs
-    end
-  end
-  if kind == "apricorn-box" then
-    local missing = false
-    for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      local prerequisites = apricornLeafRefs(self)
-      for _, ref in ipairs(apricornPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "party" then
-    local missing = false
-    for _, name in ipairs(PARTY_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      local prerequisites = partyLeafRefs(self)
-      for _, ref in ipairs(partyPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "pc" then
-    local missing = false
-    for _, name in ipairs(PC_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      local prerequisites = pcLeafRefs(self)
-      for _, ref in ipairs(pcPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "easy-chat" then
-    local missing = false
-    for _, name in ipairs(EASY_CHAT_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      local prerequisites = easyChatLeafRefs(self)
-      for _, ref in ipairs(easyChatPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "pokedex" then
-    local missing = not self:hasAdoptedResult(self:reference("pokedex-data"))
-    if not missing then
-      for _, ref in ipairs(pokedexLeafRefs(self)) do
-        if not self:hasAdoptedResult(ref) then
-          missing = true
-          break
-        end
-      end
-    end
-    if missing then
-      local prerequisites = pokedexLeafRefs(self)
-      for _, ref in ipairs(pokedexPrerequisiteRefs(self)) do
-        prerequisites[#prerequisites + 1] = ref
-      end
-      return nil, prerequisites
-    end
-  end
-  if kind == "pokegear" then
-    local missingRefs = {}
-    for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missingRefs[#missingRefs + 1] = self:reference(name)
-      end
-    end
-    local PokegearSources = require("romdump.src.config.PokegearSources")
-    if PokegearSources.radioAudio ~= nil then
-      local binding, bindingErr = PokegearSources.radioAudioRecords(self.version.id)
-      assert(binding ~= nil, "pokegear radio audio binding is unavailable: " .. tostring(bindingErr))
-      local sourcePlan = self.adopted["source-plan"]
-      if sourcePlan == nil then
-        missingRefs[#missingRefs + 1] = self:reference("source-plan")
-      else
-        local bankBySymbol = {}
-        for _, sequence in ipairs(sourcePlan.audioSequences or {}) do
-          if sequence.symbol ~= nil then
-            bankBySymbol[sequence.symbol] = sequence.bankId
-          end
-        end
-        local bankSeen, bankIds = {}, {}
-        for _, role in ipairs(PokegearSources.radioAudioRoles) do
-          local canonical = binding[role]
-          local bankId = assert(
-            bankBySymbol[canonical],
-            "pokegear radio role " .. role .. " references unknown audio sequence " .. tostring(canonical)
-          )
-          if not bankSeen[bankId] then
-            bankSeen[bankId] = true
-            bankIds[#bankIds + 1] = bankId
-          end
-        end
-        table.sort(bankIds)
-        for _, bankId in ipairs(bankIds) do
-          local ref = self:reference("audio-bank", { bankId = bankId })
-          if not self:hasAdoptedResult(ref) then
-            missingRefs[#missingRefs + 1] = ref
-          end
-        end
-      end
-    end
-    if #missingRefs > 0 then
-      return nil, missingRefs
-    end
-  end
-  if kind == "bag" then
-    local missing = false
-    for _, name in ipairs(BAG_REQUIRED_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, bagLeafRefs(self)
-    end
-  end
-  if kind == "pokemon-care" then
-    local missing = false
-    for _, name in ipairs(careLeafNamesFor(self.version.id)) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, careLeafRefs(self)
-    end
-  end
-  if kind == "follower-interactions" then
-    -- Two-phase root: the catalog leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. No
-    -- source-plan gate, matching the retired baseline job.
-    if not self:hasAdoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)) then
-      return nil, { self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME) }
-    end
-  end
-  if kind == "actors" then
-    -- Two-phase root: the visuals leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. No
-    -- source-plan gate, matching the retired baseline job.
-    if not self:hasAdoptedResult(self:reference(ACTORS_LEAF_NAME)) then
-      return nil, { self:reference(ACTORS_LEAF_NAME) }
-    end
-  end
-  if kind == "new-game-init" then
-    -- Two-phase root: the standard-init source leaf must commit (and
-    -- its fact be adopted) before the emit.bundle finalizer is admitted.
-    -- No source-plan gate, matching the retired baseline job.
-    if not self:hasAdoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)) then
-      return nil, { self:reference(NEW_GAME_INIT_LEAF_NAME) }
-    end
-  end
-  if kind == "startup-loader" then
-    -- Two-phase root: the visuals leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. No
-    -- source-plan gate, matching the retired baseline job.
-    if not self:hasAdoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)) then
-      return nil, { self:reference(STARTUP_LOADER_LEAF_NAME) }
-    end
-  end
-  if kind == "intro" then
-    -- Two-phase root: every intro leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. No
-    -- source-plan gate, matching the retired baseline job.
-    local missing = false
-    for _, name in ipairs(INTRO_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, introLeafRefs(self)
-    end
-  end
-  if kind == "ending" then
-    -- Two-phase root: every ending leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. There is
-    -- no source-plan gate.
-    local missing = false
-    for _, name in ipairs(ENDING_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, endingLeafRefs(self)
-    end
-  end
-  if kind == "starter-choice" then
-    -- Two-phase root: every starter-choice leaf must commit (and its
-    -- result be adopted) before the emit.bundle finalizer is admitted.
-    -- No source-plan gate, matching the retired baseline job.
-    local missing = false
-    for _, name in ipairs(STARTER_CHOICE_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, starterChoiceLeafRefs(self)
-    end
-  end
-  if kind == "startup-title" then
-    -- Two-phase root: every startup-title leaf must commit (and its
-    -- result be adopted) before the emit.bundle finalizer is admitted.
-    -- No source-plan gate and no field-font job edge (the font is a
-    -- milestone sibling only), matching the retired baseline job.
-    local missing = false
-    for _, name in ipairs(STARTUP_TITLE_LEAF_NAMES) do
-      if not self:hasAdoptedResult(self:reference(name)) then
-        missing = true
-        break
-      end
-    end
-    if missing then
-      return nil, startupTitleLeafRefs(self)
-    end
-  end
-  if kind == "opening-scene" then
-    -- Two-phase root: every leaf of the selected scene must commit
-    -- (and its result be adopted) before the emit.bundle finalizer
-    -- is admitted. No source-plan gate, matching the retired
-    -- baseline job (scenes decode straight from the dump).
-    local refs = self:openingSceneLeafRefs(selector)
-    for _, ref in ipairs(refs) do
-      if not self:hasAdoptedResult(ref) then
-        return nil, refs
-      end
-    end
-  end
-  if kind == "battle-trainer-picture" then
-    local framesRef, paletteRef = trainerPictureLeafRefs(self, selector)
-    if not self:hasAdoptedResult(framesRef) or not self:hasAdoptedResult(paletteRef) then
-      return nil, { framesRef, paletteRef }
-    end
-  end
-  if kind == "battle-ball" then
-    local refs = ballLeafRefs(self, selector)
-    for _, ref in ipairs(refs) do
-      if not self:hasAdoptedResult(ref) then
-        return nil, refs
-      end
-    end
-  end
-  if kind == "battle-effect" then
-    local refs = self:battleEffectLeafRefs(selector)
-    if not self:hasAdoptedResult(refs[2]) or not self:hasAdoptedResult(refs[1]) then
-      return nil, refs
-    end
-  end
-  if kind == "battle-scene" then
-    -- The global prerequisite carries no result projection (monostate);
-    -- its ordering rides the finalizer job dependencies. The scene leaf
-    -- and the adopted global presentation gate admission here: expanding
-    -- this root builds the global finalizer, which reads every adopted
-    -- leaf result, so the presentation result must exist first.
-    local refs = self:battleSceneLeafRefs(selector)
-    if not self:hasAdoptedResult(refs[2]) or not self:hasAdoptedResult(refs[1]) then
-      return nil, refs
-    end
-  end
-  if kind == "battle-evolution" then
-    local refs = evolutionLeafRefs(self)
-    for _, ref in ipairs(refs) do
-      if not self:hasAdoptedResult(ref) then
-        return nil, refs
-      end
-    end
-  end
-  if kind == "battle-presentation" then
-    -- Two-phase root: every grouped leaf must commit (and its result
-    -- be adopted) before the emit.bundle finalizer is admitted. The
-    -- wild-cell-orders leaf is monostate (its payload is config), so
-    -- only its commitment rides the finalizer dependencies. No
-    -- audio-bank prerequisite: finalizer deps are the leaves only.
-    local refs = self:battleGlobalLeafRefs()
-    for _, ref in ipairs(refs) do
-      if ref.family ~= "battle-global.wild-cell-orders" and not self:hasAdoptedResult(ref) then
-        return nil, refs
-      end
-    end
-  end
+-- The jobs one declared job waits for. Returns nil and the inventory name
+-- when the closure cannot be named before that discovery inventory is adopted.
+---@param ref table<string, unknown>
+---@return table<string, unknown>[]? children
+---@return string? missingInventory
+function Plan:dependencies(ref)
+  local family, selection = ref.family, ref.selector
   local source = self.adopted["source-plan"]
-  local jobs, states = {}, {}
-  local requestedKey = refKey(root)
-  local function dependencies(ref)
-    local refKind, selection = ref.family, ref.selector
-    local children = {}
-    if refKind == "source-plan" then
-      return children
-    end
-    if refKind == "mon-layout" then
-      return { self:reference("mon-catalog") }
-    end
-    if refKind == "map-data" then
-      local universe
-      if self.adopted["source-plan"] ~= nil then
-        universe = self.adopted["source-plan"].mapIds
-      else
-        universe = require("romdump.src.config.MapSources").supportedMapIds()
+  local layout = self.adopted["mon-layout"]
+  if family == "source-plan" then
+    return {}
+  end
+  if family == "mon-layout" then
+    return { self:reference("mon-catalog") }
+  end
+  if family == "map-data" then
+    local known
+    if source ~= nil then
+      known = self:_members("source-plan", "mapIds")
+    else
+      known = self._indexes.supportedMaps
+      if known == nil then
+        known = idSet(require("romdump.src.config.MapSources").supportedMapIds())
+        self._indexes.supportedMaps = known
       end
-      local found = false
-      for _, mapId in ipairs(universe) do
-        if mapId == selection.mapId then
-          found = true
-        end
-      end
-      assert(found, "unknown map-data selector")
-      return {}
     end
-    if refKind == "field-cell" then
-      assert(source ~= nil, "field-cell source inventory is not adopted")
-      local found = false
-      for _, cell in ipairs(source.cells) do
-        if cell.matrixMemberId == selection.matrixMemberId and cell.index == selection.index then
-          found = true
-        end
-      end
-      if not found then
-        -- Scene-topology neighbors may be matrix cells outside the flat
-        -- supported-cell list; they are still valid field-cell selectors
-        -- via the adopted cell index. Safari alternate descriptors
-        -- reserve indices past the canonical cells on the safari
-        -- matrix and are equally valid selectors.
-        for _, matrix in ipairs(source.cellIndex or {}) do
-          if matrix.matrixMemberId == selection.matrixMemberId then
-            for _, cell in ipairs(matrix.cells) do
-              if cell.index == selection.index then
-                found = true
-              end
-            end
-            for _, cell in ipairs(matrix.safariVariants or {}) do
-              if cell.index == selection.index then
-                found = true
-              end
-            end
-          end
-        end
-      end
-      assert(found, "unknown field-cell selector")
-      return { self:reference("source-plan"), self:reference("field-cell-index") }
-    end
-    if refKind == "field-cell-index" or refKind == "world-catalog" then
-      return { self:reference("source-plan") }
-    end
-    if refKind == "map" then
-      assert(source ~= nil, "map source inventory is not adopted")
-      local found = false
-      for _, mapId in ipairs(source.mapIds) do
-        if mapId == selection.mapId then
-          found = true
-        end
-      end
-      assert(found, "unknown map selector")
-      children = { self:reference("source-plan"), self:reference("world-catalog"), self:reference("field-cell-index") }
-      local enrolled = {}
-      local function enrollCell(cell)
-        local key = tostring(cell.matrixMemberId) .. ":" .. tostring(cell.index)
-        if not enrolled[key] then
-          enrolled[key] = true
-          children[#children + 1] = self:reference("field-cell", cell)
-        end
-      end
-      for _, group in ipairs(source.mapCells) do
-        if group.mapId == selection.mapId then
-          for _, cell in ipairs(group.cells) do
-            enrollCell(cell)
-          end
-        end
-      end
-      -- Scene topology also reads the eight neighboring cells around the
-      -- map's central cell in its matrix; those belong to adjacent maps,
-      -- so enroll them explicitly (mirrors the native topology choice).
-      local matrix
-      for _, group in ipairs(source.mapCells) do
-        if group.mapId == selection.mapId and group.cells[1] ~= nil then
-          for _, candidate in ipairs(source.cellIndex or {}) do
-            if candidate.matrixMemberId == group.cells[1].matrixMemberId then
-              matrix = candidate
-            end
-          end
-        end
-      end
-      if matrix ~= nil then
-        local matching = {}
-        for _, cell in ipairs(matrix.cells) do
-          if cell.mapHeaderId == selection.mapId then
-            matching[#matching + 1] = cell
-          end
-        end
-        if #matching > 0 then
-          local centerX, centerZ = 0, 0
-          for _, cell in ipairs(matching) do
-            centerX = centerX + cell.x
-            centerZ = centerZ + cell.z
-          end
-          centerX = centerX / #matching
-          centerZ = centerZ / #matching
-          local central, best = nil, nil
-          for _, cell in ipairs(matching) do
-            local dx, dz = cell.x - centerX, cell.z - centerZ
-            local distance = dx * dx + dz * dz
-            if best == nil or distance < best then
-              best = distance
-              central = cell
-            end
-          end
-          local centerCell = assert(central, "a non-empty cell match always centers on a cell")
-          for dz = -1, 1 do
-            for dx = -1, 1 do
-              if dx ~= 0 or dz ~= 0 then
-                local nx, nz = centerCell.x + dx, centerCell.z + dz
-                for _, cell in ipairs(matrix.cells) do
-                  ---@cast cell table<string, unknown>
-                  if cell.x == nx and cell.z == nz then
-                    enrollCell({ matrixMemberId = matrix.matrixMemberId, index = cell.index })
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
-      return children
-    end
-    if refKind == "message-bank" then
-      assert(source ~= nil, "message-bank source inventory is not adopted")
-      local found = false
-      for _, id in ipairs(source.messageBankIds) do
-        if id == selection.bankId then
-          found = true
-        end
-      end
-      assert(found, "unknown message-bank selector")
-      return { self:reference("source-plan") }
-    end
-    if refKind == "message-summary" then
-      assert(source ~= nil, "message-summary source inventory is not adopted")
-      children[1] = self:reference("source-plan")
-      for _, id in ipairs(self.summaryBankIds or source.messageBankIds) do
-        children[#children + 1] = self:reference("message-bank", { bankId = id })
-      end
-      return children
-    end
-    if refKind == "script-member" then
-      assert(source ~= nil, "script-member source inventory is not adopted")
-      local found = false
-      for _, id in ipairs(source.scriptMemberIds) do
-        if id == selection.memberId then
-          found = true
-        end
-      end
-      assert(found, "unknown script-member selector")
-      return { self:reference("source-plan") }
-    end
-    if refKind == "script-summary" then
-      assert(source ~= nil, "script-summary source inventory is not adopted")
-      children[1] = self:reference("source-plan")
-      for _, id in ipairs(source.scriptMemberIds) do
-        children[#children + 1] = self:reference("script-member", { memberId = id })
-      end
-      return children
-    end
-    if refKind == "audio-bank" then
-      assert(source ~= nil, "audio-bank source inventory is not adopted")
-      local found = false
-      for _, id in ipairs(source.audioBankIds) do
-        if id == selection.bankId then
-          found = true
-        end
-      end
-      assert(found, "unknown audio-bank selector")
-      return { self:reference("source-plan") }
-    end
-    if refKind == "audio-catalog" then
-      return { self:reference("source-plan") }
-    end
-    if refKind == "audio-summary" then
-      assert(source ~= nil, "audio-summary source inventory is not adopted")
-      children[1] = self:reference("source-plan")
-      children[2] = self:reference("audio-catalog")
-      for _, id in ipairs(source.audioBankIds) do
-        children[#children + 1] = self:reference("audio-bank", { bankId = id })
-      end
-      return children
-    end
-    if refKind == "field-entry" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Field-entry has no other
-      -- prerequisites and no source-plan gate.
-      return fieldEntryLeafRefs(self)
-    end
-    if refKind == "field-move-cut-in-banner" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Cut-in banner has no
-      -- other prerequisites and no source-plan gate.
-      return cutInBannerLeafRefs(self)
-    end
-    if refKind == "field-font" then
-      -- Two-phase root: every field-font leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return fieldFontLeafRefs(self)
-    end
-    if refKind == "field-effects" then
-      -- Two-phase root: every field-effects leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return fieldEffectsLeafRefs(self)
-    end
-    if refKind == "follower-interactions" then
-      -- Two-phase root: the catalog leaf, plus the field-effects root
-      -- whose follower-reaction definition files the catalog references.
-      return { self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME), self:reference("field-effects") }
-    end
-    if refKind == "actors" then
-      -- Two-phase root: the visuals leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return { self:reference(ACTORS_LEAF_NAME) }
-    end
-    if refKind == "new-game-init" then
-      -- Two-phase root: the standard-init source leaf must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      return { self:reference(NEW_GAME_INIT_LEAF_NAME) }
-    end
-    if refKind == "startup-loader" then
-      -- Two-phase root: the visuals leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return { self:reference(STARTUP_LOADER_LEAF_NAME) }
-    end
-    if refKind == "intro" then
-      -- Two-phase root: every intro leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return introLeafRefs(self)
-    end
-    if refKind == "ending" then
-      -- Two-phase root: every ending leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()). Message
-      -- banks are frozen dependency facts, never job edges here.
-      return endingLeafRefs(self)
-    end
-    if refKind == "starter-choice" then
-      -- Two-phase root: every starter-choice leaf must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      return starterChoiceLeafRefs(self)
-    end
-    if refKind == "startup-title" then
-      -- Two-phase root: every startup-title leaf must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      return startupTitleLeafRefs(self)
-    end
-    if refKind == "field-weather" then
-      -- Leaf-free emit.bundle root: the finalizer runs as soon as the
-      -- root itself is admitted; there are no leaves to gate on.
-      return {}
-    end
-    if refKind == "opening-scene" then
-      -- Two-phase root: every leaf of the selected scene must commit
-      -- before the emit.bundle finalizer is admitted (see request()).
-      return self:openingSceneLeafRefs(selection)
-    end
-    if refKind == "field-ui" then
-      -- Two-phase root: every field-ui leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()).
-      return fieldUiLeafRefs(self)
-    end
-    if refKind == "field-ui-input-glyphs" then
-      children = {
-        self:reference("field-ui-input-glyph-face-a"),
-        self:reference("field-ui-input-glyph-face-b"),
-      }
-      for _, symbol in ipairs({ "x", "y", "psCross", "psCircle", "psSquare", "psTriangle" }) do
-        children[#children + 1] = self:reference("field-ui-input-glyph-symbol-" .. symbol)
-      end
-      for _, key in ipairs({ "keyTab", "keyEscape", "keyReturn", "keyY", "keyU" }) do
-        children[#children + 1] = self:reference("field-ui-input-glyph-key-" .. key)
-      end
-      return children
-    end
-    if refKind == "field-ui-start-menu-icons" then
-      children = {}
-      local spriteRowIndex = 0
-      for _, row in ipairs(FieldUiAssets.startMenu.iconRows) do
-        if row.art == "sprite" then
-          spriteRowIndex = spriteRowIndex + 1
-          local variants = { "normal", "selected" }
-          if row.femaleChar then
-            variants[#variants + 1] = "female-normal"
-            variants[#variants + 1] = "female-selected"
-          end
-          for _, suffix in ipairs(variants) do
-            children[#children + 1] = self:reference("field-ui-start-menu-icon-" .. spriteRowIndex .. "-" .. suffix)
-          end
-        end
-      end
-      for _, suffix in ipairs({ "button-off", "button-on", "indicator-off", "indicator-on" }) do
-        children[#children + 1] = self:reference("field-ui-start-menu-shoes-" .. suffix)
-      end
-      for tabIndex = 1, #FieldUiAssets.startMenu.registeredItems do
-        children[#children + 1] = self:reference("field-ui-start-menu-icon-tab-" .. tabIndex)
-      end
-      return children
-    end
-    if refKind == "field-ui-start-menu-caller-bubble" then
-      return {
-        self:reference("field-ui-start-menu-caller-bubble-left"),
-        self:reference("field-ui-start-menu-caller-bubble-right"),
-        self:reference("field-ui-start-menu-caller-bubble-top"),
-        self:reference("field-ui-start-menu-caller-bubble-bottom"),
-      }
-    end
-    if refKind:sub(1, 21) == "field-ui-options-row-" and refKind:sub(-6) == "-stack" then
-      local plate = refKind:sub(22, -7)
-      local rowCount = plate == "frame" and 9 or 3
-      children = {}
-      for rowIndex = 1, rowCount do
-        children[#children + 1] = self:reference(refKind:sub(1, -7) .. "-row-" .. rowIndex)
-      end
-      return children
-    end
-    if
-      refKind == "field-ui-options-row-odd"
-      or refKind == "field-ui-options-row-even"
-      or refKind == "field-ui-options-row-frame"
-    then
-      return { self:reference(refKind .. "-stack") }
-    end
-    if refKind == "field-ui-options-chrome" then
-      children = {}
-      for slot = 0, 9 do
-        children[#children + 1] = self:reference("field-ui-options-chrome-seq-" .. slot)
-      end
-      return children
-    end
-    if refKind == "move-icons" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Move-icons has no other
-      -- prerequisites and no source-plan gate.
-      return moveIconsLeafRefs(self)
-    end
-    if refKind == "bank" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Bank has no other
-      -- prerequisites and no source-plan gate.
-      return bankLeafRefs(self)
-    end
-    if refKind == "alph-inscription" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Alph-inscription has no
-      -- other prerequisites and no source-plan gate.
-      return self:alphInscriptionLeafRefs()
-    end
-    if refKind == "alph-puzzle" then
-      return self:alphPuzzleLeafRefs()
-    end
-    if refKind == "berry-pots" then
-      return self:berryPotsLeafRefs()
-    end
-    if refKind == "bug-contest-swap" then
-      return self:bugContestSwapLeafRefs()
-    end
-    if refKind == "unown-report" then
-      return self:unownReportLeafRefs()
-    end
-    if refKind == "voltorb-flip" then
-      return self:voltorbFlipLeafRefs()
-    end
-    if refKind == "safari-object-models" then
-      return self:safariObjectModelLeafRefs()
-    end
-    if refKind == "safari-area-customizer" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). No source-plan gate.
-      return self:safariAreaCustomizerLeafRefs()
-    end
-    if refKind == "safari-decoration" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). No source-plan gate.
-      return self:safariDecorationLeafRefs()
-    end
-    if refKind == "pokewalker" then
-      return self:pokewalkerLeafRefs()
-    end
-    if refKind == "bank.pack-atlas" then
-      return bankSpriteRefs(self)
-    end
-    if refKind == "party" then
-      -- Two-phase root: every leaf and prerequisite must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      children = partyPrerequisiteRefs(self)
-      for _, partyRef in ipairs(partyLeafRefs(self)) do
-        children[#children + 1] = partyRef
-      end
-      return children
-    end
-    if refKind == "bag" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()).
-      return bagLeafRefs(self)
-    end
-    if refKind == "pokemon-care" then
-      -- Two-phase root: every leaf (catalog included) must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      return careLeafRefs(self)
-    end
-    local martBrowseCount = refKind:match("^mart%.browse%-(%d+)$")
-    if martBrowseCount ~= nil then
-      return { self:reference("mart.browse-" .. martBrowseCount .. "-overlay") }
-    end
-    if refKind == "mart" then
-      -- Two-phase root: every leaf and prerequisite must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      children = martPrerequisiteRefs(self)
-      for _, martRef in ipairs(martLeafRefs(self)) do
-        children[#children + 1] = martRef
-      end
-      return children
-    end
-    if refKind == "apricorn-box" then
-      -- Two-phase root: every leaf and prerequisite must commit before
-      -- the emit.bundle finalizer is admitted (see request()).
-      children = apricornPrerequisiteRefs(self)
-      for _, apricornRef in ipairs(apricornLeafRefs(self)) do
-        children[#children + 1] = apricornRef
-      end
-      return children
-    end
-    if refKind == "pc" then
-      -- Two-phase root: the baseline field-font/items/mon-catalog plan
-      -- edges are preserved exactly (the PC leaves read their ROM
-      -- archives directly and consume no adopted bytes), and every
-      -- leaf must commit before the emit.bundle finalizer is admitted.
-      children = pcPrerequisiteRefs(self)
-      for _, pcRef in ipairs(pcLeafRefs(self)) do
-        children[#children + 1] = pcRef
-      end
-      return children
-    end
-    if refKind == "easy-chat-data" then
-      return { self:reference("mon-catalog") }
-    end
-    if refKind == "pokedex-data" then
-      return { self:reference("mon-catalog") }
-    end
-    if refKind == "pokedex.footprint-atlas" then
-      return { self:reference("pokedex-data"), self:reference("mon-catalog") }
-    end
-    if refKind == "pokedex" then
-      -- Two-phase root: the baseline data/layout/font/message edges
-      -- are preserved exactly (see request()), and every leaf must
-      -- commit before the emit.bundle finalizer is admitted.
-      children = pokedexPrerequisiteRefs(self)
-      for _, pokedexRef in ipairs(pokedexLeafRefs(self)) do
-        children[#children + 1] = pokedexRef
-      end
-      return children
-    end
-    if refKind == "easy-chat" then
-      -- Two-phase root: the baseline data/field-ui/field-font/audio
-      -- edges are preserved exactly (see request()), and every leaf
-      -- must commit before the emit.bundle finalizer is admitted.
-      children = easyChatPrerequisiteRefs(self)
-      for _, easyChatRef in ipairs(easyChatLeafRefs(self)) do
-        children[#children + 1] = easyChatRef
-      end
-      return children
-    end
-    if refKind == "pokegear" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Pokégear has no
-      -- baseline plan edges.
-      return pokegearLeafRefs(self)
-    end
-    if refKind == "battle-data" or refKind == "trainers" then
-      return { self:reference("mon-catalog"), self:reference("items") }
-    end
-    if refKind == "encounters" then
-      return { self:reference("mon-catalog") }
-    end
-    if refKind == "battle-trainer-picture" then
-      local framesRef, paletteRef = trainerPictureLeafRefs(self, selection)
-      return { framesRef, paletteRef }
-    end
-    if refKind == "battle-ball" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()).
-      return ballLeafRefs(self, selection)
-    end
-    if refKind == "battle-effect" then
-      return self:battleEffectLeafRefs(selection)
-    end
-    if refKind == "battle-scene" then
-      -- Two-phase root: the scene leaf and the baseline global
-      -- prerequisite must commit before the emit.bundle finalizer is
-      -- admitted (see request()).
-      return self:battleSceneLeafRefs(selection)
-    end
-    if refKind == "battle-evolution" then
-      -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()).
-      return evolutionLeafRefs(self)
-    end
-    if refKind == "battle-presentation" then
-      -- Two-phase root: every grouped leaf must commit before the
-      -- emit.bundle finalizer is admitted (see request()). No
-      -- audio-bank edge; dependencies are the leaves only.
-      return self:battleGlobalLeafRefs()
-    end
-    if refKind == "mon-icon-page" or refKind == "mon-portrait-page" then
-      local field = refKind == "mon-icon-page" and "iconPageIds" or "portraitPageIds"
-      local found = false
-      for _, candidate in ipairs(self.adopted["mon-layout"][field]) do
-        if candidate == selection.pageId then
-          found = true
-        end
-      end
-      assert(found, "unknown mon page selector")
-      return { self:reference("mon-layout") }
-    end
-    if refKind == "summary" then
-      children[1] = self:reference("mon-catalog")
-      children[2] = self:reference("mon-layout")
-      for _, name in ipairs(SUMMARY_LEAF_NAMES) do
-        children[#children + 1] = self:reference(name)
-      end
-      return children
-    end
-    if refKind == "summary.egg-f0" or refKind == "summary.egg-f1" then
-      local Mons = require("romdump.src.build.recipes.Mons")
-      local form = refKind == "summary.egg-f0" and 0 or 1
-      return { self:reference("mon-portrait-visual", Mons.summaryEggSelector(form)) }
-    end
-    if refKind == "mon-summary" then
-      children[1] = self:reference("source-plan")
-      children[2] = self:reference("mon-catalog")
-      children[3] = self:reference("mon-layout")
-      for _, id in ipairs(self.adopted["mon-layout"].iconPageIds) do
-        children[#children + 1] = self:reference("mon-icon-page", { pageId = id })
-      end
-      for _, id in ipairs(self.adopted["mon-layout"].portraitPageIds) do
-        children[#children + 1] = self:reference("mon-portrait-page", { pageId = id })
-      end
-      return children
+    assert(known[selection.mapId], "unknown map-data selector")
+    return {}
+  end
+  local needsSource = family == "field-cell"
+    or family == "map"
+    or family == "message-bank"
+    or family == "message-summary"
+    or family == "script-member"
+    or family == "script-summary"
+    or family == "audio-bank"
+    or family == "audio-summary"
+  if needsSource and source == nil then
+    return nil, "source-plan"
+  end
+  local needsLayout = family == "mon-icon-page" or family == "mon-portrait-page" or family == "mon-summary"
+  if needsLayout and layout == nil then
+    return nil, "mon-layout"
+  end
+  if family == "field-cell" then
+    assert(self:_cellIndex().cells[selection.matrixMemberId .. ":" .. selection.index], "unknown field-cell selector")
+    return { self:reference("source-plan"), self:reference("field-cell-index") }
+  end
+  if family == "field-cell-index" or family == "world-catalog" then
+    return { self:reference("source-plan") }
+  end
+  if family == "map" then
+    assert(self:_members("source-plan", "mapIds")[selection.mapId], "unknown map selector")
+    local children =
+      { self:reference("source-plan"), self:reference("world-catalog"), self:reference("field-cell-index") }
+    for _, cell in ipairs(self:_mapCells(selection.mapId)) do
+      children[#children + 1] = cell
     end
     return children
   end
-  local function visit(ref)
-    local key = refKey(ref)
-    assert(states[key] ~= "visiting", "production request graph contains a cycle")
-    if states[key] == "done" then
-      return
-    end
-    if key ~= requestedKey and self:hasAdoptedResult(ref) then
-      -- Already committed: name it as a satisfied dependency instead of
-      -- expanding it, because a restarted process never adopts its leaves.
-      states[key] = "done"
-      jobs[#jobs + 1] = { family = ref.family, selector = copy(ref.selector), depends = {}, bundleMarker = true }
-      return
-    end
-    states[key] = "visiting"
-    local children = dependencies(ref)
-    for _, child in ipairs(children or {}) do
-      visit(child)
-    end
-    states[key] = "done"
-    local job = { family = ref.family, selector = copy(ref.selector), depends = copy(children or {}) }
-    local cachedFinalize = self._finalizeCache ~= nil and self._finalizeCache[key] or nil
-    if cachedFinalize ~= nil then
-      job.finalize = cachedFinalize
-    else
-      if ref.family == "mart" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(MART_REQUIRED_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "mart leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildMartFinalize(results)
-      end
-      if ref.family == "field-entry" then
-        local Field = require("romdump.src.build.recipes.Field")
-        local results = {}
-        for _, name in ipairs(FIELD_ENTRY_REQUIRED_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "field-entry leaf result is not adopted: " .. name)
-        end
-        job.finalize = Field.buildFieldEntryFinalize(results)
-      end
-      if ref.family == "field-move-cut-in-banner" then
-        local Field = require("romdump.src.build.recipes.Field")
-        local results = {}
-        for _, name in ipairs(CUT_IN_BANNER_REQUIRED_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "cut-in banner leaf result is not adopted: " .. name)
-        end
-        job.finalize = Field.buildFieldMoveCutInBannerFinalize(results)
-      end
-      if ref.family == "field-font" then
-        -- Field-font is also a baseline prerequisite of other roots (pc):
-        -- reached as a nested dependency before its leaves are adopted it
-        -- emits a plain job and its own root request drives the leaves;
-        -- as the root, request() already gated on adoption above.
-        local Field = require("romdump.src.build.recipes.Field")
-        local results = {}
-        local adoptedAll = true
-        for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
-          if not self:hasAdoptedResult(self:reference(name)) then
-            adoptedAll = false
-          else
-            results[name] = self:adoptedResult(self:reference(name))
-          end
-        end
-        if adoptedAll then
-          job.finalize = Field.buildFieldFontFinalize(results)
-        else
-          job.bundleMarker = true
-        end
-      end
-      if ref.family == "field-weather" then
-        local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildFieldWeatherFinalize()
-      end
-      if ref.family == "field-effects" then
-        -- As with field-font, attach the finalize only once every leaf is
-        -- adopted; reached unadopted as a nested dependency the plain job
-        -- is emitted and the root request drives the leaves.
-        local Field = require("romdump.src.build.recipes.Field")
-        local adoptedAll = true
-        for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
-          if not self:hasAdoptedResult(self:reference(name)) then
-            adoptedAll = false
-            break
-          end
-        end
-        if adoptedAll then
-          job.finalize = Field.buildFieldEffectsFinalize(self:leafSource(), self.version.id)
-        else
-          job.bundleMarker = true
-        end
-      end
-      if ref.family == "follower-interactions" then
-        local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildFollowerInteractionsFinalize(self:leafSource())
-      end
-      if ref.family == "actors" then
-        local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildActorsFinalize(self:leafSource())
-      end
-      if ref.family == "new-game-init" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {
-          [NEW_GAME_INIT_LEAF_NAME] = assert(
-            self:adoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)),
-            "new-game-init source leaf result is not adopted"
-          ),
-        }
-        job.finalize = Startup.buildNewGameInitFinalize(results, self.version.id)
-      end
-      if ref.family == "startup-loader" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {
-          [STARTUP_LOADER_LEAF_NAME] = assert(
-            self:adoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)),
-            "startup-loader visuals leaf result is not adopted"
-          ),
-        }
-        job.finalize = Startup.buildStartupLoaderFinalize(results, self.version.id, self._generationId)
-      end
-      if ref.family == "intro" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {}
-        for _, name in ipairs(INTRO_LEAF_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "intro leaf result is not adopted: " .. name)
-        end
-        job.finalize = Startup.buildIntroFinalize(results, self.version.id)
-      end
-      if ref.family == "ending" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {}
-        for _, name in ipairs(ENDING_LEAF_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "ending leaf result is not adopted: " .. name)
-        end
-        job.finalize = Startup.buildEndingFinalize(results)
-      end
-      if ref.family == "starter-choice" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {}
-        for _, name in ipairs(STARTER_CHOICE_LEAF_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "starter-choice leaf result is not adopted: " .. name)
-        end
-        job.finalize = Startup.buildStarterChoiceFinalize(results)
-      end
-      if ref.family == "startup-title" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {}
-        for _, name in ipairs(STARTUP_TITLE_LEAF_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "startup-title leaf result is not adopted: " .. name)
-        end
-        job.finalize = Startup.buildStartupTitleFinalize(results, self.version.id)
-      end
-      if ref.family == "opening-scene" then
-        local Startup = require("romdump.src.build.recipes.Startup")
-        local results = {}
-        for _, leafRef in ipairs(self:openingSceneLeafRefs(ref.selector)) do
-          results[leafRef.family] =
-            assert(self:adoptedResult(leafRef), "opening-scene leaf result is not adopted: " .. leafRef.family)
-        end
-        job.finalize =
-          Startup.buildOpeningSceneFinalize(results, self.version.id, ref.selector.sceneNumber, self._generationId)
-      end
-      if ref.family == "spawns" then
-        -- Leafless root: the index is a pure projection of frozen config,
-        -- so the payload is built here at request time; there are no
-        -- leaves to gate on and no dependencies to declare.
-        local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildSpawnsFinalize()
-      end
-      if ref.family == "field-ui" then
-        -- Field-ui is also a baseline prerequisite of other roots
-        -- (easy-chat): reached as a nested dependency before its leaves
-        -- are adopted it emits a plain job and its own root request
-        -- drives the leaves; as the root, request() already gated on
-        -- adoption above.
-        local Field = require("romdump.src.build.recipes.Field")
-        local results = {}
-        local adoptedAll = true
-        for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
-          if not self:hasAdoptedResult(fieldUiRequiredRef(self, name)) then
-            adoptedAll = false
-          else
-            results[name] = self:adoptedResult(fieldUiRequiredRef(self, name))
-          end
-        end
-        if adoptedAll then
-          job.finalize = Field.buildFieldUiFinalize(results)
-        end
-      end
-      if ref.family == "move-icons" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(MOVE_ICON_REQUIRED_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "move-icons leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildMoveIconsFinalize(results)
-      end
-      if ref.family == "bank" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(BANK_REQUIRED_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "bank leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildBankFinalize(results)
-      end
-      if ref.family == "alph-inscription" then
-        job.finalize = self:alphInscriptionFinalize()
-      end
-      if ref.family == "alph-puzzle" then
-        job.finalize = self:alphPuzzleFinalize()
-      end
-      if ref.family == "berry-pots" then
-        job.finalize = self:berryPotsFinalize()
-      end
-      if ref.family == "bug-contest-swap" then
-        job.finalize = self:bugContestSwapFinalize()
-      end
-      if ref.family == "unown-report" then
-        job.finalize = self:unownReportFinalize()
-      end
-      if ref.family == "voltorb-flip" then
-        job.finalize = self:voltorbFlipFinalize()
-      end
-      if ref.family == "safari-object-models" then
-        job.finalize = self:safariObjectModelsFinalize()
-      end
-      if ref.family == "safari-area-customizer" then
-        job.finalize = self:safariAreaCustomizerFinalize()
-      end
-      if ref.family == "safari-decoration" then
-        job.finalize = self:safariDecorationFinalize()
-      end
-      if ref.family == "pokewalker" then
-        job.finalize = self:pokewalkerFinalize()
-      end
-      if ref.family == "apricorn-box" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "apricorn leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildApricornFinalize(results)
-      end
-      if ref.family == "party" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(PARTY_REQUIRED_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "party leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildPartyFinalize(results)
-      end
-      if ref.family == "pc" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(PC_REQUIRED_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "pc leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildPcFinalize(results, self.adopted["source-plan"])
-      end
-      if ref.family == "easy-chat" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(EASY_CHAT_LEAF_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "easy-chat leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildEasyChatFinalize(results, self.version.id)
-      end
-      if ref.family == "pokedex" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        results["pokedex-data"] =
-          assert(self:adoptedResult(self:reference("pokedex-data")), "pokedex leaf result is not adopted: pokedex-data")
-        for _, pokedexRef in ipairs(pokedexLeafRefs(self)) do
-          results[pokedexRef.family] =
-            assert(self:adoptedResult(pokedexRef), "pokedex leaf result is not adopted: " .. pokedexRef.family)
-        end
-        job.finalize = Menus.buildPokedexFinalize(results, self.version.id)
-      end
-      if ref.family == "pokegear" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "pokegear leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildPokegearFinalize(results, self.version.id)
-      end
-      if ref.family == "bag" then
-        local Menus = require("romdump.src.build.recipes.Menus")
-        local results = {}
-        for _, name in ipairs(BAG_REQUIRED_NAMES) do
-          results[name] = assert(self:adoptedResult(self:reference(name)), "bag leaf result is not adopted: " .. name)
-        end
-        job.finalize = Menus.buildBagFinalize(results)
-      end
-      if ref.family == "pokemon-care" then
-        local Items = require("romdump.src.build.recipes.Items")
-        local results = {}
-        for _, name in ipairs(careLeafNamesFor(self.version.id)) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "pokemon-care leaf result is not adopted: " .. name)
-        end
-        job.finalize = Items.buildPokemonCareFinalize(results, self.version)
-      end
-      if ref.family == "battle-trainer-picture" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        local framesRef, paletteRef = trainerPictureLeafRefs(self, ref.selector)
-        job.finalize = Battle.buildBattleTrainerPictureFinalize(
-          ref.selector,
-          assert(self:adoptedResult(framesRef), "trainer picture frames result is not adopted: " .. framesRef.family),
-          assert(self:adoptedResult(paletteRef), "trainer picture palette result is not adopted: " .. paletteRef.family),
-          self.version.sha1,
-          self.version.id
-        )
-      end
-      if ref.family == "battle-ball" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        job.finalize =
-          Battle.buildBattleBallFinalize(ref.selector, self:leafSource(), self.version.sha1, self.version.id)
-      end
-      if ref.family == "battle-effect" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        job.finalize = Battle.buildBattleEffectFinalize(
-          ref.selector,
-          self:leafSource(),
-          self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
-        )
-      end
-      if ref.family == "battle-scene" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        job.finalize = Battle.buildBattleSceneFinalize(
-          ref.selector,
-          self:leafSource(),
-          self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
-        )
-      end
-      if ref.family == "battle-evolution" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        local results = {}
-        for _, leafRef in ipairs(evolutionLeafRefs(self)) do
-          results[leafRef.family] =
-            assert(self:adoptedResult(leafRef), "battle-evolution leaf result is not adopted: " .. leafRef.family)
-        end
-        job.finalize = Battle.buildBattleEvolutionFinalize(
-          results["battle-evolution.main"],
-          results["battle-evolution.sub"],
-          results["battle-evolution.menu"],
-          results["battle-evolution.cursor-idle"],
-          results["battle-evolution.cursor-select"],
-          results["battle-evolution.text-palette"],
-          results["battle-evolution.particles"],
-          self.version.sha1,
-          self.version.id
-        )
-      end
-      if ref.family == "battle-presentation" then
-        local Battle = require("romdump.src.build.recipes.Battle")
-        local BattleGlobal = require("romdump.src.build.recipes.BattleGlobal")
-        local results = {}
-        for _, leafName in ipairs(BattleGlobal.leafNames()) do
-          if self:hasAdoptedResult(self:reference(leafName)) then
-            results[leafName] = self:adoptedResult(self:reference(leafName))
-          end
-        end
-        job.finalize = Battle.buildBattleGlobalFinalize(results, self.version.sha1, self.version.id)
-      end
-      if ref.family == "mon-summary" then
-        local Mons = require("romdump.src.build.recipes.Mons")
-        job.finalize = Mons.buildMonSummaryFinalize(self.adopted["mon-layout"], self.version.id)
-      end
-      if ref.family == "summary" then
-        local Mons = require("romdump.src.build.recipes.Mons")
-        local results = {}
-        for _, name in ipairs(SUMMARY_LEAF_NAMES) do
-          results[name] =
-            assert(self:adoptedResult(self:reference(name)), "summary leaf result is not adopted: " .. name)
-        end
-        local catalog =
-          assert(self:adoptedResult(self:reference("mon-catalog")), "summary catalog projection is not adopted")
-        job.finalize = Mons.buildSummaryFinalize(results, catalog, self.adopted["mon-layout"])
-      end
-      if job.finalize ~= nil then
-        if self._finalizeCache == nil then
-          self._finalizeCache = {}
-        end
-        self._finalizeCache[key] = job.finalize
-      end
-    end
-    jobs[#jobs + 1] = job
+  if family == "message-bank" then
+    assert(self:_members("source-plan", "messageBankIds")[selection.bankId], "unknown message-bank selector")
+    return { self:reference("source-plan") }
   end
-  visit(root)
-  return { roots = { root }, jobs = jobs }
+  if family == "message-summary" then
+    local children = { self:reference("source-plan") }
+    for _, id in ipairs(self.summaryBankIds or source.messageBankIds) do
+      children[#children + 1] = self:reference("message-bank", { bankId = id })
+    end
+    return children
+  end
+  if family == "script-member" then
+    assert(self:_members("source-plan", "scriptMemberIds")[selection.memberId], "unknown script-member selector")
+    return { self:reference("source-plan") }
+  end
+  if family == "script-summary" then
+    local children = { self:reference("source-plan") }
+    for _, id in ipairs(source.scriptMemberIds) do
+      children[#children + 1] = self:reference("script-member", { memberId = id })
+    end
+    return children
+  end
+  if family == "audio-bank" then
+    assert(self:_members("source-plan", "audioBankIds")[selection.bankId], "unknown audio-bank selector")
+    return { self:reference("source-plan") }
+  end
+  if family == "audio-catalog" then
+    return { self:reference("source-plan") }
+  end
+  if family == "audio-summary" then
+    local children = { self:reference("source-plan"), self:reference("audio-catalog") }
+    for _, id in ipairs(source.audioBankIds) do
+      children[#children + 1] = self:reference("audio-bank", { bankId = id })
+    end
+    return children
+  end
+  local leaves = LEAF_DEPENDENCIES[family]
+  if leaves ~= nil then
+    return leaves(self, selection)
+  end
+  local composite = PREREQUISITE_DEPENDENCIES[family]
+  if composite ~= nil then
+    if composite.inventory ~= nil and self.adopted[composite.inventory] == nil then
+      return nil, composite.inventory
+    end
+    local children = composite.prerequisites(self)
+    for _, leaf in ipairs(composite.leaves(self)) do
+      children[#children + 1] = leaf
+    end
+    return children
+  end
+  if family == "follower-interactions" then
+    -- The catalog leaf, plus the field-effects root whose follower-reaction
+    -- definition files the catalog references.
+    return { self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME), self:reference("field-effects") }
+  end
+  if family == "actors" then
+    return { self:reference(ACTORS_LEAF_NAME) }
+  end
+  if family == "new-game-init" then
+    return { self:reference(NEW_GAME_INIT_LEAF_NAME) }
+  end
+  if family == "startup-loader" then
+    return { self:reference(STARTUP_LOADER_LEAF_NAME) }
+  end
+  if family == "field-weather" then
+    return {}
+  end
+  local children = {}
+  if family == "field-ui-input-glyphs" then
+    children = {
+      self:reference("field-ui-input-glyph-face-a"),
+      self:reference("field-ui-input-glyph-face-b"),
+    }
+    for _, symbol in ipairs({ "x", "y", "psCross", "psCircle", "psSquare", "psTriangle" }) do
+      children[#children + 1] = self:reference("field-ui-input-glyph-symbol-" .. symbol)
+    end
+    for _, key in ipairs({ "keyTab", "keyEscape", "keyReturn", "keyY", "keyU" }) do
+      children[#children + 1] = self:reference("field-ui-input-glyph-key-" .. key)
+    end
+    return children
+  end
+  if family == "field-ui-start-menu-icons" then
+    children = {}
+    local spriteRowIndex = 0
+    for _, row in ipairs(FieldUiAssets.startMenu.iconRows) do
+      if row.art == "sprite" then
+        spriteRowIndex = spriteRowIndex + 1
+        local variants = { "normal", "selected" }
+        if row.femaleChar then
+          variants[#variants + 1] = "female-normal"
+          variants[#variants + 1] = "female-selected"
+        end
+        for _, suffix in ipairs(variants) do
+          children[#children + 1] = self:reference("field-ui-start-menu-icon-" .. spriteRowIndex .. "-" .. suffix)
+        end
+      end
+    end
+    for _, suffix in ipairs({ "button-off", "button-on", "indicator-off", "indicator-on" }) do
+      children[#children + 1] = self:reference("field-ui-start-menu-shoes-" .. suffix)
+    end
+    for tabIndex = 1, #FieldUiAssets.startMenu.registeredItems do
+      children[#children + 1] = self:reference("field-ui-start-menu-icon-tab-" .. tabIndex)
+    end
+    return children
+  end
+  if family == "field-ui-start-menu-caller-bubble" then
+    return {
+      self:reference("field-ui-start-menu-caller-bubble-left"),
+      self:reference("field-ui-start-menu-caller-bubble-right"),
+      self:reference("field-ui-start-menu-caller-bubble-top"),
+      self:reference("field-ui-start-menu-caller-bubble-bottom"),
+    }
+  end
+  if family:sub(1, 21) == "field-ui-options-row-" and family:sub(-6) == "-stack" then
+    local plate = family:sub(22, -7)
+    local rowCount = plate == "frame" and 9 or 3
+    children = {}
+    for rowIndex = 1, rowCount do
+      children[#children + 1] = self:reference(family:sub(1, -7) .. "-row-" .. rowIndex)
+    end
+    return children
+  end
+  if
+    family == "field-ui-options-row-odd"
+    or family == "field-ui-options-row-even"
+    or family == "field-ui-options-row-frame"
+  then
+    return { self:reference(family .. "-stack") }
+  end
+  if family == "field-ui-options-chrome" then
+    children = {}
+    for slot = 0, 9 do
+      children[#children + 1] = self:reference("field-ui-options-chrome-seq-" .. slot)
+    end
+    return children
+  end
+
+  local martBrowseCount = family:match("^mart%.browse%-(%d+)$")
+  if martBrowseCount ~= nil then
+    return { self:reference("mart.browse-" .. martBrowseCount .. "-overlay") }
+  end
+
+  if family == "easy-chat-data" then
+    return { self:reference("mon-catalog") }
+  end
+  if family == "pokedex-data" then
+    return { self:reference("mon-catalog") }
+  end
+  if family == "pokedex.footprint-atlas" then
+    return { self:reference("pokedex-data"), self:reference("mon-catalog") }
+  end
+
+  if family == "battle-data" or family == "trainers" then
+    return { self:reference("mon-catalog"), self:reference("items") }
+  end
+  if family == "encounters" then
+    return { self:reference("mon-catalog") }
+  end
+
+  if family == "mon-icon-page" or family == "mon-portrait-page" then
+    local field = family == "mon-icon-page" and "iconPageIds" or "portraitPageIds"
+    assert(self:_members("mon-layout", field)[selection.pageId], "unknown mon page selector")
+    return { self:reference("mon-layout") }
+  end
+  if family == "summary" then
+    children[1] = self:reference("mon-catalog")
+    children[2] = self:reference("mon-layout")
+    for _, name in ipairs(SUMMARY_LEAF_NAMES) do
+      children[#children + 1] = self:reference(name)
+    end
+    return children
+  end
+  if family == "summary.egg-f0" or family == "summary.egg-f1" then
+    local Mons = require("romdump.src.build.recipes.Mons")
+    local form = family == "summary.egg-f0" and 0 or 1
+    return { self:reference("mon-portrait-visual", Mons.summaryEggSelector(form)) }
+  end
+  if family == "mon-summary" then
+    children[1] = self:reference("source-plan")
+    children[2] = self:reference("mon-catalog")
+    children[3] = self:reference("mon-layout")
+    for _, id in ipairs(layout.iconPageIds) do
+      children[#children + 1] = self:reference("mon-icon-page", { pageId = id })
+    end
+    for _, id in ipairs(layout.portraitPageIds) do
+      children[#children + 1] = self:reference("mon-portrait-page", { pageId = id })
+    end
+    return children
+  end
+
+  return {}
 end
 
+---@param family string
+---@return boolean
+function Plan:isFinalizer(family)
+  return PlanFinalizers.builders[family] ~= nil
+end
+
+-- Walk the closure of `roots` in dependency order, handing out job
+-- declarations in batches. Jobs the caller already declared are skipped
+-- (and marked as declared as they are emitted), so several walks over
+-- overlapping closures declare each job once. Each call returns
+-- `batch, state[, inventory]`: state is "more", "done", or "blocked" when a
+-- job needs a discovery inventory that is not adopted yet (resume the same
+-- walk after `adopt`).
+---@param roots table<string, unknown>[]
+---@param declared table<string, boolean>
+---@return fun(limit: integer): table<string, unknown>[], string, string?
+function Plan:declarations(roots, declared)
+  local stack, state, nextRoot = {}, {}, 1
+  local function push(ref)
+    local key = refKey(ref)
+    if state[key] == "visiting" then
+      error("production job graph contains a cycle at " .. key, 0)
+    end
+    if state[key] == nil and not declared[key] then
+      state[key] = "visiting"
+      stack[#stack + 1] = { ref = ref, key = key, position = 1 }
+    end
+  end
+  local function nextBatch(limit)
+    local batch = {}
+    while #batch < limit do
+      local frame = stack[#stack]
+      if frame == nil then
+        local root = roots[nextRoot]
+        if root == nil then
+          return batch, "done"
+        end
+        nextRoot = nextRoot + 1
+        push(root)
+      elseif frame.children == nil then
+        local children, inventory = self:dependencies(frame.ref)
+        if children == nil then
+          return batch, "blocked", inventory
+        end
+        frame.children = children
+      elseif frame.children[frame.position] ~= nil then
+        local child = frame.children[frame.position]
+        frame.position = frame.position + 1
+        push(child)
+      else
+        stack[#stack] = nil
+        state[frame.key] = "done"
+        declared[frame.key] = true
+        local job = { family = frame.ref.family, selector = frame.ref.selector, depends = frame.children }
+        if PlanFinalizers.builders[frame.ref.family] ~= nil then
+          job.finalizer = true
+        end
+        batch[#batch + 1] = job
+      end
+    end
+    return batch, "more"
+  end
+  return nextBatch
+end
+
+-- The finalize payload of one declared finalizer job, built from its
+-- committed dependencies through `reader` (`result`, `field`, `count`,
+-- `leaf` over leaf families or references, and `inventory`).
+---@param ref table<string, unknown>
+---@param reader table<string, function>
+---@return { records: table[], references: string[] } payload
+function Plan:finalize(ref, reader)
+  local build = assert(PlanFinalizers.builders[ref.family], "no finalizer for family " .. tostring(ref.family))
+  return build(self, ref, reader)
+end
+
+-- Forced-rebuild omit refs for one root: root plus own leaves.
+function Plan:forcedRebuildRefs(ref)
+  return PlanRegistries.forcedRebuildRefs(self, ref)
+end
+
+local function parseList(entries)
+  local roots = {}
+  for _, entry in ipairs(entries) do
+    roots[#roots + 1] = parseGlobal(entry)
+  end
+  return roots
+end
+
+local STATIC_MILESTONES = {
+  bootstrap = { "field-font" },
+  ["startup-loader"] = { "startup-loader" },
+  ["startup-title"] = { "startup-title", "field-font" },
+  ["field-planning"] = { "source-plan", "world-catalog", "field-cell-index" },
+  ["field-runtime"] = FIELD_RUNTIME,
+}
+
+local MILESTONE_NAMES = {
+  "bootstrap",
+  "startup-loader",
+  "startup-title",
+  "startup-audio",
+  "new-game-intro",
+  "field-planning",
+  "field-runtime",
+  "first-play",
+}
+
+-- The audio banks that carry the named sequences (by id or symbol) plus
+-- directly named banks, ascending.
+local function audioBankRefs(self, source, references, direct)
+  local selected, seen = {}, {}
+  local function include(bankId)
+    assert(isId(bankId), "audio milestone references an invalid bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      selected[#selected + 1] = bankId
+    end
+  end
+  for _, sequence in ipairs(references) do
+    local found
+    for _, record in ipairs(source.audioSequences) do
+      if record.sequenceId == sequence or record.symbol == sequence then
+        found = record
+        break
+      end
+    end
+    assert(found ~= nil, "audio milestone sequence is absent from source discovery: " .. tostring(sequence))
+    include(found.bankId)
+  end
+  for _, bankId in ipairs(direct) do
+    include(bankId)
+  end
+  table.sort(selected)
+  local roots = {}
+  for _, bankId in ipairs(selected) do
+    roots[#roots + 1] = self:reference("audio-bank", { bankId = bankId })
+  end
+  return roots
+end
+
+local function introRoots(self, source)
+  local intro = parseList({
+    "source-plan",
+    "field-ui",
+    "field-font",
+    "intro",
+    "new-game-init",
+    "mon-catalog",
+    "items",
+    "message-bank:219",
+    "audio-catalog",
+  })
+  for _, ref in
+    ipairs(
+      audioBankRefs(
+        self,
+        source,
+        { 2, "SEQ_GS_STARTING", "SEQ_GS_STARTING2", "SEQ_SE_DP_BOWA2", "SEQ_SE_DP_SELECT", "SEQ_SE_GS_HERO_SHUKUSHOU" },
+        { 184 }
+      )
+    )
+  do
+    intro[#intro + 1] = ref
+  end
+  return intro
+end
+
+-- Milestone roots; the audio-bearing milestones need the source inventory.
+---@param name string
+---@return table<string, unknown>[]? roots
+---@return string? missingInventory
+function Plan:milestoneRoots(name)
+  local static = STATIC_MILESTONES[name]
+  if static ~= nil then
+    return parseList(static)
+  end
+  local source = self.adopted["source-plan"]
+  if source == nil then
+    return nil, "source-plan"
+  end
+  if name == "startup-audio" then
+    local roots = parseList({ "source-plan", "audio-catalog" })
+    for _, ref in
+      ipairs(audioBankRefs(self, source, { "SEQ_GS_TITLE", "SEQ_GS_POKEMON_THEME", "SEQ_SE_DP_SELECT" }, {}))
+    do
+      roots[#roots + 1] = ref
+    end
+    return roots
+  elseif name == "new-game-intro" then
+    return introRoots(self, source)
+  elseif name == "first-play" then
+    local firstPlay, seen = {}, {}
+    for _, list in ipairs({
+      introRoots(self, source),
+      parseList(STATIC_MILESTONES["field-planning"]),
+      parseList(STATIC_MILESTONES["field-runtime"]),
+    }) do
+      for _, ref in ipairs(list) do
+        local key = refKey(ref)
+        if not seen[key] then
+          seen[key] = true
+          firstPlay[#firstPlay + 1] = ref
+        end
+      end
+    end
+    return firstPlay
+  end
+  error("unknown production milestone scope: " .. tostring(name), 0)
+end
+
+-- Both frozen scopes, once discovery has adopted both inventories; otherwise
+-- nil and the references of the missing inventories.
+---@return PortemonRuntimeScopes?
+---@return table<string, unknown>[]? missing
 function Plan:scopes()
   local missing = {}
   if self.adopted["source-plan"] == nil then
@@ -2319,87 +1099,10 @@ function Plan:scopes()
   for _, sceneKey in ipairs(PlanRegistries.battleSceneKeys()) do
     complete[#complete + 1] = self:reference("battle-scene", { sceneKey = sceneKey })
   end
-  local function parseList(entries)
-    local roots = {}
-    for _, entry in ipairs(entries) do
-      roots[#roots + 1] = parseGlobal(entry)
-    end
-    return roots
+  local milestones = {}
+  for _, name in ipairs(MILESTONE_NAMES) do
+    milestones[#milestones + 1] = { name = name, roots = assert(self:milestoneRoots(name)) }
   end
-  local intro = parseList({
-    "source-plan",
-    "field-ui",
-    "field-font",
-    "intro",
-    "new-game-init",
-    "mon-catalog",
-    "items",
-    "message-bank:219",
-    "audio-catalog",
-  })
-  local function audioBanks(references, direct)
-    local selected, seen = {}, {}
-    local function include(bankId)
-      assert(isId(bankId), "audio milestone references an invalid bank")
-      if not seen[bankId] then
-        seen[bankId] = true
-        selected[#selected + 1] = bankId
-      end
-    end
-    for _, sequence in ipairs(references) do
-      local found
-      for _, record in ipairs(source.audioSequences) do
-        if record.sequenceId == sequence or record.symbol == sequence then
-          found = record
-          break
-        end
-      end
-      assert(found ~= nil, "audio milestone sequence is absent from source discovery: " .. tostring(sequence))
-      include(found.bankId)
-    end
-    for _, bankId in ipairs(direct) do
-      include(bankId)
-    end
-    table.sort(selected)
-    local roots = {}
-    for _, bankId in ipairs(selected) do
-      roots[#roots + 1] = self:reference("audio-bank", { bankId = bankId })
-    end
-    return roots
-  end
-  local newGameAudio = audioBanks(
-    { 2, "SEQ_GS_STARTING", "SEQ_GS_STARTING2", "SEQ_SE_DP_BOWA2", "SEQ_SE_DP_SELECT", "SEQ_SE_GS_HERO_SHUKUSHOU" },
-    { 184 }
-  )
-  for _, ref in ipairs(newGameAudio) do
-    intro[#intro + 1] = ref
-  end
-  local startupAudio = parseList({ "source-plan", "audio-catalog" })
-  for _, ref in ipairs(audioBanks({ "SEQ_GS_TITLE", "SEQ_GS_POKEMON_THEME", "SEQ_SE_DP_SELECT" }, {})) do
-    startupAudio[#startupAudio + 1] = ref
-  end
-  local runtime = parseList(FIELD_RUNTIME)
-  local planning = parseList({ "source-plan", "world-catalog", "field-cell-index" })
-  local firstPlay, seen = {}, {}
-  for _, list in ipairs({ intro, planning, runtime }) do
-    for _, ref in ipairs(list) do
-      local key = refKey(ref)
-      if not seen[key] then
-        seen[key] = true
-        firstPlay[#firstPlay + 1] = ref
-      end
-    end
-  end
-  local milestones = {
-    { name = "bootstrap", roots = { self:reference("field-font") } },
-    { name = "startup-loader", roots = { self:reference("startup-loader") } },
-    { name = "startup-title", roots = { self:reference("startup-title"), self:reference("field-font") } },
-    { name = "startup-audio", roots = startupAudio },
-    { name = "new-game-intro", roots = intro },
-    { name = "field-planning", roots = planning },
-    { name = "field-runtime", roots = runtime },
-    { name = "first-play", roots = firstPlay },
-  }
   -- A complete cache boots offline after it seals, so every root a
   -- milestone can wait for (other than the first-play composite,
   -- whose roots are field-demand compositions) must itself be in
@@ -2419,34 +1122,7 @@ function Plan:scopes()
       end
     end
   end
-  -- The sweep cursor initializes once: adoption never rewinds it, or a
-  -- complete build would restart its thousands of roots on every adopt.
-  if self.sweep == nil then
-    self.sweep = complete
-    self.sweepIndex = 1
-  end
-  return {
-    milestones = milestones,
-    complete = complete,
-  }
-end
-
-function Plan:nextSweep()
-  if self.adopted["source-plan"] == nil or self.adopted["mon-layout"] == nil then
-    return nil, "pending"
-  end
-  if self.sweep == nil then
-    self:scopes()
-  end
-  local ref = self.sweep[self.sweepIndex]
-  if ref == nil then
-    return nil, "done"
-  end
-  self.sweepIndex = self.sweepIndex + 1
-  -- The sweep yields the root reference alone: expansion, prerequisite
-  -- enrollment, and root completion all belong to the coordinator's one
-  -- admission path, so a root is never consumed before it settles.
-  return ref, "pending"
+  return { milestones = milestones, complete = complete }
 end
 
 -- Explicit audit: reconstruct the expected script-member bundle list
@@ -2626,44 +1302,6 @@ end
 -- Explicit-audit only: invoke the selected family's recipe validator
 -- against the cached payload. Never submits work, reconstructs native
 -- facts, or runs on warm readiness.
-
---- Expand forced-rebuild requests into the native restore omit set: each
---- requested job plus its direct request-graph dependencies. The caller
---- supplies a jobs graph whose direct dependencies are the omit set for
---- each forced job (for an emit.bundle root, its own presentation
---- leaves); shared transitive dependencies stay out, so forcing a root
---- never discards work other families reuse. Plan-domain own-leaf
---- selection, excluding shared prerequisites, is Plan:forcedRebuildRefs.
----@param jobs table[] request jobs with family/selector/depends
----@param refs {family:string, selector:table<string, unknown>}[]
----@return {family:string, selector:table<string, unknown>}[] sorted omit job refs
-function ProductionPlan.expandForcedRebuild(jobs, refs)
-  assert(type(jobs) == "table" and type(refs) == "table", "forced rebuild expansion needs jobs and refs")
-  local byKey = {}
-  for _, job in ipairs(jobs) do
-    byKey[refKey(job)] = job
-  end
-  local seen, omit = {}, {}
-  local function add(ref)
-    local key = refKey(ref)
-    if not seen[key] then
-      seen[key] = true
-      omit[#omit + 1] = { family = ref.family, selector = copy(ref.selector or {}) }
-    end
-  end
-  for _, ref in ipairs(refs) do
-    local job = assert(byKey[refKey(ref)], "forced rebuild job is not in the request graph: " .. refKey(ref))
-    add(ref)
-    for _, dependency in ipairs(job.depends or {}) do
-      add(dependency)
-    end
-  end
-  table.sort(omit, function(left, right)
-    return refKey(left) < refKey(right)
-  end)
-  return omit
-end
-
 function Plan:validate(cacheFs, jobRef)
   assert(type(cacheFs) == "table" and type(jobRef) == "table", "audit requires a cache and family reference")
   local reference = self:reference(jobRef.family, jobRef.selector)

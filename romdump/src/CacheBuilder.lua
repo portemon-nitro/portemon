@@ -148,11 +148,10 @@ local function pumpUntil(coordinator, settled)
   local deadline = love.timer.getTime() + COMPLETE_PUMP_DEADLINE_SECONDS
   while true do
     coordinator:update(love.timer.getTime(), true)
-    local status = coordinator.session:status()
-    if settled(status) then
+    if settled() then
       return true
     end
-    if status ~= nil and status.state == "failed" then
+    if coordinator:state() == "failed" then
       return false
     end
     if love.timer.getTime() >= deadline then
@@ -276,8 +275,7 @@ local function driveRequirements(coordinator, parsed, exhaustive, keepGoing)
         -- runs until every root has been attempted (or the native
         -- session settles terminally), so the report can list each
         -- failed job with its own cause in one run.
-        local status = coordinator.session:status()
-        if status ~= nil and status.state == "failed" then
+        if coordinator:state() == "failed" then
           return true
         end
         if coordinator:sweepFailure() ~= nil then
@@ -319,7 +317,11 @@ local function driveRequirements(coordinator, parsed, exhaustive, keepGoing)
         local failedRoots = coordinator:failedRoots()
         if #failedRoots > 0 then
           for _, failure in ipairs(failedRoots) do
-            failures[#failures + 1] = "complete: " .. refKeyOf(failure) .. ": " .. failureText(failure.failure)
+            -- A job that failed because a dependency failed is reported
+            -- through that dependency's own entry.
+            if failure.cause == nil then
+              failures[#failures + 1] = "complete: " .. refKeyOf(failure) .. ": " .. failureText(failure.failure)
+            end
           end
         else
           local cause = sweepFailure or (complete ~= nil and complete.error or nil)
@@ -337,6 +339,10 @@ local function driveRequirements(coordinator, parsed, exhaustive, keepGoing)
       end
     end
     entries[index] = slot
+  end
+  local source = coordinator:sourceStatus()
+  if failed > 0 and source ~= nil and source.error ~= nil then
+    failures[#failures + 1] = "source: " .. failureText(source.error)
   end
   local status = coordinator.session:status()
   local completeState = status ~= nil and status.scopes ~= nil and status.scopes.complete or nil

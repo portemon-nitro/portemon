@@ -114,7 +114,8 @@ end
 
 -- A source-less complete prepare lists every failed job with its own
 -- cause in one run instead of stopping at the first failure: both
--- discovery roots fail on the missing source and both are named.
+-- discovery inventory and the mon catalog fail on the missing source and
+-- both are named; the mon layout that depends on the catalog is not.
 function T.complete_prepare_lists_every_failed_job_with_its_cause()
   local dataHome = privateRoot()
   local ok, err = pcall(function()
@@ -130,8 +131,8 @@ function T.complete_prepare_lists_every_failed_job_with_its_cause()
       "the failure report names the source-plan job: " .. output
     )
     Assert.isTrue(
-      output:find("mon-layout", 1, true) ~= nil,
-      "the failure report names the mon-layout job in the same run: " .. output
+      output:find("mon-catalog", 1, true) ~= nil,
+      "the failure report names the mon-catalog job in the same run: " .. output
     )
   end)
   os.execute("rm -rf -- " .. shellQuote(dataHome))

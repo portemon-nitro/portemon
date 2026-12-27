@@ -1,9 +1,8 @@
 -- Byte-backed acceptance for the new-game-init split: the source-facts
 -- leaf plus the emit.bundle root must publish the initializer
 -- deep-equal to NewGameInitCompiler.compileFromRom over a synthetic
--- cartridge, through the current NewGameInitCache reader. The root is
--- two-phase (leaf adoption gates the finalizer) with no source-plan gate,
--- matching the retired baseline job.
+-- cartridge, through the current NewGameInitCache reader. The root
+-- finalizes once its leaf is committed, with no source-plan gate.
 
 local Assert = require("tests.support.Assert")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
@@ -11,6 +10,7 @@ local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 local Schema = require("libs.script.src.Schema")
 local NarcBuilder = require("tests.support.NarcBuilder")
 local NdsBuilder = require("tests.support.NdsBuilder")
+local ProductionDrive = require("tests.support.ProductionDrive")
 local ScriptFixture = require("tests.support.ScriptFixture")
 
 local T = {}
@@ -46,24 +46,6 @@ local function awaitActive(session)
     end
     Assert.isTrue(status.state ~= "failed", "synthetic profile must activate: " .. tostring(status.error))
     Assert.isTrue(love.timer.getTime() < deadline, "native profile activation must settle")
-    love.timer.sleep(0.001)
-  end
-end
-
-local function awaitReady(session, ticket)
-  local deadline = love.timer.getTime() + 15
-  while true do
-    local observation = session:observe(ticket)
-    if observation.state ~= "pending" then
-      Assert.equal(
-        observation.state,
-        "ready",
-        "native operation must publish its requested outputs: "
-          .. tostring(observation.error and observation.error.message or observation.error)
-      )
-      return
-    end
-    Assert.isTrue(love.timer.getTime() < deadline, "native operation must settle")
     love.timer.sleep(0.001)
   end
 end
@@ -213,37 +195,16 @@ function T.new_game_init_recipe_publishes_the_oracle_initializer()
 
   local plan = ProductionPlan.create("heartgold")
   plan.version.sha1 = sha1
-  Assert.deepEqual(plan:reference(ROOT), { family = ROOT, selector = {} },
-    "new-game-init reference carries the empty selector")
-  plan._payloadFetcher = function(ref)
-    return session:lookup(ref).metadata or {}
-  end
+  Assert.deepEqual(
+    plan:reference(ROOT),
+    { family = ROOT, selector = {} },
+    "new-game-init reference carries the empty selector"
+  )
   local leafRef = reference(LEAF)
-  local pending, prerequisites = plan:request(ROOT)
-  Assert.isNil(pending, "the root waits for its source leaf fact")
-  Assert.deepEqual(prerequisites, { leafRef }, "phase one surfaces only the standard-init source leaf")
-
-  local leafRequest = assert(plan:request(LEAF))
-  awaitReady(session, session:request(leafRequest, "required"))
+  Assert.deepEqual(plan:dependencies(plan:reference(ROOT)), { leafRef }, "the root depends only on its source leaf")
+  ProductionDrive.driveRoot(session, plan, plan:reference(ROOT))
   local metadata = session:lookup(leafRef).metadata
   Assert.isTrue(metadata ~= nil and metadata.facts ~= nil, "the source leaf projects its facts")
-  Assert.isTrue(plan:adoptCommitted(leafRef), "source fact adopts")
-
-  local phase2 = assert(plan:request(ROOT), "the root finalizes once the leaf is adopted")
-  local finalizeJob
-  local submitJobs = {}
-  for _, job in ipairs(phase2.jobs) do
-    if job.family == ROOT then
-      finalizeJob = job
-    end
-    if not job.bundleMarker then
-      submitJobs[#submitJobs + 1] = job
-    end
-  end
-  finalizeJob = assert(finalizeJob, "phase two carries the new-game-init finalizer job")
-  Assert.isTrue(finalizeJob.finalize ~= nil, "the root carries its finalize payload")
-  Assert.deepEqual(finalizeJob.depends, { leafRef }, "the root depends only on its source leaf")
-  awaitReady(session, session:request({ roots = phase2.roots, jobs = submitJobs }, "required"))
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")

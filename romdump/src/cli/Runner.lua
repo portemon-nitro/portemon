@@ -194,8 +194,7 @@ function Runner._runCheckDerivedCache()
         ok, reason = DerivedCacheAudit.isAvailable(reader, coordinator.session, identity, coordinator.plan)
         break
       end
-      local status = coordinator.session:status()
-      if status ~= nil and status.state == "failed" then
+      if coordinator:state() == "failed" then
         reason = "native session failed"
         break
       end

@@ -1,39 +1,22 @@
 -- Lua production plan contracts that need no ROM: the bag leaf inventory
 -- is derived from the bag recipe's own family declarations, audio-summary
--- declares every dependency its native operation requires, a committed
--- dependency is named as a satisfied bundle marker instead of being
--- re-expanded on a resumed build, and the complete scope covers every
--- asset kind the application can request plus every battle scene the
--- field battle selection can produce.
+-- declares every dependency its native operation requires, the job graph
+-- walk declares each job once after its dependencies and parks on a
+-- missing discovery inventory, finalizer builders match the bundle
+-- families, and the complete scope covers every asset kind the application
+-- can request plus every battle scene the field battle selection can
+-- produce.
 
 local Assert = require("tests.support.Assert")
+local ProductionInventories = require("tests.support.ProductionInventories")
 
 local T = {}
 
 local function planWithDiscovery()
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
   local plan = ProductionPlan.create("heartgold")
-  local sequences = {}
-  for _, symbol in ipairs({
-    "SEQ_GS_STARTING",
-    "SEQ_GS_STARTING2",
-    "SEQ_SE_DP_BOWA2",
-    "SEQ_SE_DP_SELECT",
-    "SEQ_SE_GS_HERO_SHUKUSHOU",
-    "SEQ_GS_TITLE",
-    "SEQ_GS_POKEMON_THEME",
-  }) do
-    sequences[#sequences + 1] = { sequenceId = symbol, symbol = symbol, bankId = 1 }
-  end
-  sequences[#sequences + 1] = { sequenceId = 2, symbol = "SEQ_SE_DP_SELECT", bankId = 1 }
-  plan.adopted["source-plan"] = {
-    audioBankIds = { 1 },
-    audioSequences = sequences,
-    scriptMemberIds = { 0 },
-    cells = { { matrixMemberId = 0, index = 0 } },
-    mapIds = { 0 },
-  }
-  plan.adopted["mon-layout"] = { iconPageIds = { 0 }, portraitPageIds = { 0 } }
+  plan.adopted["source-plan"] = ProductionInventories.sourcePlan()
+  plan.adopted["mon-layout"] = ProductionInventories.monLayout()
   return plan
 end
 
@@ -70,54 +53,6 @@ function T.bag_leaf_names_are_derived_from_the_recipe_families()
   end
 end
 
-function T.audio_summary_declares_the_audio_catalog_dependency()
-  local plan = planWithDiscovery()
-  local request = plan:request("audio-summary", {})
-  Assert.notNil(request, "audio-summary expands once the source inventory is adopted")
-  local found = false
-  for _, job in ipairs(request.jobs) do
-    if job.family == "audio-catalog" then
-      found = true
-    end
-  end
-  Assert.isTrue(found, "audio-summary declares audio-catalog, which its native operation requires")
-end
-
-function T.committed_dependency_is_a_bundle_marker_not_a_reexpansion()
-  local plan = planWithDiscovery()
-  plan:adoptCommitted(plan:reference("audio-catalog"))
-  local request = plan:request("audio-summary", {})
-  Assert.notNil(request, "audio-summary expands with a committed catalog")
-  local marker = nil
-  for _, job in ipairs(request.jobs) do
-    if job.family == "audio-catalog" then
-      marker = job
-    end
-  end
-  Assert.notNil(marker, "the committed catalog rides the expansion as a satisfied dependency")
-  Assert.isTrue(
-    marker.bundleMarker == true,
-    "a committed dependency is named by bundle marker instead of being rebuilt from unloaded leaves"
-  )
-end
-
-function T.battle_effect_prerequisites_name_the_committed_presentation()
-  local plan = planWithDiscovery()
-  local BattleAnimationSources = require("romdump.src.config.BattleAnimationSources")
-  local effectKey = BattleAnimationSources.listSemanticRoots()[1].key
-  plan:adoptCommitted(plan:reference("battle-presentation"))
-  local request, prerequisites = plan:request("battle-effect", { effectKey = effectKey })
-  Assert.isNil(request, "the effect stays gated on its program leaf")
-  Assert.notNil(prerequisites, "the gate names its prerequisites")
-  local found = false
-  for _, ref in ipairs(prerequisites) do
-    if ref.family == "battle-presentation" then
-      found = true
-    end
-  end
-  Assert.isTrue(found, "battle-presentation is the named prerequisite a resumed build can satisfy from cache")
-end
-
 local function refKeyOf(ref)
   local fields = {}
   for field in pairs(ref.selector) do
@@ -129,6 +64,130 @@ local function refKeyOf(ref)
     parts[#parts + 1] = field .. "=" .. tostring(ref.selector[field])
   end
   return table.concat(parts, "|")
+end
+
+local function dependencyFamilies(plan, ref)
+  local families = {}
+  for _, child in ipairs(assert(plan:dependencies(ref))) do
+    families[child.family] = true
+  end
+  return families
+end
+
+function T.audio_summary_declares_the_audio_catalog_dependency()
+  local plan = planWithDiscovery()
+  Assert.isTrue(
+    dependencyFamilies(plan, plan:reference("audio-summary"))["audio-catalog"] == true,
+    "audio-summary declares audio-catalog, which its native operation requires"
+  )
+end
+
+function T.a_job_that_reads_discovery_is_blocked_until_the_inventory_is_adopted()
+  local ProductionPlan = require("romdump.src.build.ProductionPlan")
+  local plan = ProductionPlan.create("heartgold")
+  local children, inventory = plan:dependencies(plan:reference("audio-summary"))
+  Assert.isNil(children, "dependencies that read the source inventory are not guessed")
+  Assert.equal(inventory, "source-plan", "the blocked job names the inventory it needs")
+  local walk = plan:declarations({ plan:reference("audio-summary") }, {})
+  local _, state, blockedOn = walk(1000)
+  Assert.equal(state, "blocked", "the walk parks on the missing inventory")
+  Assert.equal(blockedOn, "source-plan", "the walk names the inventory to adopt")
+  Assert.notNil(plan:dependencies(plan:reference("mon-layout")), "discovery roots themselves need no inventory")
+end
+
+function T.declarations_list_each_job_once_after_everything_it_depends_on()
+  local plan = planWithDiscovery()
+  local scopes = assert(plan:scopes())
+  local declared, order = {}, {}
+  local walk = plan:declarations(scopes.complete, declared)
+  local jobs = {}
+  while true do
+    local batch, state = walk(50)
+    for _, job in ipairs(batch) do
+      jobs[#jobs + 1] = job
+    end
+    Assert.isTrue(state ~= "blocked", "an adopted plan never blocks")
+    if state == "done" then
+      break
+    end
+  end
+  Assert.isTrue(#jobs > 0, "the complete scope declares jobs")
+  for index, job in ipairs(jobs) do
+    local key = refKeyOf(job)
+    Assert.isNil(order[key], "a job is declared once: " .. key)
+    order[key] = index
+    for _, dependency in ipairs(job.depends) do
+      Assert.isTrue(
+        order[refKeyOf(dependency)] ~= nil,
+        key .. " depends on " .. refKeyOf(dependency) .. " that is declared later"
+      )
+    end
+  end
+  local again = plan:declarations(scopes.complete, declared)
+  local batch, state = again(50)
+  Assert.equal(#batch, 0, "already declared jobs are not declared again")
+  Assert.equal(state, "done", "a repeated walk over declared roots is empty")
+end
+
+function T.finalizer_flag_marks_exactly_the_bundle_families()
+  local plan = planWithDiscovery()
+  local scopes = assert(plan:scopes())
+  local walk = plan:declarations(scopes.complete, {})
+  local seenBundle = false
+  while true do
+    local batch, state = walk(500)
+    for _, job in ipairs(batch) do
+      Assert.equal(job.finalizer == true, plan:isFinalizer(job.family), job.family .. " finalizer flag")
+      seenBundle = seenBundle or job.finalizer == true
+    end
+    if state == "done" then
+      break
+    end
+  end
+  Assert.isTrue(seenBundle, "the complete scope declares finalizer jobs")
+end
+
+function T.every_bundle_family_has_one_finalize_builder_and_no_other_does()
+  local ProductionPlan = require("romdump.src.build.ProductionPlan")
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+    local plan = ProductionPlan.create(versionId)
+    local profile = plan:profile("d" .. string.rep("a", 64), {
+      revision = 1,
+      scriptApi = 1,
+      sourceDigest = string.rep("b", 64),
+      definitions = {},
+    })
+    local bundles = {}
+    for _, family in ipairs(profile.families) do
+      if family.operation == "emit.bundle" then
+        bundles[family.name] = true
+      end
+    end
+    Assert.deepEqual(
+      bundles,
+      familySet((function()
+        local names = {}
+        for name in pairs(PlanFinalizers.builders) do
+          names[#names + 1] = name
+        end
+        return names
+      end)()),
+      "finalize builders equal the emit.bundle families for " .. versionId
+    )
+  end
+end
+
+function T.static_milestones_resolve_without_discovery_and_audio_ones_wait_for_it()
+  local ProductionPlan = require("romdump.src.build.ProductionPlan")
+  local plan = ProductionPlan.create("heartgold")
+  local roots = assert(plan:milestoneRoots("bootstrap"))
+  Assert.equal(roots[1].family, "field-font", "bootstrap needs only the field font")
+  Assert.notNil(plan:milestoneRoots("field-runtime"), "field-runtime needs no inventory")
+  local audio, inventory = plan:milestoneRoots("startup-audio")
+  Assert.isNil(audio, "audio banks are chosen from the source inventory")
+  Assert.equal(inventory, "source-plan", "the audio milestone names the inventory")
+  Assert.notNil(planWithDiscovery():milestoneRoots("startup-audio"), "the audio milestone resolves once adopted")
 end
 
 function T.complete_scope_covers_every_application_request_kind()

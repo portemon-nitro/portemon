@@ -135,7 +135,7 @@ function NativeView:close()
   return nil
 end
 
----@param nativeStore ResidentCache.NativeStore
+---@param nativeStore PortemonRuntimeStore|ResidentCache.NativeStore
 ---@return ResidentCache
 function ResidentCache.fromNative(nativeStore)
   assert(type(nativeStore) == "userdata", "native producer store userdata is required")

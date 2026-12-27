@@ -1,31 +1,85 @@
--- One Lua coordinator joining the frozen production plan to a native
--- session: it adopts restored discovery through read-only lookups, admits
--- every semantic root (foreground demand, milestones, prerequisites, and
--- the authorized sweep) through one budgeted continuation, debounces
--- dirty snapshot flushes for interactive sessions, and exposes the
--- native store as the existing reader. All execution, fact, and
--- readiness truth stays native; this owner keeps only compact admission
--- state (root interests, their tickets, and the sweep lookahead), never
--- a fact or byte map.
+-- One Lua coordinator joining the production plan to a native session. The
+-- native session owns the job graph, scheduling, sweep, source gate and
+-- persistence; this owner declares the graph (a demanded root's closure
+-- first, then the rest in slices, then seals it), demands roots, builds the
+-- finalize payloads the scheduler hands out, and polls once per update.
+-- Everything that can run long on the main thread (graph walk, finalizer
+-- builds, literal conversion, discovery adoption) is a task in one
+-- time-sliced work queue, strongest urgency first.
 
+local Checkpoint = require("romdump.src.build.Checkpoint")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
+local FinalizeReader = require("romdump.src.build.FinalizeReader")
+local PlanValidation = require("romdump.src.build.plan.PlanValidation")
 local ProductionPlan = require("romdump.src.build.ProductionPlan")
 local ResidentCache = require("libs.storage.src.ResidentCache")
+local WorkQueue = require("romdump.src.build.WorkQueue")
 
+---@class ProductionSession
+---@field session PortemonRuntimeSession the owned native production session
+---@field plan ProductionPlanInstance the Lua production plan
+---@field _mode string "interactive" sessions debounce-flush and sweep when idle; "batch" sessions never do
+---@field _readOnly boolean read-only sessions refuse demand and persist nothing
+---@field _closed boolean
+---@field _queue WorkQueue time-sliced tasks: graph walks, discovery adoption, finalizer builds
+---@field _readerOwner FinalizeReader.Owner
+---@field _resident table<string, unknown>? resident view over the native store
+---@field _reader table<string, unknown>? generated-file reader over `_resident`
+---@field _poll table<string, unknown>? the last native poll
+---@field _identity table<string, unknown>? generation identity of the first poll
+---@field _failure table<string, unknown>|string|nil terminal native session error
+---@field _barrier userdata? native barrier returned by retirement
+---@field _graph boolean the native job graph is complete (restored or sealed)
+---@field _walking boolean the complete graph walk has begun
+---@field _graphScopes PortemonRuntimeScopes? scopes whose complete graph walk starts on the next update
+---@field _graphFailure table<string, unknown>|string|nil failure of the complete graph walk
+---@field _declared table<string, boolean> jobs declared natively, by reference key
+---@field _closures table<string, string> per-root closure state: "declaring" or "declared"
+---@field _parked table<string, { resume: fun(), fail: fun(cause: table<string, unknown>|string) }[]> walks waiting for an inventory
+---@field _inventoryFailures table<string, table<string, unknown>|string> failed discovery by inventory
+---@field _roots table<string, ProductionSessionRoot> demanded roots by reference key
+---@field _intake ProductionSessionRoot[] roots enrolled and not yet demanded
+---@field _foreground table<string, boolean> player-demanded roots not yet settled
+---@field _requests table<string, ProductionSessionRequest> semantic handles by dedupe key
+---@field _composites ProductionSessionRequest[] logical-field and field handles still pending
+---@field _unresolved ProductionSessionRequest[] milestone handles waiting for an inventory
+---@field _building integer finalizer builds handed out and not yet finished
+---@field _sweepEnabled boolean
+---@field _firstPlayWanted boolean first play awaits sealed scopes
+---@field _sweepMode string "off", "paused" or "on", as last told to the native session
+---@field _lastForegroundAt number
+---@field _flushDueAt number?
+---@field _flushAttempts integer
+---@field _flushRetryAt number?
+---@field _flushFailure table<string, unknown>|string|nil
+---@field _audioIndexValue table<string, unknown>? adopted audio sequence index
 local ProductionSession = {}
 ProductionSession.__index = ProductionSession
 
-local ORDINARY_ADMISSION = 8
-local LOADING_ADMISSION = 32
-local SWEEP_LOOKAHEAD = 64
+-- Time a frame gives the work queue per update; batch sessions run without one.
+local BUDGET_ORDINARY_SECONDS = 0.003
+local BUDGET_LOADING_SECONDS = 0.012
+-- Jobs declared per native call and checkpoint of a graph walk.
+local DECLARE_BATCH = 100
+-- Node budget of one native literal conversion (about a millisecond).
+local LITERAL_MAX_NODES = 20000
+-- Finalizer builds handed out at once: one while idle, more while the
+-- player waits, a full batch in batch mode.
+local BUILDS_IDLE = 1
+local BUILDS_FOREGROUND = 3
+local BUILDS_BATCH = 16
 local SWEEP_QUIET_SECONDS = 1.0
 local FLUSH_QUIET_SECONDS = 2.0
 local FLUSH_MAX_RETRIES = 5
 local FLUSH_RETRY_CAP_SECONDS = 60.0
 local URGENCY_RANK = { required = 0, near = 1, sweep = 2 }
+local URGENCY_OF_RANK = { [0] = "required", "near", "sweep" }
+local UNDEMANDED_RANK = 3
 
 local DISCOVERY_FAMILIES = { ["source-plan"] = true, ["mon-layout"] = true }
+
+local refKeyOf = PlanValidation.refKey
 
 local function nowSeconds()
   local host = rawget(_G, "love")
@@ -35,681 +89,392 @@ local function nowSeconds()
   return os.clock()
 end
 
-local function refKeyOf(ref)
-  local fields = {}
-  for field in pairs(ref.selector) do
-    fields[#fields + 1] = field
-  end
-  table.sort(fields)
-  local parts = { ref.family }
-  for _, field in ipairs(fields) do
-    parts[#parts + 1] = field .. "=" .. tostring(ref.selector[field])
-  end
-  return table.concat(parts, "|")
-end
-
 local function selectorKeyOf(selector)
-  local fields = {}
-  for field in pairs(selector) do
-    fields[#fields + 1] = field
-  end
-  table.sort(fields)
-  local parts = {}
-  for _, field in ipairs(fields) do
-    parts[#parts + 1] = field .. "=" .. tostring(selector[field])
-  end
-  return table.concat(parts, "|")
+  return refKeyOf({ family = "", selector = selector })
 end
 
 local function copyRef(ref)
-  local selector = {}
-  for field, value in pairs(ref.selector) do
-    selector[field] = value
-  end
-  return { family = ref.family, selector = selector }
+  return { family = ref.family, selector = PlanValidation.copy(ref.selector) }
 end
 
----@class ProductionSession
----@field _mode string coordinator mode: interactive sessions debounce-flush, batch sessions never do
----@field session PortemonRuntimeSession the owned native production session
----@field plan table<string, unknown> the Lua production plan (scopes, requests, adoption)
----@field reader fun(self: ProductionSession): table<string, unknown>?
----@field identity fun(self: ProductionSession): table<string, unknown>?
----@field requestLogical fun(self: ProductionSession, mapId: integer, urgency: string): ProductionSessionRequest
----@field requestField fun(self: ProductionSession, mapId: integer, urgency: string): ProductionSessionRequest
----@field request fun(self: ProductionSession, kind: string, key: string|table<string, unknown>, urgency: string): ProductionSessionRequest?
----@field observe fun(self: ProductionSession, handle: ProductionSessionRequest): table<string, unknown>
----@field enableSweep fun(self: ProductionSession)
----@field sweepFailure fun(self: ProductionSession): table<string, unknown>|string|nil
----@field flushFailure fun(self: ProductionSession): table<string, unknown>|string|nil
----@field failedRoots fun(self: ProductionSession): table<string, unknown>[]
----@field sweepSettled fun(self: ProductionSession): boolean
----@field update fun(self: ProductionSession, now: number, loading: boolean)
----@field close fun(self: ProductionSession): userdata
-
----@class ProductionSessionRootState
----@field ref table<string, unknown> semantic root reference
----@field key string root dedupe key
----@field urgency string strongest urgency enrolled for this root
----@field tickets userdata[] native tickets submitted for this root, dropped as they settle
----@field submittedJobs table<string, table<string, unknown>> native-submitted job refs by key for this root
----@field rootTicket userdata? ticket carrying this root, once submitted
----@field done boolean root fact committed and adopted
----@field failure table<string, unknown>|string|nil causal failure, retained for dependents
----@field _attemptedSettled integer?
----@field _attemptedAt number?
+---@class ProductionSessionRoot
+---@field ref table<string, unknown>
+---@field rank integer strongest urgency rank demanded so far; 3 until demanded
+---@field state string? "ready" or "failed" once settled
+---@field failure table<string, unknown>|string|nil
 
 ---@class ProductionSessionRequest
----@field members table<string, unknown>[]? logical-expansion member refs once expanded
----@field memberHandles ProductionSessionRequest[]? handles admitted for the logical members
----@field phase1 ProductionSessionRequest[]? prerequisite expansion handles
----@field mapId integer? map identity for field/logical composite kinds
----@field needsCells boolean? whether field cells still need enrolling
----@field handles ProductionSessionRequest[] sub-handles of a field composite
----@field logical ProductionSessionRequest? logical sub-handle of a field composite
----@field _ready boolean? terminal readiness latch for composite handles
----@field kind string
+---@field kind string family name, "milestone", "field" or "logical-field"
 ---@field key string semantic dedupe key
 ---@field selector table<string, unknown>
----@field scopeName string? milestone scope when kind is "milestone"
+---@field scopeName string? milestone name when kind is "milestone"
 ---@field urgency string strongest registered urgency
----@field tickets userdata[] legacy ticket list, kept empty for composite compatibility
----@field failure table<string, unknown>|string|nil causal prerequisite failure
----@field admitted boolean
----@field _queued boolean? whether the handle sits in an urgency queue
----@field _queuedUrgency string? urgency class queue the handle sits in
----@field _rootRefs table<string, unknown>[]? resolved semantic roots
+---@field failure table<string, unknown>|string|nil causal failure
+---@field mapId integer? map identity for field/logical composites
+---@field _rootRefs table<string, unknown>[]? roots once resolved
+---@field _ready boolean? terminal readiness latch
+---@field members table<string, unknown>[]? logical-field members once expanded
+---@field memberHandles ProductionSessionRequest[]? handles of the logical members
+---@field phase1 ProductionSessionRequest[]? handles the logical expansion waits for
+---@field expanding boolean? a logical expansion task is queued
+---@field needsCells boolean? whether field cells still need enrolling
+---@field handles ProductionSessionRequest[]? sub-handles of a field composite
+---@field logical ProductionSessionRequest? logical sub-handle of a field composite
 
--- One admission continuation for every semantic root: foreground
--- demand, milestone roots, prerequisites, and sweep roots all enroll
--- through _admitRoot, which either submits a valid native request
--- (plain jobs plus finalize jobs whose dependencies are committed) or
--- recursively enrolls the unresolved semantic prerequisites and
--- defers the rest. Marker pseudo-jobs are never submitted or cached:
--- a marker job's own ref is enrolled as a prerequisite root, and the
--- expansion is rebuilt on a later attempt once its leaves commit.
--- Native owns executable DAG readiness between submitted jobs; this
--- coordinator owns only root interests, their tickets, and failures.
-
----@param ref table<string, unknown>
----@return boolean committed
-function ProductionSession:_committed(ref)
-  if DISCOVERY_FAMILIES[ref.family] then
-    if self.plan.adopted ~= nil and self.plan.adopted[ref.family] ~= nil then
-      return true
-    end
-    return self:_adopt(ref)
+-- Settle a root failed with its cause.
+---@param root ProductionSessionRoot
+---@param cause table<string, unknown>|string
+function ProductionSession:_failRoot(root, cause)
+  if root.state == nil then
+    root.state = "failed"
+    root.failure = cause
+    self._foreground[refKeyOf(root.ref)] = nil
   end
-  if self.plan:hasAdoptedResult(ref) then
-    return true
-  end
-  return self.session:committed(ref) == true
 end
 
 ---@param ref table<string, unknown>
----@return ProductionSessionRootState
-function ProductionSession:_rootState(ref)
-  if self._roots == nil then
-    self._roots = {}
-  end
+---@return ProductionSessionRoot
+function ProductionSession:_root(ref)
   local key = refKeyOf(ref)
-  local state = self._roots[key]
-  if state == nil then
-    state = {
-      ref = copyRef(ref),
-      key = key,
-      urgency = "sweep",
-      tickets = {},
-      submittedJobs = {},
-      rootTicket = nil,
-      done = false,
-      failure = nil,
-    }
-    self._roots[key] = state
-    if self._activeRoots == nil then
-      self._activeRoots = {}
-    end
-    self._activeRoots[key] = state
+  local root = self._roots[key]
+  if root == nil then
+    root = { ref = copyRef(ref), rank = UNDEMANDED_RANK }
+    self._roots[key] = root
   end
-  return state
+  return root
 end
 
--- Retire a settled root from the active polling set and release its
--- sweep in-flight slot. Settled roots keep only their minimal terminal
--- state (done/failure); native tickets are dropped so their records are
--- freed unless an outside holder owns them.
----@param state ProductionSessionRootState
-function ProductionSession:_deactivateRoot(state)
-  state.rootTicket = nil
-  state.tickets = {}
-  state.submittedJobs = {}
-  if self._activeRoots ~= nil then
-    self._activeRoots[state.key] = nil
-  end
-  if self._sweepInFlight ~= nil and self._sweepInFlight[state.key] then
-    self._sweepInFlight[state.key] = nil
-    self._sweepInFlightCount = (self._sweepInFlightCount or 1) - 1
-  end
-end
-
--- Pending admission is urgency-ordered with fair rotation inside
--- each class: a visited-but-unadmitted handle rejoins the tail of
--- its class, so backoff-stuck handles cannot pin the head of the
--- queue ahead of required work enrolled (or promoted) behind them.
-local PENDING_URGENCIES = { "required", "near", "sweep" }
-
+-- Register interest in a root; the native demand follows on the next
+-- update. Stronger urgency promotes, weaker or equal is ignored. Work
+-- the coordinator itself needs (`background`) does not count as the
+-- player waiting.
+---@param ref table<string, unknown>
 ---@param urgency string
----@return table<string, unknown>[] queue
-function ProductionSession:_pendingQueue(urgency)
-  if self._pendingByUrgency == nil then
-    self._pendingByUrgency = {}
-  end
-  local queue = self._pendingByUrgency[urgency]
-  if queue == nil then
-    queue = {}
-    self._pendingByUrgency[urgency] = queue
-  end
-  return queue
-end
-
----@param handle ProductionSessionRequest
-function ProductionSession:_enqueuePending(handle)
-  if handle._queued or handle.admitted or handle.failure ~= nil then
+---@param background boolean?
+function ProductionSession:_enroll(ref, urgency, background)
+  local root = self:_root(ref)
+  local rank = URGENCY_RANK[urgency]
+  if root.state ~= nil or rank >= root.rank then
     return
   end
-  local queue = self:_pendingQueue(handle.urgency)
-  queue[#queue + 1] = handle
-  handle._queued = true
-  handle._queuedUrgency = handle.urgency
+  root.rank = rank
+  if not background and rank < URGENCY_RANK.sweep then
+    self._foreground[refKeyOf(ref)] = true
+    self._lastForegroundAt = nowSeconds()
+  end
+  self._intake[#self._intake + 1] = root
 end
 
----@param handle ProductionSessionRequest
-function ProductionSession:_removePending(handle)
-  if not handle._queued then
-    return
+---@param root ProductionSessionRoot
+function ProductionSession:_demand(root)
+  local ok, cause = pcall(self.session.demand, self.session, { root.ref }, URGENCY_OF_RANK[root.rank])
+  if not ok then
+    self:_failRoot(root, cause or "demand failed")
   end
-  local queue = self:_pendingQueue(handle._queuedUrgency)
-  for index, queued in ipairs(queue) do
-    if queued == handle then
-      table.remove(queue, index)
-      break
+end
+
+-- Walk `roots`' closure into native declarations as a queued task. A job
+-- that needs a discovery inventory parks the walk until it is adopted.
+---@param taskKey string
+---@param rankOf fun(): integer
+---@param roots table<string, unknown>[]
+---@param onDone fun()
+---@param onFail fun(cause: table<string, unknown>|string)
+function ProductionSession:_walk(taskKey, rankOf, roots, onDone, onFail)
+  local walker = self.plan:declarations(roots, self._declared)
+  local function step()
+    while true do
+      local batch, state, inventory = walker(DECLARE_BATCH)
+      if #batch > 0 then
+        self.session:declare(batch)
+      end
+      if state == "done" then
+        return onDone()
+      elseif state == "blocked" then
+        local function resume()
+          self._queue:push(taskKey, rankOf(), step, onFail)
+        end
+        return self:_park(assert(inventory, "a blocked declaration names its inventory"), rankOf(), resume, onFail)
+      end
+      Checkpoint.here()
     end
   end
-  handle._queued = false
-  handle._queuedUrgency = nil
+  self._queue:push(taskKey, rankOf(), step, onFail)
 end
 
----@return boolean
-function ProductionSession:_hasPending()
-  if self._pendingByUrgency == nil then
-    return false
+-- Run `resume` once the inventory is adopted, asking for its discovery now.
+---@param name string
+---@param rank integer
+---@param resume fun()
+---@param fail fun(cause: table<string, unknown>|string)
+function ProductionSession:_park(name, rank, resume, fail)
+  local parked = self._parked[name]
+  if parked == nil then
+    parked = {}
+    self._parked[name] = parked
   end
-  for _, urgency in ipairs(PENDING_URGENCIES) do
-    if #self:_pendingQueue(urgency) > 0 then
-      return true
+  parked[#parked + 1] = { resume = resume, fail = fail }
+  self:_needInventory(name, rank)
+end
+
+-- Demand a discovery inventory; its settlement queues the adoption. The
+-- graph walk asks at sweep rank, but a sweep-urgency job is held until
+-- the sweep runs, which needs the graph the inventory is for.
+---@param name string
+---@param rank integer
+function ProductionSession:_needInventory(name, rank)
+  if self.plan.adopted[name] == nil then
+    local background = rank == URGENCY_RANK.sweep
+    self:_enroll(self.plan:reference(name), background and "near" or URGENCY_OF_RANK[rank], background)
+  end
+end
+
+-- Read an inventory result into the plan. Reads the committed result, so
+-- it works on a restored graph with no discovery run.
+---@param name string
+---@return table<string, unknown>
+function ProductionSession:_readInventory(name)
+  return assert(self:_adoptCommitted(name), "inventory is not committed: " .. name)
+end
+
+-- Adopt an inventory that is committed already, nil when it is not.
+---@param name string
+---@return table<string, unknown>?
+function ProductionSession:_adoptCommitted(name)
+  local adopted = self.plan.adopted[name]
+  if adopted ~= nil then
+    return adopted
+  end
+  local handle = self.session:result(self.plan:reference(name))
+  if handle == nil then
+    return nil
+  end
+  Checkpoint.here()
+  self.plan:adopt(name, handle:get())
+  Checkpoint.here()
+  return self.plan.adopted[name]
+end
+
+-- A discovery job committed: adopt its inventory, then resume its waiters.
+---@param name string
+function ProductionSession:_adoptInventory(name)
+  self._queue:push("inventory:" .. name, 0, function()
+    self:_readInventory(name)
+    local parked = self._parked[name] or {}
+    self._parked[name] = nil
+    for _, waiter in ipairs(parked) do
+      waiter.resume()
     end
-  end
-  return false
+  end, function(cause)
+    self:_failParked(name, cause)
+  end)
 end
 
--- Pop the head of the strongest nonempty urgency class, skipping
--- handles already visited in this pass (rotated to their class tail).
----@param visited table<table<string, unknown>, boolean>
----@return ProductionSessionRequest?
-function ProductionSession:_popNextPending(visited)
-  for _, urgency in ipairs(PENDING_URGENCIES) do
-    local queue = self:_pendingQueue(urgency)
-    local scanned = 0
-    while #queue > 0 and scanned < #queue do
-      local handle = queue[1]
-      table.remove(queue, 1)
-      handle._queued = false
-      handle._queuedUrgency = nil
-      if visited[handle] then
-        queue[#queue + 1] = handle
-        handle._queued = true
-        handle._queuedUrgency = urgency
-        scanned = scanned + 1
+---@param name string
+---@param cause table<string, unknown>|string
+function ProductionSession:_failParked(name, cause)
+  self._inventoryFailures[name] = cause
+  local parked = self._parked[name] or {}
+  self._parked[name] = nil
+  for _, waiter in ipairs(parked) do
+    waiter.fail(cause)
+  end
+end
+
+-- Demand every enrolled root: directly once the graph is known, else after
+-- declaring the root's closure.
+function ProductionSession:_flushIntake()
+  local intake = self._intake
+  self._intake = {}
+  for _, root in ipairs(intake) do
+    local key = refKeyOf(root.ref)
+    if root.state == nil then
+      local closure = self._closures[key]
+      if self._graph or closure == "declared" then
+        self:_demand(root)
+      elseif closure == nil then
+        self._closures[key] = "declaring"
+        self:_walk("closure:" .. key, function()
+          return root.rank
+        end, { root.ref }, function()
+          self._closures[key] = "declared"
+          if root.state == nil then
+            self:_demand(root)
+          end
+        end, function(cause)
+          self:_failRoot(root, cause)
+        end)
       else
-        return handle
+        self._queue:raise("closure:" .. key, root.rank)
       end
     end
   end
-  return nil
 end
 
--- Promote every job this root already submitted to the native
--- session at a stronger urgency. Native promotion expands the
--- dependency closure of each promoted root, so prerequisite jobs
--- submitted under this root (or reachable through its definition)
--- escalate without resubmission. Failure surfaces to the caller
--- instead of latching a stronger Lua rank that never took effect.
----@param state ProductionSessionRootState
----@param urgency string
----@return boolean promoted
----@return string? cause
-function ProductionSession:_promoteSubmitted(state, urgency)
-  local roots = {}
-  local seenRefs = {}
-  for key, ref in pairs(state.submittedJobs) do
-    if type(ref) == "table" and not seenRefs[key] then
-      seenRefs[key] = true
-      roots[#roots + 1] = copyRef(ref)
+-- Convert a record value into native literals piece by piece, so the
+-- native payload read of the finalize call stays small.
+---@param value unknown
+---@return unknown
+function ProductionSession:_literal(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local literal = self.session:literal(value, LITERAL_MAX_NODES)
+  Checkpoint.here()
+  if literal ~= nil then
+    return literal
+  end
+  for key, child in pairs(value) do
+    if type(child) == "table" then
+      value[key] = self:_literal(child)
     end
   end
-  if state.rootTicket ~= nil and not seenRefs[state.key] then
-    roots[#roots + 1] = copyRef(state.ref)
+  return value
+end
+
+---@param ref table<string, unknown>
+function ProductionSession:_runBuild(ref)
+  local reader = FinalizeReader.new(self.session, self.plan, self._readerOwner)
+  local payload = self.plan:finalize(ref, reader)
+  for _, record in ipairs(payload.records) do
+    record.value = self:_literal(record.value)
   end
-  if #roots == 0 then
-    return true, nil
-  end
-  local ok, cause = pcall(function()
-    return self.session:request({ roots = roots, jobs = {} }, urgency)
+  self.session:finalize(ref, payload)
+  self._building = self._building - 1
+end
+
+-- A finalize build the scheduler handed out: queued behind the player's
+-- own work while the player waits.
+---@param ref table<string, unknown>
+function ProductionSession:_startBuild(ref)
+  local rank = next(self._foreground) ~= nil and URGENCY_RANK.near or URGENCY_RANK.sweep
+  self._building = self._building + 1
+  self._queue:push("build:" .. refKeyOf(ref), rank, function()
+    self:_runBuild(ref)
+  end, function(cause)
+    self._building = self._building - 1
+    pcall(self.session.failBuild, self.session, ref, cause)
   end)
-  if not ok then
-    return false, tostring(cause)
-  end
-  return true, nil
 end
 
----@param state ProductionSessionRootState
----@param cause table<string, unknown>|string causal failure
-local function failRoot(self, state, cause)
-  state.failure = cause
-  self:_deactivateRoot(state)
-  self._settledCount = (self._settledCount or 0) + 1
+---@param entry table<string, unknown> a settled root from the poll
+function ProductionSession:_settle(entry)
+  local root = self:_root(entry)
+  self._foreground[refKeyOf(root.ref)] = nil
+  if entry.state == "ready" then
+    root.state = "ready"
+    if DISCOVERY_FAMILIES[entry.family] then
+      self:_adoptInventory(entry.family)
+    end
+  else
+    self:_failRoot(root, entry.error)
+    if DISCOVERY_FAMILIES[entry.family] then
+      self:_failParked(entry.family, entry.error)
+    end
+  end
 end
 
--- One plan expansion, guarded: a recipe assertion while planning one
--- asset fails only that asset's root with its cause instead of taking
--- down the whole process through the caller's update loop.
----@param ref table<string, unknown>
----@return table<string, unknown>? request
----@return table<string, unknown>[]? prerequisites
----@return string? planning error text
-function ProductionSession:_safePlanRequest(ref)
-  local ok, request, prerequisites = pcall(function()
-    return self.plan:request(ref.family, ref.selector)
-  end)
-  if not ok then
-    return nil, nil, tostring(request)
+---@param poll table<string, unknown>
+function ProductionSession:_absorb(poll)
+  self._poll = poll
+  if poll.identity ~= nil then
+    self._identity = poll.identity
+    self.plan._generationId = poll.identity.generationId
   end
-  return request, prerequisites, nil
-end
-
--- Expand one root through the plan, admitting named prerequisites when
--- the plan gates on them and re-expanding once when they settle in the
--- same pass. A planning error settles the root failed.
----@param state ProductionSessionRootState
----@param ref table<string, unknown>
----@param budget table<string, integer>
----@param seen table<string, boolean>
----@return table<string, unknown>? request nil while prerequisites are pending
----@return boolean failed true when the root settled failed
-function ProductionSession:_expandRequest(state, ref, budget, seen)
-  local request, prerequisites, planningError = self:_safePlanRequest(ref)
-  if planningError ~= nil then
-    failRoot(self, state, planningError)
-    return nil, true
+  if poll.state == "failed" and self._failure == nil then
+    self._failure = poll.error
   end
-  if request ~= nil then
-    return request, false
-  end
-  assert(prerequisites ~= nil, "production request expansion lacks prerequisites")
-  for _, prerequisite in ipairs(prerequisites) do
-    local outcome = self:_admitRoot(prerequisite, state.urgency, budget, seen)
-    if outcome == "failed" then
-      local prerequisiteState = self._roots[refKeyOf(prerequisite)]
-      failRoot(self, state, prerequisiteState ~= nil and prerequisiteState.failure or "production prerequisite failed")
-      return nil, true
-    end
-  end
-  -- Prerequisites that were already restored settle in this same
-  -- pass; one immediate re-expansion avoids a wasted round-trip.
-  local allCommitted = true
-  for _, prerequisite in ipairs(prerequisites) do
-    if not self:_committed(prerequisite) then
-      allCommitted = false
-      break
-    end
-  end
-  if allCommitted and budget.remaining > 0 then
-    budget.remaining = budget.remaining - 1
-    local expanded, _, reexpandError = self:_safePlanRequest(ref)
-    if reexpandError ~= nil then
-      failRoot(self, state, reexpandError)
-      return nil, true
-    end
-    request = expanded
-  end
-  return request, false
-end
-
--- Jobs that must not submit this pass: bundle markers whose bundle has
--- not committed, finalize jobs with an uncommitted dependency, and
--- anything transitively depending on a deferred job (the native owner
--- requires every submitted job's dependencies defined or committed).
----@param jobs table<string, unknown>[]
----@param depCommitted fun(dep: table<string, unknown>): boolean
----@return table<string, boolean> deferred job keys
-local function deferredJobKeys(jobs, depCommitted)
-  local deferred = {}
-  for _, job in ipairs(jobs) do
-    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
-    if job.bundleMarker then
-      -- A marker whose bundle already committed natively is a
-      -- satisfied dependency, not an unresolved definition: the
-      -- restored fact stands without re-adopting its leaves or
-      -- re-finalizing it, so dependents may submit against it.
-      if not depCommitted({ family = job.family, selector = job.selector }) then
-        deferred[jobKey] = true
-      end
-    elseif job.finalize ~= nil then
-      for _, dependency in ipairs(job.depends or {}) do
-        if not depCommitted(dependency) then
-          deferred[jobKey] = true
-          break
-        end
-      end
-    end
-  end
-  -- Transitive deferral through a reverse index worklist: each
-  -- edge is walked once when its dependency defers, instead of
-  -- repeated whole-expansion passes until a fixpoint.
-  local dependents = {}
-  for _, job in ipairs(jobs) do
-    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
-    for _, dependency in ipairs(job.depends or {}) do
-      local depKey = refKeyOf(dependency)
-      local list = dependents[depKey]
-      if list == nil then
-        list = {}
-        dependents[depKey] = list
-      end
-      list[#list + 1] = jobKey
-    end
-  end
-  local queue = {}
-  for jobKey in pairs(deferred) do
-    queue[#queue + 1] = jobKey
-  end
-  local queueIndex = 1
-  while queueIndex <= #queue do
-    local deferredKey = queue[queueIndex]
-    queueIndex = queueIndex + 1
-    for _, dependentKey in ipairs(dependents[deferredKey] or {}) do
-      if not deferred[dependentKey] then
-        deferred[dependentKey] = true
-        queue[#queue + 1] = dependentKey
-      end
-    end
-  end
-  return deferred
-end
-
--- Admit one semantic root through the single continuation. Returns
--- "submitted" once the root's own job (or its committed fact) is in
--- flight, "pending" while prerequisites are unresolved or the update
--- budget is exhausted, and "failed" with the causal failure latched
--- on the root state. Expansion attempts are budgeted by the caller:
--- each plan expansion consumes one unit, so a pass never walks an
--- unbounded prerequisite graph.
----@param ref table<string, unknown>
----@param urgency string
----@param budget table<string, integer> shared per-update expansion budget
----@param seen table<string, boolean> recursion guard for this chain
----@return string outcome
-function ProductionSession:_admitRoot(ref, urgency, budget, seen)
-  local state = self:_rootState(ref)
-  if state.done then
-    return "submitted"
-  end
-  if state.failure ~= nil then
-    return "failed"
-  end
-  if URGENCY_RANK[urgency] < URGENCY_RANK[state.urgency] then
-    state.urgency = urgency
-    local promoted, cause = self:_promoteSubmitted(state, urgency)
-    if not promoted then
-      assert(cause ~= nil, "production promotion failure lacks a cause")
-      failRoot(self, state, cause)
-      return "failed"
-    end
-  end
-  if state.rootTicket ~= nil then
-    return "submitted"
-  end
-  if seen[state.key] then
-    return "pending"
-  end
-  -- Re-expansion backoff: while nothing has settled and this root was
-  -- attempted moments ago, its expansion cannot have changed.
-  local now = self._now or nowSeconds()
-  if
-    state._attemptedSettled ~= nil
-    and state._attemptedSettled == (self._settledCount or 0)
-    and state._attemptedAt ~= nil
-    and now - state._attemptedAt < 0.25
-  then
-    return "pending"
-  end
-  if self:_committed(ref) then
-    self:_adopt(ref)
-    state.done = true
-    self:_deactivateRoot(state)
-    return "submitted"
-  end
-  if budget.remaining <= 0 then
-    return "pending"
-  end
-  budget.remaining = budget.remaining - 1
-  state._attemptedSettled = self._settledCount or 0
-  state._attemptedAt = now
-  seen[state.key] = true
-  local request, expansionFailed = self:_expandRequest(state, ref, budget, seen)
-  if expansionFailed then
-    return "failed"
-  end
-  if request == nil then
-    return "pending"
-  end
-  local committedCache = {}
-  local function depCommitted(dep)
-    local depKey = refKeyOf(dep)
-    local cached = committedCache[depKey]
-    if cached == nil then
-      cached = self:_committed(dep)
-      committedCache[depKey] = cached
-    end
-    return cached
-  end
-  -- Enroll every unresolved prerequisite of this expansion: nested
-  -- bundle markers (their finalize variant does not exist yet) and
-  -- uncommitted finalize dependencies. Each enrolls as its own root
-  -- through this same continuation, never as a cached placeholder.
-  local function enroll(depRef)
-    local outcome = self:_admitRoot(depRef, state.urgency, budget, seen)
-    if outcome == "failed" then
-      local depState = self._roots[refKeyOf(depRef)]
-      failRoot(self, state, depState ~= nil and depState.failure or "production prerequisite failed")
-      return false
-    end
-    return true
-  end
-  for _, job in ipairs(request.jobs) do
-    if job.bundleMarker then
-      if not enroll({ family = job.family, selector = job.selector }) then
-        return "failed"
-      end
-    elseif job.finalize ~= nil then
-      for _, dependency in ipairs(job.depends or {}) do
-        if not depCommitted(dependency) and not enroll(dependency) then
-          return "failed"
-        end
-      end
-    end
-  end
-  local deferred = deferredJobKeys(request.jobs, depCommitted)
-  local submitJobs, submitRoots = {}, {}
-  local rootInSubmit = false
-  for _, job in ipairs(request.jobs) do
-    local jobRef = { family = job.family, selector = job.selector }
-    local jobKey = refKeyOf(jobRef)
-    if
-      not deferred[jobKey]
-      and not job.bundleMarker
-      and not depCommitted(jobRef)
-      and not state.submittedJobs[jobKey]
-    then
-      state.submittedJobs[jobKey] = copyRef(jobRef)
-      submitJobs[#submitJobs + 1] = job
-      submitRoots[#submitRoots + 1] = copyRef(jobRef)
-      if jobKey == state.key then
-        rootInSubmit = true
-      end
-    end
-  end
-  if #submitJobs > 0 then
-    local ticket = self.session:request({ roots = submitRoots, jobs = submitJobs }, state.urgency)
-    state.tickets[#state.tickets + 1] = ticket
-    if rootInSubmit then
-      state.rootTicket = ticket
-    end
-    for _, job in ipairs(submitJobs) do
-      if job.finalize ~= nil then
-        local jobRef = { family = job.family, selector = job.selector }
-        self.plan:dropFinalizeCache(jobRef)
-      end
-    end
-  end
-  if state.rootTicket ~= nil then
-    return "submitted"
-  end
-  return "pending"
-end
-
--- Poll every root's tickets: any failed ticket settles its root with
--- that cause regardless of order, ready non-root tickets drop out,
--- and a ready root ticket adopts the root fact and settles the root.
-function ProductionSession:_pollRoots()
-  if self._activeRoots == nil then
+  if poll.state ~= "active" then
     return
   end
-  for _, state in pairs(self._activeRoots) do
-    if not state.done and state.failure == nil then
-      local index = 1
-      while index <= #state.tickets do
-        local ticket = state.tickets[index]
-        local observation = self.session:observe(ticket)
-        if observation.state == "failed" or observation.state == "cancelled" then
-          state.failure = observation.error or ("production root " .. state.ref.family .. " failed")
-          if self._sweepInFlight ~= nil and self._sweepInFlight[state.key] and self._sweepFailure == nil then
-            -- The root left the sweep buffer at submission; its
-            -- failure still settles the sweep with its cause.
-            self._sweepFailure = state.failure
-          end
-          self:_deactivateRoot(state)
-          self._settledCount = (self._settledCount or 0) + 1
-          break
-        elseif observation.state == "ready" then
-          if ticket == state.rootTicket then
-            state.done = true
-            self:_deactivateRoot(state)
-            self:_adopt(state.ref)
-            self._settledCount = (self._settledCount or 0) + 1
-            break
-          end
-          table.remove(state.tickets, index)
-        else
-          index = index + 1
+  if poll.graph then
+    self._graph = true
+  end
+  for _, entry in ipairs(poll.settled or {}) do
+    self:_settle(entry)
+  end
+  for _, build in ipairs(poll.builds or {}) do
+    self:_startBuild(build)
+  end
+end
+
+local function sweepRank()
+  return URGENCY_RANK.sweep
+end
+
+-- Declare the complete scope in slices, then seal it.
+---@param scopes PortemonRuntimeScopes
+function ProductionSession:_walkGraph(scopes)
+  local function sealed()
+    self.session:sealScopes(scopes)
+    self._graph = true
+  end
+  local function failed(cause)
+    self._graphFailure = cause
+  end
+  self:_walk("graph", sweepRank, scopes.complete, sealed, failed)
+end
+
+-- Everything the graph needs before its walk: both inventories, then the
+-- complete scope declared in slices and sealed.
+function ProductionSession:_beginGraph()
+  self._walking = true
+  local function seal()
+    self._graphScopes = assert(self.plan:scopes())
+  end
+  local pending = 0
+  for _, name in ipairs({ "source-plan", "mon-layout" }) do
+    if self.plan.adopted[name] == nil then
+      pending = pending + 1
+      self:_park(name, URGENCY_RANK.sweep, function()
+        pending = pending - 1
+        if pending == 0 then
+          seal()
+        end
+      end, function(cause)
+        self._graphFailure = cause
+      end)
+    end
+  end
+  if pending == 0 then
+    seal()
+  end
+end
+
+-- Milestone handles resolve their roots once the inventory they need is adopted.
+function ProductionSession:_resolveMilestones()
+  local unresolved = self._unresolved
+  self._unresolved = {}
+  for _, handle in ipairs(unresolved) do
+    if handle.failure == nil then
+      local roots, inventory = self.plan:milestoneRoots(handle.scopeName)
+      if roots == nil then
+        self:_needInventory(
+          assert(inventory, "an unresolved milestone names its inventory"),
+          URGENCY_RANK[handle.urgency]
+        )
+        self._unresolved[#self._unresolved + 1] = handle
+      else
+        handle._rootRefs = roots
+        for _, ref in ipairs(roots) do
+          self:_enroll(ref, handle.urgency)
         end
       end
     end
   end
 end
 
--- Resolve a handle's semantic roots. Milestone roots resolve once the
--- scopes seal; before that the missing discovery inventories enroll
--- as prerequisites of the milestone itself. Returns nil while
--- unresolved (a discovery failure latches on the handle).
----@param handle ProductionSessionRequest
----@param budget table<string, integer>
----@return table<string, unknown>[]? roots
-function ProductionSession:_handleRoots(handle, budget)
-  if handle.scopeName == nil then
-    if handle._rootRefs == nil then
-      handle._rootRefs = { self.plan:reference(handle.kind, handle.selector) }
-    end
-    return handle._rootRefs
+---@param now number
+function ProductionSession:_syncSweep(now)
+  if not self._graph or not self._sweepEnabled then
+    return
   end
-  if not self._scopesSealed then
-    local scopes, missing = self.plan:scopes()
-    if scopes == nil then
-      for _, ref in ipairs(missing) do
-        local outcome = self:_admitRoot(ref, handle.urgency, budget, {})
-        if outcome == "failed" then
-          local state = self._roots[refKeyOf(ref)]
-          self:_failRequest(handle, state ~= nil and state.failure or "discovery failed")
-          return nil
-        end
-      end
-      return nil
-    end
-    self:_sealScopes(scopes)
+  local idle = next(self._foreground) == nil and now - self._lastForegroundAt >= SWEEP_QUIET_SECONDS
+  local wanted = (idle or self._mode == "batch") and "on" or "paused"
+  if wanted ~= self._sweepMode then
+    self._sweepMode = wanted
+    self.session:setSweep(wanted)
   end
-  if handle._rootRefs == nil then
-    local roots
-    for _, milestone in ipairs(self._scopes.milestones) do
-      if milestone.name == handle.scopeName then
-        roots = milestone.roots
-        break
-      end
-    end
-    assert(roots ~= nil, "unknown production milestone scope: " .. tostring(handle.scopeName))
-    handle._rootRefs = {}
-    for _, root in ipairs(roots) do
-      handle._rootRefs[#handle._rootRefs + 1] = copyRef(root)
-    end
-  end
-  return handle._rootRefs
-end
-
----@param handle ProductionSessionRequest
----@param budget table<string, integer>
----@return boolean admitted
-function ProductionSession:_admitHandle(handle, budget)
-  if self._sessionFailure ~= nil then
-    self:_failRequest(handle, self._sessionFailure)
-    return false
-  end
-  if self._readOnly then
-    self:_failRequest(handle, "read-only production session refuses demand")
-    return false
-  end
-  local roots = self:_handleRoots(handle, budget)
-  if roots == nil then
-    return false
-  end
-  local allSubmitted = true
-  for index, ref in ipairs(roots) do
-    local outcome = self:_admitRoot(ref, handle.urgency, budget, {})
-    if outcome == "failed" then
-      local state = self._roots[refKeyOf(ref)]
-      self:_failRequest(handle, state ~= nil and state.failure or "production root failed")
-      return false
-    end
-    if outcome ~= "submitted" then
-      allSubmitted = false
-    end
-    if budget.remaining <= 0 and index < #roots then
-      allSubmitted = false
-      break
-    end
-  end
-  if allSubmitted then
-    handle.admitted = true
-  end
-  return allSubmitted
 end
 
 -- Debounced snapshot persistence for interactive sessions: a dirty
@@ -717,17 +482,15 @@ end
 -- a time (the native flush dedups in-flight writes), and a revision
 -- that advances during the write re-dirties and re-arms on a later
 -- update. Gameplay never blocks on the write itself.
-function ProductionSession:_maybeFlush(now)
+---@param now number
+---@param snapshot table<string, unknown>?
+function ProductionSession:_maybeFlush(now, snapshot)
   if self._mode ~= "interactive" then
     -- Batch durability is the batch owner's explicit flush-to-target;
     -- a periodic write here could overlap the batch's settled cut and
     -- let a deduplicating flush report the older revision as success.
     return
   end
-  if type(self.session.snapshotStatus) ~= "function" or type(self.session.flush) ~= "function" then
-    return
-  end
-  local snapshot = self.session:snapshotStatus()
   if snapshot == nil then
     return
   end
@@ -740,9 +503,7 @@ function ProductionSession:_maybeFlush(now)
       self._flushDueAt = now + FLUSH_QUIET_SECONDS
     end
     if now >= self._flushDueAt then
-      local ok, revision = pcall(function()
-        return self.session:flush()
-      end)
+      local ok, revision = pcall(self.session.flush, self.session)
       if ok and revision ~= nil then
         self._flushDueAt = now + FLUSH_QUIET_SECONDS
       else
@@ -762,7 +523,7 @@ function ProductionSession:_maybeFlush(now)
     if self._flushFailure == nil then
       self._flushFailure = snapshot.error or "snapshot flush failed"
     end
-    local attempts = self._flushAttempts or 0
+    local attempts = self._flushAttempts
     if attempts < FLUSH_MAX_RETRIES then
       if self._flushRetryAt == nil then
         local delay = math.min(FLUSH_QUIET_SECONDS * (2 ^ attempts), FLUSH_RETRY_CAP_SECONDS)
@@ -771,9 +532,7 @@ function ProductionSession:_maybeFlush(now)
       if now >= self._flushRetryAt then
         self._flushAttempts = attempts + 1
         self._flushRetryAt = nil
-        pcall(function()
-          return self.session:flush()
-        end)
+        pcall(self.session.flush, self.session)
       end
     end
   end
@@ -827,18 +586,6 @@ function ProductionSession.new(options)
   end
   local session =
     assert(producer:select(profile, binding, mode, restore), "native producer refused the production selection")
-  local function fetchPayload(jobRef)
-    local lookup = session:lookup(jobRef)
-    if lookup == nil or lookup.state ~= "ready" then
-      return nil
-    end
-    return lookup.metadata or {}
-  end
-  plan._payloadFetcher = fetchPayload
-  local function leafReference(jobRef, path)
-    return session:leaf(jobRef, path)
-  end
-  plan._leafFetcher = leafReference
 
   local coordinator = setmetatable({
     _mode = mode,
@@ -846,70 +593,45 @@ function ProductionSession.new(options)
     plan = plan,
     _readOnly = options.readOnly == true,
     _closed = false,
+    _queue = WorkQueue.new(nowSeconds),
     _reader = nil,
     _resident = nil,
-    _requests = {},
-    _pendingByUrgency = { required = {}, near = {}, sweep = {} },
+    _poll = nil,
+    _identity = nil,
+    _failure = nil,
+    _graph = false,
+    _walking = false,
+    _graphScopes = nil,
+    _graphFailure = nil,
+    _declared = {},
+    _closures = {},
+    _parked = {},
+    _inventoryFailures = {},
     _roots = {},
-    _sweepFailure = nil,
+    _intake = {},
+    _foreground = {},
+    _requests = {},
+    _composites = {},
+    _unresolved = {},
+    _building = 0,
+    _sweepEnabled = false,
+    _firstPlayWanted = false,
+    _sweepMode = "off",
+    _lastForegroundAt = nowSeconds(),
     _flushDueAt = nil,
     _flushAttempts = 0,
     _flushRetryAt = nil,
     _flushFailure = nil,
-    _now = nil,
-    _scopesSealed = false,
-    _scopes = nil,
-    _sweepEnabled = false,
-    _composites = {},
-    _activeRoots = {},
-    _sweepInFlight = {},
-    _sweepInFlightCount = 0,
-    _sweepBuffer = {},
-    _sweepExhausted = false,
-    _settledCount = 0,
-    _lastForegroundAt = nowSeconds(),
   }, ProductionSession)
-  -- Finalizers that derive manifest facts from a committed raster
-  -- (the safari customizer exit mask) read its bytes through the
-  -- coordinator's resident reader; metadata projections carry no bytes.
-  local function fetchBytes(path)
-    local reader = coordinator:_refreshReader()
-    if reader == nil or not reader:exists(path, "file") then
-      return nil
-    end
+  local function inventory(name)
+    return coordinator:_readInventory(name)
+  end
+  local function bytes(path)
+    local reader = assert(coordinator:_refreshReader(), "the committed store is not readable")
     return reader:read(path)
   end
-  plan._bytesFetcher = fetchBytes
+  coordinator._readerOwner = { inventory = inventory, bytes = bytes }
   return coordinator
-end
-
--- Adopt one committed fact. Discovery metadata folds into the plan's
--- inventory through a read-only lookup; every other family records
--- committed presence only, and its projection is fetched on demand.
----@param ref table<string, unknown>
----@return boolean adopted
-function ProductionSession:_adopt(ref)
-  local discovery = DISCOVERY_FAMILIES[ref.family]
-  if not discovery and self.plan:hasAdoptedResult(ref) then
-    return true
-  end
-  local status = self.session:status()
-  if status == nil or status.state ~= "active" then
-    return false
-  end
-  if not discovery then
-    if not self.session:committed(ref) then
-      return false
-    end
-    self.plan:adoptCommitted(ref)
-    return true
-  end
-  local lookup = self.session:lookup(ref)
-  if lookup == nil or lookup.state ~= "ready" or lookup.metadata == nil then
-    return false
-  end
-  self.plan:adopt(ref.family, lookup.metadata)
-  return true
 end
 
 function ProductionSession:_refreshReader()
@@ -933,36 +655,40 @@ function ProductionSession:reader()
   return self:_refreshReader()
 end
 
--- The epoch generation identity, once the native session publishes it,
--- is the stamp opening-scene manifests carry (the retired writer stamped
--- the job generation on every scene; the movie player requires one
--- common generation across all five). Admission only builds finalize
--- payloads from update(), which stamps before submitting demand.
----@param identity table<string, unknown>?
-function ProductionSession:_stampGeneration(identity)
-  if identity ~= nil and type(identity.generationId) == "string" and self.plan._generationId == nil then
-    self.plan._generationId = identity.generationId
-  end
-end
-
 ---@return table<string, unknown>?
 function ProductionSession:identity()
   if self._closed then
     return nil
   end
-  local status = self.session:status()
-  if status == nil then
-    return nil
-  end
-  self:_stampGeneration(status.identity)
-  return status.identity
+  return self._identity
 end
 
-function ProductionSession:_failRequest(handle, cause)
-  if handle.failure == nil then
-    handle.failure = cause
-  end
-  handle.tickets = {}
+-- The native session state as of the last update: "selecting", "active",
+-- "failed" or "retired"; nil before the first update.
+---@return string?
+function ProductionSession:state()
+  return self._poll ~= nil and self._poll.state or nil
+end
+
+---@return table<string, unknown>|string|nil error terminal native error
+function ProductionSession:terminalError()
+  return self._failure
+end
+
+---@return table<string, unknown>? source boot-source status of the last update
+function ProductionSession:sourceStatus()
+  return self._poll ~= nil and self._poll.source or nil
+end
+
+---@return table<string, unknown>? snapshot persistence status of the last update
+function ProductionSession:snapshot()
+  return self._poll ~= nil and self._poll.snapshot or nil
+end
+
+-- "pending", "ready" or "failed" for the complete scope.
+---@return string?
+function ProductionSession:completeState()
+  return self._poll ~= nil and self._poll.complete or nil
 end
 
 local function memberHandle(self, kind, key, urgency)
@@ -982,13 +708,32 @@ local function memberHandle(self, kind, key, urgency)
   return nil
 end
 
+-- Adopted audio sequence metadata by id and by symbol, built once.
+---@param sourcePlan table<string, unknown>
+---@return table<string, unknown> audioIndex
+function ProductionSession:_audioIndex(sourcePlan)
+  local index = self._audioIndexValue
+  if index == nil then
+    local sequences, sequenceBySymbol = {}, {}
+    for _, entry in ipairs(sourcePlan.audioSequences) do
+      sequences[entry.sequenceId] = { bankId = entry.bankId }
+      if entry.symbol ~= nil then
+        sequenceBySymbol[entry.symbol] = entry.sequenceId
+      end
+    end
+    index = { sequences = sequences, sequenceBySymbol = sequenceBySymbol }
+    self._audioIndexValue = index
+  end
+  return index
+end
+
 -- Expand one logical-field composite once its map-data record and script
 -- summary are ready: read the published field record, fold the adopted
 -- source inventory's audio bindings, and enroll every closure member.
--- Expansion failures settle the composite with their cause.
+-- The expansion runs as a queued task; failures settle the composite.
 ---@param handle ProductionSessionRequest
 function ProductionSession:_expandLogical(handle)
-  if handle.members ~= nil or handle.failure ~= nil then
+  if handle.members ~= nil or handle.failure ~= nil or handle.expanding then
     return
   end
   if handle.phase1 == nil then
@@ -1002,10 +747,6 @@ function ProductionSession:_expandLogical(handle)
     return
   end
   for _, phaseHandle in ipairs(handle.phase1) do
-    if phaseHandle == nil then
-      handle.phase1 = nil
-      return
-    end
     local observation = self:observe(phaseHandle)
     if observation.state == "failed" then
       handle.failure = observation.error
@@ -1015,70 +756,74 @@ function ProductionSession:_expandLogical(handle)
       return
     end
   end
-  local adopted = self.plan.adopted
-  local sourcePlan = adopted ~= nil and adopted["source-plan"] or nil
-  if sourcePlan == nil then
+  if not self:_inventoryReady(handle, "source-plan") then
     return
   end
+  handle.expanding = true
   local mapId = handle.mapId
   assert(mapId ~= nil, "logical field handle carries its map id")
-  local ok, membersOrCause = pcall(function()
+  self._queue:push("logical:" .. tostring(mapId), URGENCY_RANK[handle.urgency], function()
     local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
     local field = reader:loadLua(FieldMapDataCache.fieldPath(mapId))
     assert(type(field) == "table" and field.mapId == mapId, "logical field record is unavailable")
-    local sequences, sequenceBySymbol = {}, {}
-    for _, entry in ipairs(sourcePlan.audioSequences) do
-      sequences[entry.sequenceId] = { bankId = entry.bankId }
-      if entry.symbol ~= nil then
-        sequenceBySymbol[entry.symbol] = entry.sequenceId
-      end
-    end
+    Checkpoint.here()
     local scriptSequences = {}
     local scriptBankId = field.scriptBankId
     if type(scriptBankId) == "number" and scriptBankId % 1 == 0 and scriptBankId >= 0 then
       local ScriptCache = require("libs.assets.src.ScriptCache")
       local active, activeError = ScriptCache.loadActive(reader)
       assert(active ~= nil, tostring(activeError))
+      Checkpoint.here()
       local closure, closureError = ScriptCache.audioSequencesForMember(active.index, math.floor(scriptBankId))
       assert(closure ~= nil, tostring(closureError))
       scriptSequences = closure
     end
     local LogicalFieldPlan = require("romdump.src.build.recipes.support.LogicalFieldPlan")
-    return LogicalFieldPlan.members(mapId, field, scriptSequences, {
-      sequences = sequences,
-      sequenceBySymbol = sequenceBySymbol,
-    })
+    local members =
+      LogicalFieldPlan.members(mapId, field, scriptSequences, self:_audioIndex(self.plan.adopted["source-plan"]))
+    handle.expanding = false
+    handle.members = members
+    handle.memberHandles = {}
+    for _, member in ipairs(members) do
+      local memberReq = memberHandle(self, member.kind, member.key, handle.urgency)
+      assert(memberReq ~= nil, "logical field member has no family mapping: " .. tostring(member.kind))
+      handle.memberHandles[#handle.memberHandles + 1] = memberReq
+    end
+  end, function(cause)
+    handle.expanding = false
+    handle.failure = cause
   end)
-  if not ok then
-    handle.failure = tostring(membersOrCause)
-    return
+end
+
+-- Whether a composite can use an adopted inventory yet; asks for it and
+-- fails the composite when its discovery failed.
+---@param handle ProductionSessionRequest
+---@param name string
+---@return boolean
+function ProductionSession:_inventoryReady(handle, name)
+  if self.plan.adopted[name] ~= nil then
+    return true
   end
-  handle.members = membersOrCause
-  handle.memberHandles = {}
-  for _, member in ipairs(membersOrCause) do
-    local memberReq = memberHandle(self, member.kind, member.key, handle.urgency)
-    assert(memberReq ~= nil, "logical field member has no family mapping: " .. tostring(member.kind))
-    handle.memberHandles[#handle.memberHandles + 1] = memberReq
+  local failure = self._inventoryFailures[name]
+  if failure ~= nil then
+    handle.failure = failure
+  else
+    self:_needInventory(name, URGENCY_RANK[handle.urgency])
   end
+  return false
 end
 
 function ProductionSession:_enrollFieldCells(handle)
   if not handle.needsCells then
     return
   end
-  local adopted = self.plan.adopted
-  local sourcePlan = adopted ~= nil and adopted["source-plan"] or nil
-  if sourcePlan == nil then
+  if not self:_inventoryReady(handle, "source-plan") then
     return
   end
   handle.needsCells = false
-  for _, group in ipairs(sourcePlan.mapCells) do
-    if group.mapId == handle.mapId then
-      for _, cell in ipairs(group.cells) do
-        handle.handles[#handle.handles + 1] =
-          self:request("field-cell", { matrixMemberId = cell.matrixMemberId, index = cell.index }, handle.urgency)
-      end
-    end
+  for _, cell in ipairs(self.plan:mapGroupCells(handle.mapId)) do
+    handle.handles[#handle.handles + 1] =
+      self:request("field-cell", { matrixMemberId = cell.matrixMemberId, index = cell.index }, handle.urgency)
   end
 end
 
@@ -1134,7 +879,7 @@ function ProductionSession:_pollComposite(handle)
     handle.failure = logicalObservation.error
     return { state = "failed", error = logicalObservation.error }
   end
-  if logicalObservation.state ~= "ready" then
+  if logicalObservation.state ~= "ready" or handle.needsCells then
     return { state = "pending" }
   end
   handle._ready = true
@@ -1152,20 +897,13 @@ function ProductionSession:requestLogical(mapId, urgency)
   if existing ~= nil then
     if URGENCY_RANK[urgency] < URGENCY_RANK[existing.urgency] then
       existing.urgency = urgency
-      -- Propagate to every already-enrolled phase/member handle so
-      -- their root continuations promote natively; members enrolled
-      -- later read the upgraded urgency from this handle.
-      local subHandles = {}
+      -- Promote every already-enrolled phase/member handle; members
+      -- enrolled later read the upgraded urgency from this handle.
       for _, sub in ipairs(existing.phase1 or {}) do
-        subHandles[#subHandles + 1] = sub
+        self:request(sub.kind, sub.selector, urgency)
       end
       for _, sub in ipairs(existing.memberHandles or {}) do
-        subHandles[#subHandles + 1] = sub
-      end
-      for _, sub in ipairs(subHandles) do
-        if sub ~= nil and sub.kind ~= nil then
-          self:request(sub.kind, sub.selector, urgency)
-        end
+        self:request(sub.kind, sub.selector, urgency)
       end
     end
     return existing
@@ -1176,9 +914,6 @@ function ProductionSession:requestLogical(mapId, urgency)
     selector = {},
     mapId = mapId,
     urgency = urgency,
-    tickets = {},
-    failure = nil,
-    admitted = false,
   }
   self._requests[key] = handle
   self._composites[#self._composites + 1] = handle
@@ -1201,9 +936,7 @@ function ProductionSession:requestField(mapId, urgency)
       existing.urgency = urgency
       self:requestLogical(mapId, urgency)
       for _, sub in ipairs(existing.handles) do
-        if sub ~= nil and sub.kind ~= nil then
-          self:request(sub.kind, sub.selector, urgency)
-        end
+        self:request(sub.kind, sub.selector, urgency)
       end
     end
     return existing
@@ -1214,9 +947,6 @@ function ProductionSession:requestField(mapId, urgency)
     selector = {},
     mapId = mapId,
     urgency = urgency,
-    tickets = {},
-    failure = nil,
-    admitted = false,
     logical = self:requestLogical(mapId, urgency),
     handles = { self:request("map", { mapId = mapId }, urgency) },
     needsCells = true,
@@ -1225,18 +955,6 @@ function ProductionSession:requestField(mapId, urgency)
   self._composites[#self._composites + 1] = handle
   self:_enrollFieldCells(handle)
   return handle
-end
-
--- Seal the plan scopes natively unless a restored snapshot already
--- sealed them in this session (warm reopen): resealing conflicts.
----@param scopes PortemonRuntimeScopes
-function ProductionSession:_sealScopes(scopes)
-  local status = self.session:status()
-  if status == nil or status.scopes == nil or status.scopes.sealed ~= true then
-    self.session:sealScopes(scopes)
-  end
-  self._scopes = scopes
-  self._scopesSealed = true
 end
 
 ---@param kind string "milestone" or a production family name
@@ -1259,10 +977,7 @@ function ProductionSession:request(kind, key, urgency)
     if key == nil then
       selector = {}
     elseif type(key) == "table" then
-      selector = {}
-      for field, value in pairs(key) do
-        selector[field] = value
-      end
+      selector = PlanValidation.copy(key)
     else
       Errors.raise("PRODUCTION_SELECTOR_REQUIRED", "production family request requires its selector record", {})
     end
@@ -1274,41 +989,8 @@ function ProductionSession:request(kind, key, urgency)
   if existing ~= nil then
     if URGENCY_RANK[urgency] < URGENCY_RANK[existing.urgency] then
       existing.urgency = urgency
-      if existing.admitted then
-        -- Promote already-submitted roots natively at the stronger
-        -- urgency; roots still admitting pick the urgency up from the
-        -- handle when their continuation next expands.
-        local roots = existing._rootRefs
-        if roots == nil and existing.scopeName == nil then
-          roots = { self.plan:reference(existing.kind, existing.selector) }
-        end
-        if roots ~= nil then
-          for _, root in ipairs(roots) do
-            local state = self._roots ~= nil and self._roots[refKeyOf(root)] or nil
-            if state ~= nil and not state.done and state.failure == nil then
-              state.urgency = urgency
-              local promoted, cause = self:_promoteSubmitted(state, urgency)
-              if not promoted then
-                state.failure = cause
-                self:_deactivateRoot(state)
-                self._settledCount = (self._settledCount or 0) + 1
-                if existing.failure == nil then
-                  existing.failure = cause
-                end
-              end
-            end
-          end
-        end
-      else
-        if existing.failure == nil then
-          -- Promotion reprioritizes immediately: the handle moves to
-          -- the head of its new, stronger urgency class.
-          self:_removePending(existing)
-          local queue = self:_pendingQueue(existing.urgency)
-          table.insert(queue, 1, existing)
-          existing._queued = true
-          existing._queuedUrgency = existing.urgency
-        end
+      for _, ref in ipairs(existing._rootRefs or {}) do
+        self:_enroll(ref, urgency)
       end
     end
     return existing
@@ -1319,15 +1001,14 @@ function ProductionSession:request(kind, key, urgency)
     selector = selector,
     scopeName = scopeName,
     urgency = urgency,
-    tickets = {},
-    failure = nil,
-    admitted = false,
   }
+  self._requests[dedupeKey] = handle
   if scopeName == nil then
     handle._rootRefs = { self.plan:reference(kind, selector) }
+    self:_enroll(handle._rootRefs[1], urgency)
+  else
+    self._unresolved[#self._unresolved + 1] = handle
   end
-  self._requests[dedupeKey] = handle
-  self:_enqueuePending(handle)
   if URGENCY_RANK[urgency] < URGENCY_RANK.sweep then
     self._lastForegroundAt = nowSeconds()
   end
@@ -1349,24 +1030,23 @@ function ProductionSession:observe(handle)
   if handle._ready then
     return { state = "ready" }
   end
-  local roots = handle._rootRefs
-  if roots == nil and handle.scopeName == nil and handle.kind ~= nil then
-    roots = { self.plan:reference(handle.kind, handle.selector) }
-    handle._rootRefs = roots
+  if self._failure ~= nil then
+    handle.failure = self._failure
+    return { state = "failed", error = self._failure }
   end
+  local roots = handle._rootRefs
   if roots == nil then
     return { state = "pending" }
   end
-  -- Readiness is the conjunction of the handle's root continuations:
-  -- every root must settle, and the first causal root failure settles
-  -- the handle with that failure.
+  -- Readiness is the conjunction of the handle's roots; the first
+  -- causal root failure settles the handle with that failure.
   for _, ref in ipairs(roots) do
-    local state = self._roots ~= nil and self._roots[refKeyOf(ref)] or nil
-    if state ~= nil and state.failure ~= nil then
-      handle.failure = state.failure
-      return { state = "failed", error = state.failure }
+    local root = self._roots[refKeyOf(ref)]
+    if root ~= nil and root.state == "failed" then
+      handle.failure = root.failure
+      return { state = "failed", error = root.failure }
     end
-    if state == nil or not state.done then
+    if root == nil or root.state ~= "ready" then
       return { state = "pending" }
     end
   end
@@ -1376,7 +1056,11 @@ end
 
 ---@return table<string, unknown>|string|nil failure the first sweep failure, when present
 function ProductionSession:sweepFailure()
-  return self._sweepFailure
+  if self._graphFailure ~= nil then
+    return self._graphFailure
+  end
+  local sweep = self._poll ~= nil and self._poll.sweep or nil
+  return sweep ~= nil and sweep.failure or nil
 end
 
 ---@return table<string, unknown>|string|nil failure the latched snapshot flush failure, when present
@@ -1384,32 +1068,32 @@ function ProductionSession:flushFailure()
   return self._flushFailure
 end
 
--- Every root settled failed with its own cause, in deterministic key
--- order, so builders can list all failures instead of the first.
----@return table<string, unknown>[] failures each {family, selector, failure}
+-- Every wanted job that failed, with its own error and, for a failure that
+-- propagated from a dependency, that dependency's reference.
+---@return table<string, unknown>[] failures each {family, selector, failure, cause?}
 function ProductionSession:failedRoots()
   local failures = {}
-  for _, state in pairs(self._roots or {}) do
-    if state.failure ~= nil then
-      failures[#failures + 1] = {
-        family = state.ref.family,
-        selector = copyRef(state.ref).selector,
-        failure = state.failure,
-      }
-    end
+  for _, entry in ipairs(self.session:failures()) do
+    failures[#failures + 1] =
+      { family = entry.family, selector = entry.selector, failure = entry.error, cause = entry.cause }
   end
-  table.sort(failures, function(left, right)
-    return refKeyOf(left) < refKeyOf(right)
-  end)
   return failures
 end
 
--- True once the sweep has enrolled every remaining root and none are
--- buffered or in flight. Keep-going builders wait for this instead of
--- settling on the first failure.
+-- True once every root of the sweep has completed or failed.
 ---@return boolean settled
 function ProductionSession:sweepSettled()
-  return self._sweepExhausted == true and #self._sweepBuffer == 0 and (self._sweepInFlightCount or 0) == 0
+  local sweep = self._poll ~= nil and self._poll.sweep or nil
+  return sweep ~= nil and sweep.settled == true
+end
+
+-- Record that the player reached first play: the native session notes it
+-- once the scopes are sealed, which this coordinator arranges.
+function ProductionSession:recordFirstPlay()
+  if self._closed or self._readOnly then
+    return
+  end
+  self._firstPlayWanted = true
 end
 
 function ProductionSession:enableSweep()
@@ -1417,94 +1101,6 @@ function ProductionSession:enableSweep()
     return
   end
   self._sweepEnabled = true
-end
-
-function ProductionSession:_adoptDiscovery()
-  for _, family in ipairs({ "source-plan", "mon-layout" }) do
-    local ref = self.plan:reference(family)
-    -- Already adopted inventories stay adopted; lookup stays read-only
-    -- and equal metadata re-adoption is idempotent in the plan.
-    local adopted = self.plan.adopted ~= nil and self.plan.adopted[family] ~= nil
-    if not adopted and self:_adopt(ref) then
-      self._settledCount = (self._settledCount or 0) + 1
-    end
-  end
-end
-
-function ProductionSession:_feedSweep(now, budget)
-  if not self._sweepEnabled or self._readOnly then
-    return
-  end
-  if now - self._lastForegroundAt < SWEEP_QUIET_SECONDS then
-    return
-  end
-  if not self._scopesSealed then
-    -- Discovery is an explicit prerequisite of sweep enrollment: both
-    -- inventories enroll through the same root continuation, and a
-    -- discovery failure settles the sweep with its cause instead of
-    -- leaving the complete scope pending forever.
-    for _, family in ipairs({ "source-plan", "mon-layout" }) do
-      local ref = self.plan:reference(family)
-      local outcome = self:_admitRoot(ref, "sweep", budget, {})
-      if outcome == "failed" and self._sweepFailure == nil then
-        local state = self._roots[refKeyOf(ref)]
-        self._sweepFailure = state ~= nil and state.failure or "discovery failed"
-      end
-    end
-    return
-  end
-  -- Refill is capped by roots still in flight (submitted but not
-  -- settled), not merely by the unsubmitted buffer: submitted
-  -- roots leave the buffer, so a submission-only cap would let
-  -- repeated updates fill the native queue far past the lookahead.
-  while
-    #self._sweepBuffer < SWEEP_LOOKAHEAD
-    and (self._sweepInFlightCount or 0) < SWEEP_LOOKAHEAD
-    and not self._sweepExhausted
-  do
-    local ref, state = self.plan:nextSweep()
-    if state == "done" then
-      self._sweepExhausted = true
-      break
-    end
-    if ref == nil then
-      break
-    end
-    self._sweepBuffer[#self._sweepBuffer + 1] = ref
-  end
-  -- Buffered roots admit through the same continuation as foreground
-  -- demand and leave the buffer only once their root job is submitted;
-  -- the root state then tracks completion, so a leaf that commits
-  -- later still unblocks its finalizer here.
-  local index = 1
-  while index <= #self._sweepBuffer and budget.remaining > 0 and (self._sweepInFlightCount or 0) < SWEEP_LOOKAHEAD do
-    local ref = self._sweepBuffer[index]
-    local outcome = self:_admitRoot(ref, "sweep", budget, {})
-    if outcome == "failed" then
-      if self._sweepFailure == nil then
-        local state = self._roots[refKeyOf(ref)]
-        self._sweepFailure = state ~= nil and state.failure or "sweep root failed"
-      end
-      table.remove(self._sweepBuffer, index)
-    elseif outcome == "submitted" then
-      local state = self._roots[refKeyOf(ref)]
-      if
-        state ~= nil
-        and not state.done
-        and state.failure == nil
-        and not (self._sweepInFlight ~= nil and self._sweepInFlight[state.key])
-      then
-        if self._sweepInFlight == nil then
-          self._sweepInFlight = {}
-        end
-        self._sweepInFlight[state.key] = true
-        self._sweepInFlightCount = (self._sweepInFlightCount or 0) + 1
-      end
-      table.remove(self._sweepBuffer, index)
-    else
-      index = index + 1
-    end
-  end
 end
 
 ---@param now number seconds on the caller's clock
@@ -1516,109 +1112,54 @@ function ProductionSession:update(now, loading)
   if type(now) ~= "number" then
     now = nowSeconds()
   end
-  self._now = now
-  local status = self.session:status()
-  if status ~= nil then
-    self:_stampGeneration(status.identity)
+  local batch = self._mode == "batch"
+  local builds = 0
+  if not self._readOnly then
+    builds = batch and BUILDS_BATCH or (next(self._foreground) ~= nil and BUILDS_FOREGROUND or BUILDS_IDLE)
+    builds = math.max(0, builds - self._building)
   end
-  if status ~= nil and status.state == "failed" and status.error ~= nil and self._sessionFailure == nil then
-    -- Latch once: handles registered after the failure fail in
-    -- _admitHandle from the latched cause, so settled failure does
-    -- not rescan every request on every update.
-    self._sessionFailure = status.error
-    for _, handle in pairs(self._requests) do
-      if handle.failure == nil and not handle.admitted then
-        self:_failRequest(handle, status.error)
-      end
-    end
-    if self._sweepEnabled and self._sweepFailure == nil then
-      self._sweepFailure = status.error
-    end
+  local poll = self.session:poll(builds)
+  self:_absorb(poll)
+  if poll.state ~= "active" then
+    return
   end
-  self:_refreshReader()
-  self:_adoptDiscovery()
-  self:_pollRoots()
-  -- Settled composites leave the active list permanently; the
-  -- backwards compaction visits each composite once on its way out
-  -- instead of traversing every settled composite every frame.
+  if self._readOnly then
+    -- A read-only session submits nothing; it adopts whichever discovery
+    -- inventories the restored snapshot already holds.
+    for name in pairs(DISCOVERY_FAMILIES) do
+      self:_adoptCommitted(name)
+    end
+    return
+  end
+  self:_resolveMilestones()
+  self:_flushIntake()
   for index = #self._composites, 1, -1 do
     local composite = self._composites[index]
     if composite._ready or composite.failure ~= nil then
       table.remove(self._composites, index)
-    elseif composite.kind == "field" then
-      self:_enrollFieldCells(composite)
-      self:_expandLogical(composite.logical)
     else
-      self:_expandLogical(composite)
+      self:_pollComposite(composite)
     end
   end
-  -- Demand-driven source acquisition gate: while the bound selection's
-  -- source is unchecked or checking, admission waits instead of
-  -- submitting source-needing work the native owner would fail
-  -- immediately. Registering the check lets the native owner open the
-  -- bound source after hydration; a warm complete selection answers
-  -- not_needed and opens nothing, and a failed check lets admission
-  -- proceed so committed work still reads ready and new work fails
-  -- with its causal source error.
-  local sourceGateOpen = true
-  if not self._readOnly and (self:_hasPending() or self._sweepEnabled) then
-    local current = self.session:status()
-    if current == nil or current.state ~= "active" then
-      -- Native lookup/request/seal all refuse while hydration is
-      -- pending; admission waits for the active transition.
-      sourceGateOpen = false
-    elseif current.source ~= nil then
-      if current.source.state == "unchecked" then
-        self.session:checkBootSource()
-        sourceGateOpen = false
-      elseif current.source.state == "checking" then
-        sourceGateOpen = false
-      end
-    end
+  if (self._sweepEnabled or self._firstPlayWanted) and not self._walking and not self._graph then
+    self:_beginGraph()
   end
-  if not self._readOnly and sourceGateOpen then
-    -- Seal the frozen scopes once both inventories are adopted.
-    if not self._scopesSealed then
-      local scopes = self.plan:scopes()
-      if scopes ~= nil then
-        self:_sealScopes(scopes)
-      end
-    end
-    -- One shared expansion budget per update, charged per plan
-    -- expansion (including recursive prerequisites), so a pass is
-    -- bounded no matter how many handles or sweep roots are waiting.
-    local budget = { remaining = loading == true and LOADING_ADMISSION or ORDINARY_ADMISSION }
-    -- Visits are budgeted too: a handle that cannot expand yet
-    -- (backoff, unresolved prerequisites) must not let one update
-    -- walk the whole pending list for free.
-    local visits = budget.remaining
-    local visited = {}
-    while budget.remaining > 0 and visits > 0 do
-      local handle = self:_popNextPending(visited)
-      if handle == nil then
-        break
-      end
-      if handle.failure ~= nil or handle.admitted then
-        -- Stale queue entry: drop it without charging a visit.
-      else
-        visited[handle] = true
-        visits = visits - 1
-        self:_admitHandle(handle, budget)
-        if not handle.admitted and handle.failure == nil then
-          -- Fair rotation: the unadmitted handle rejoins the tail of
-          -- its (possibly upgraded) urgency class.
-          self:_enqueuePending(handle)
-        end
-      end
-    end
-    -- Required work before sweep: leftover expansion budget is not
-    -- spent on sweep roots while required or near handles still
-    -- wait for admission.
-    if #self:_pendingQueue("required") == 0 and #self:_pendingQueue("near") == 0 then
-      self:_feedSweep(now, budget)
-    end
-    self:_maybeFlush(now)
+  if self._firstPlayWanted and poll.sealed then
+    self._firstPlayWanted = false
+    self.session:recordFirstPlay("first-play")
   end
+  local graphScopes = self._graphScopes
+  if graphScopes ~= nil then
+    self._graphScopes = nil
+    self:_walkGraph(graphScopes)
+  end
+  self:_syncSweep(now)
+  local budget = nil
+  if not batch then
+    budget = loading == true and BUDGET_LOADING_SECONDS or BUDGET_ORDINARY_SECONDS
+  end
+  self._queue:run(budget)
+  self:_maybeFlush(now, poll.snapshot)
 end
 
 function ProductionSession:close()
@@ -1626,12 +1167,12 @@ function ProductionSession:close()
     return self._barrier
   end
   self._closed = true
-  self._pendingByUrgency = { required = {}, near = {}, sweep = {} }
-  self._composites = {}
+  self._queue:clear()
   self._requests = {}
+  self._composites = {}
   self._roots = {}
-  self._sweepFailure = nil
-  self._sweepBuffer = {}
+  self._intake = {}
+  self._parked = {}
   if self._resident ~= nil then
     self._resident:close()
     self._resident = nil

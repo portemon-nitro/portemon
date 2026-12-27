@@ -195,6 +195,11 @@ local function awaitReady(session, ticket, timeoutSeconds)
   end
 end
 
+local ProductionDrive = require("tests.support.ProductionDrive")
+local awaitSettled = ProductionDrive.awaitSettled
+local driveRoot = ProductionDrive.driveRoot
+local closureJobs = ProductionDrive.closureJobs
+
 local function putU32(bytes, offset, value)
   return bytes:sub(1, offset) .. u32(value) .. bytes:sub(offset + 5)
 end
@@ -831,13 +836,9 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   profileData.families = { sourceFamily, layoutFamily }
 
   local mapRefBefore = plan:reference("map", { mapId = 1 })
-  local missingMap, mapPrerequisites = plan:request("map", { mapId = 1 })
-  Assert.isNil(missingMap, "map request waits for native SourcePlan adoption")
-  Assert.deepEqual(
-    mapPrerequisites,
-    { plan:reference("source-plan") },
-    "map request names exactly the missing SourcePlan fact"
-  )
+  local missingMap, missingInventory = plan:dependencies(mapRefBefore)
+  Assert.isNil(missingMap, "map closure waits for native SourcePlan adoption")
+  Assert.equal(missingInventory, "source-plan", "map closure names exactly the missing SourcePlan inventory")
   local scopeMissing, sourcePrerequisites = plan:scopes()
   Assert.isNil(scopeMissing, "scope closure waits for source and mon-layout discovery")
   Assert.deepEqual(sourcePrerequisites, { plan:reference("source-plan"), plan:reference("mon-layout") })
@@ -846,8 +847,9 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   session:offerSource(sourceTicket:takeSource().source)
   awaitActive(session)
   local sourcePlanRef = plan:reference("source-plan")
-  local sourceRequest = assert(plan:request("source-plan", {}))
-  awaitReady(session, session:request(sourceRequest, "required"))
+  session:declare({ requestJob("source-plan") })
+  session:demand({ sourcePlanRef }, "required")
+  awaitSettled(session, { sourcePlanRef })
   local sourceInventory = assert(
     session:lookup(sourcePlanRef).metadata,
     "native source discovery publishes the SourcePlan consumed by ProductionPlan"
@@ -880,15 +882,13 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     mapRefBefore,
     "map reference identity is independent of source inventory adoption"
   )
-  Assert.isTrue(plan:adopt("source-plan", sourceInventory), "native SourcePlan is adopted")
-  Assert.isTrue(plan:adopt("source-plan", sourceInventory), "equal SourcePlan adoption is accepted")
+  plan:adopt("source-plan", sourceInventory)
+  plan:adopt("source-plan", sourceInventory)
+  Assert.isTrue(plan.adopted["source-plan"] == sourceInventory, "native SourcePlan is adopted once")
   Assert.deepEqual(plan:reference("map", { mapId = 1 }), mapRefBefore, "map reference remains identical after adoption")
 
-  local mapRequest, stillMissing = plan:request("map", { mapId = 1 })
-  Assert.isNil(stillMissing, "adopted map request has no missing prerequisite")
-  Assert.deepEqual(mapRequest.roots, { mapRefBefore }, "adopted request retains the original map root")
   local mapJobs = {}
-  for _, job in ipairs(mapRequest.jobs) do
+  for _, job in ipairs(closureJobs(plan, mapRefBefore)) do
     mapJobs[job.family .. ":" .. tostring(
       job.selector.mapId
         or job.selector.matrixMemberId and (job.selector.matrixMemberId .. "-" .. job.selector.index)
@@ -981,13 +981,9 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     "map root declares its explicit source, world, index, and cell closure"
   )
   local monLayoutRef = plan:reference("mon-layout")
-  awaitReady(
-    session,
-    session:request({
-      roots = { monLayoutRef },
-      jobs = { requestJob("mon-layout") },
-    }, "required")
-  )
+  session:declare({ requestJob("mon-layout") })
+  session:demand({ monLayoutRef }, "required")
+  awaitSettled(session, { monLayoutRef })
   Assert.equal(
     session:lookup(monLayoutRef).state,
     "ready",
@@ -1001,13 +997,12 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   local noScopes, missingLayout = plan:scopes()
   Assert.isNil(noScopes, "scopes still wait for mon-layout adoption")
   Assert.deepEqual(missingLayout, { plan:reference("mon-layout") })
-  Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "native mon-layout output is adopted")
-  Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "a repeated mon-layout adoption is accepted")
+  plan:adopt("mon-layout", emittedLayout)
+  plan:adopt("mon-layout", emittedLayout)
   Assert.isTrue(plan.adopted["mon-layout"] == emittedLayout, "the first mon-layout adoption wins")
 
-  local iconRequest = assert(plan:request("mon-icon-page", { pageId = 0 }))
   local iconJobs = {}
-  for _, job in ipairs(iconRequest.jobs) do
+  for _, job in ipairs(closureJobs(plan, plan:reference("mon-icon-page", { pageId = 0 }))) do
     iconJobs[job.family] = job
   end
   Assert.deepEqual(
@@ -1026,11 +1021,11 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     { plan:reference("mon-layout") },
     "page zero root is the pack operation over the layout"
   )
-  Assert.isNil(iconJobs["mon-icon-page"].finalize, "page roots publish through their native outputs")
-  local monSummary = assert(plan:request("mon-summary", {}))
-  Assert.isTrue(monSummary.jobs[#monSummary.jobs].finalize ~= nil, "summary root carries its bundle finalize")
+  Assert.isNil(iconJobs["mon-icon-page"].finalizer, "page roots publish through their native outputs")
+  local monSummary = closureJobs(plan, plan:reference("mon-summary"))
+  Assert.isTrue(monSummary[#monSummary].finalizer == true, "summary root is a finalizer job")
   local summaryPageIds = {}
-  for _, job in ipairs(monSummary.jobs) do
+  for _, job in ipairs(monSummary) do
     if job.family == "mon-icon-page" or job.family == "mon-portrait-page" then
       summaryPageIds[job.family .. ":" .. job.selector.pageId] = true
     end
@@ -1124,20 +1119,14 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   for _, ref in ipairs(demandBattle) do
     Assert.isFalse(inMilestone[ref.family], ref.family .. " never delays a loading milestone")
     Assert.isTrue(complete[ref.family .. ":" .. planRefKey(ref)], ref.family .. " belongs to the complete cache")
+    local children = assert(plan:dependencies(ref), ref.family .. " lists its dependencies")
     if ref.family == "battle-trainer-picture" then
-      -- Two-phase root: phase one surfaces the selected picture's leaves;
-      -- the adopted-results phase-two roots are proven by the battle
-      -- presentation contract test.
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its leaf projections")
-      Assert.deepEqual(prerequisites, {
+      Assert.deepEqual(children, {
         plan:reference("battle-trainer-picture.front-YOUNGSTER.frames"),
         plan:reference("battle-trainer-picture.front-YOUNGSTER.palette"),
-      }, ref.family .. " phase one surfaces exactly its picture leaves")
+      }, ref.family .. " depends on exactly its picture leaves")
     elseif ref.family == "battle-ball" then
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its leaf projections")
-      Assert.deepEqual(prerequisites, {
+      Assert.deepEqual(children, {
         plan:reference("battle-ball.POKE_BALL.throw"),
         plan:reference("battle-ball.POKE_BALL.opening"),
         plan:reference("battle-ball.POKE_BALL.palette"),
@@ -1145,38 +1134,26 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
         plan:reference("battle-ball.POKE_BALL.seal"),
         plan:reference("battle-ball.POKE_BALL.burst"),
         plan:reference("battle-ball.POKE_BALL.generic-burst"),
-      }, ref.family .. " phase one surfaces exactly its ball leaves")
+      }, ref.family .. " depends on exactly its ball leaves")
     elseif ref.family == "battle-scene" then
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its leaf and the baseline global edge")
-      Assert.deepEqual(prerequisites, {
+      Assert.deepEqual(children, {
         plan:reference("battle-presentation"),
         plan:reference("battle-scene.program", { sceneKey = "general/grass/day" }),
-      }, ref.family .. " phase one surfaces exactly the global edge and the scene leaf")
+      }, ref.family .. " depends on exactly the global edge and the scene leaf")
     elseif ref.family == "battle-effect" then
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its leaf and the baseline global edge")
-      Assert.deepEqual(prerequisites, {
+      Assert.deepEqual(children, {
         plan:reference("battle-presentation"),
         plan:reference("battle-effect.program", { effectKey = "POUND" }),
-      }, ref.family .. " phase one surfaces exactly the global edge and the effect leaf")
+      }, ref.family .. " depends on exactly the global edge and the effect leaf")
     elseif ref.family == "battle-presentation" then
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its grouped leaf projections")
       local BattleGlobal = require("romdump.src.build.recipes.BattleGlobal")
       local expectedRefs = {}
       for _, leafName in ipairs(BattleGlobal.leafNames()) do
         expectedRefs[#expectedRefs + 1] = plan:reference(leafName)
       end
-      Assert.deepEqual(
-        prerequisites,
-        expectedRefs,
-        ref.family .. " phase one surfaces exactly its grouped leaves"
-      )
+      Assert.deepEqual(children, expectedRefs, ref.family .. " depends on exactly its grouped leaves")
     elseif ref.family == "battle-evolution" then
-      local request, prerequisites = plan:request(ref.family, ref.selector)
-      Assert.isNil(request, ref.family .. " waits for its leaf projections")
-      Assert.deepEqual(prerequisites, {
+      Assert.deepEqual(children, {
         plan:reference("battle-evolution.particles"),
         plan:reference("battle-evolution.main"),
         plan:reference("battle-evolution.sub"),
@@ -1184,38 +1161,10 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
         plan:reference("battle-evolution.cursor-idle"),
         plan:reference("battle-evolution.cursor-select"),
         plan:reference("battle-evolution.text-palette"),
-      }, ref.family .. " phase one surfaces exactly its evolution leaves")
-    else
-      local request = assert(plan:request(ref.family, ref.selector))
-      Assert.deepEqual(request.roots, { ref }, ref.family .. " remains explicitly requestable")
+      }, ref.family .. " depends on exactly its evolution leaves")
     end
   end
 
-  local firstSweep, firstState = plan:nextSweep()
-  Assert.isTrue(type(firstSweep) == "table", "complete sweep emits one bounded root")
-  Assert.isTrue(type(firstSweep.family) == "string", "the sweep yields the root reference itself")
-  Assert.equal(firstState, "pending", "sweep remains pending while roots remain")
-  plan:adopt("source-plan", sourceInventory)
-  local secondSweep, secondState = plan:nextSweep()
-  Assert.isTrue(type(secondSweep) == "table", "equal adoption does not exhaust the sweep")
-  Assert.equal(secondState, "pending")
-  Assert.isFalse(
-    planRefKey(secondSweep) == planRefKey(firstSweep),
-    "equal adoption preserves the current bounded sweep position"
-  )
-  local swept = 2
-  while true do
-    local request, state = plan:nextSweep()
-    if state == "done" then
-      Assert.isNil(request)
-      break
-    end
-    Assert.equal(state, "pending")
-    Assert.isTrue(type(request) == "table", "sweep advances by one request")
-    swept = swept + 1
-    Assert.isTrue(swept <= #scopes.complete + 1, "sweep is bounded by complete roots")
-  end
-  Assert.isTrue(swept <= #scopes.complete, "sweep exhausts after the complete scope")
   Assert.equal(
     runtime.info().inputDigest,
     buildIdentity,
@@ -1246,13 +1195,11 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   local restoredReferencePlan = ProductionPlan.create("heartgold")
   local mapRefRestored = restoredReferencePlan:reference("map", { mapId = 1 })
   Assert.deepEqual(mapRefRestored, mapRefBefore, "reference identity before discovery matches the restored plan")
-  Assert.isTrue(restoredReferencePlan:adopt("source-plan", restoredMetadata))
+  restoredReferencePlan:adopt("source-plan", restoredMetadata)
   local restoredCache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
   local restoredLayout = assert(restoredCache:loadLua(layoutPath))
-  Assert.isTrue(
-    restoredReferencePlan:adopt("mon-layout", restoredLayout),
-    "native mon-layout data restores and can be adopted"
-  )
+  restoredReferencePlan:adopt("mon-layout", restoredLayout)
+  Assert.deepEqual(restoredReferencePlan.adopted["mon-layout"], restoredLayout, "restored mon-layout data is adopted")
   Assert.deepEqual(
     restoredReferencePlan:reference("map", { mapId = 1 }),
     mapRefBefore,
@@ -1452,46 +1399,7 @@ function T.field_effects_operation_publishes_the_current_asset_cache_contract()
   awaitActive(session)
   local plan = ProductionPlan.create("heartgold")
   plan.version.sha1 = sha1
-  plan._payloadFetcher = function(ref)
-    return session:lookup(ref).metadata or {}
-  end
-  plan._leafFetcher = function(ref, path)
-    return session:leaf(ref, path)
-  end
-  local phase1, prerequisites = plan:request("field-effects")
-  Assert.isNil(phase1, "field-effects waits for its leaf projections before finalizing")
-  Assert.isTrue(prerequisites ~= nil, "phase one surfaces the leaf prerequisites")
-  for _, prerequisite in ipairs(prerequisites) do
-    local leafRequest =
-      assert(plan:request(prerequisite.family, {}), "leaf request resolves: " .. prerequisite.family)
-    awaitReady(session, session:request(leafRequest, "required"))
-    local metadata = session:lookup(reference(prerequisite.family)).metadata
-    Assert.isTrue(metadata ~= nil, "leaf projection is committed: " .. prerequisite.family)
-    Assert.isTrue(
-      plan:adoptCommitted(reference(prerequisite.family)),
-      "leaf projection adopts: " .. prerequisite.family
-    )
-  end
-  local phase2 = assert(
-    plan:request("field-effects"),
-    "field-effects finalizes once leaf projections are adopted"
-  )
-  local finalizeJob
-  for _, job in ipairs(phase2.jobs) do
-    if job.family == "field-effects" then
-      finalizeJob = job
-    end
-  end
-  finalizeJob = assert(finalizeJob, "phase two carries the field-effects finalizer job")
-  awaitReady(session, session:request({
-    roots = { reference("field-effects") },
-    jobs = { {
-      family = "field-effects",
-      selector = {},
-      depends = finalizeJob.depends,
-      finalize = finalizeJob.finalize,
-    } },
-  }, "required"))
+  driveRoot(session, plan, reference("field-effects"))
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1657,12 +1565,10 @@ function T.field_move_cut_in_banner_uses_edition_sources_and_publishes_reader_as
       versionId .. " scroll rows render through the generic animation operation"
     )
     local plan = ProductionPlan.create(versionId)
-    local request, prerequisites = plan:request("field-move-cut-in-banner", {})
-    Assert.isNil(request, versionId .. " cut-in banner waits for its leaf projections before finalizing")
     Assert.equal(
-      #prerequisites,
+      #assert(plan:dependencies(plan:reference("field-move-cut-in-banner", {}))),
       1 + #BannerSources.SCROLL_SPRITES,
-      versionId .. " cut-in banner has no undiscovered prerequisite"
+      versionId .. " cut-in banner depends on exactly its leaf projections"
     )
   end
 end
@@ -1709,9 +1615,11 @@ function T.field_entry_recipe_publishes_the_current_reader_bundle()
   )
   local leafCount = 18 + #FieldEntrySources.uniqueBases()
   local plan = ProductionPlan.create("heartgold")
-  local request, prerequisites = plan:request("field-entry", {})
-  Assert.isNil(request, "field-entry waits for its leaf projections before finalizing")
-  Assert.equal(#prerequisites, leafCount, "field-entry has no undiscovered per-map prerequisite")
+  Assert.equal(
+    #assert(plan:dependencies(plan:reference("field-entry", {}))),
+    leafCount,
+    "field-entry depends on its leaf projections and no per-map prerequisite"
+  )
 end
 
 function T.raster_compose_metrics_and_bundle_adopt_typed_results()

@@ -1,6 +1,7 @@
 -- A restored typed field-cell result is the only geometry input available to map composition.
 
 local Assert = require("tests.support.Assert")
+local ProductionDrive = require("tests.support.ProductionDrive")
 local AnimationFixture = require("tests.support.AnimationFixture")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
@@ -295,6 +296,13 @@ local function awaitSnapshot(session, revision)
   end
 end
 
+-- Wait for a root and read the committed result the native session
+-- publishes for it.
+local function awaitCommitted(session, ticket, ref, label)
+  awaitReady(session, ticket, label)
+  return { metadata = session:lookup(ref).metadata }
+end
+
 local function request(jobs, root)
   return { roots = { root }, jobs = jobs }
 end
@@ -433,11 +441,19 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     and (math.floor(matrix_width / 2) + math.floor(matrix_height / 2) * matrix_width) or 0
   local selected_x = selected_index % matrix_width
   local selected_z = math.floor(selected_index / matrix_width)
-  local sourcePlan, index, world, cell, mapRef = definitions(
-    { matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = selected_index }, MapRomFixture.MAP_ID)
-  local discovery = awaitReady(session, session:request(request({
-    { family = sourcePlan.family, selector = {}, depends = {} },
-  }, sourcePlan), "required"), "source discovery")
+  local sourcePlan, index, world, cell, mapRef =
+    definitions({ matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = selected_index }, MapRomFixture.MAP_ID)
+  local discovery = awaitCommitted(
+    session,
+    session:request(
+      request({
+        { family = sourcePlan.family, selector = {}, depends = {} },
+      }, sourcePlan),
+      "required"
+    ),
+    sourcePlan,
+    "source discovery"
+  )
   local cellCount = matrix_width * matrix_height
   Assert.equal(#discovery.metadata.cells, cellCount,
     "native discovery identifies every physical map cell")
@@ -489,12 +505,13 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       discovery.metadata.scriptGenerationKey,
       "SourcePlan preserves the current ScriptCache marker")
     scriptPlan = ProductionPlan.create("heartgold")
-    Assert.isTrue(scriptPlan:adopt("source-plan", discovery.metadata),
-      "the production request graph adopts the native source discovery result")
+    scriptPlan:adopt("source-plan", discovery.metadata)
+    Assert.notNil(scriptPlan.adopted["source-plan"], "the production plan adopts the native source discovery result")
     scriptMember = scriptPlan:reference("script-member", { memberId = 0 })
     scriptTargetMember = scriptPlan:reference("script-member", { memberId = 3 })
     scriptSummary = scriptPlan:reference("script-summary", {})
-    local memberRequest = assert(scriptPlan:request("script-member", { memberId = 0 }))
+    local memberRequest =
+      ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 0 }))
     Assert.deepEqual(memberRequest.jobs[1], {
       family = "source-plan", selector = {}, depends = {},
     }, "script member request graph begins at source discovery")
@@ -514,33 +531,62 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     Assert.deepEqual(compiledMember.unsupported, {
       { opcode = 4, originalName = "ScrCmd_LoadByte", sourceOffset = 38 },
     }, "typed result retains unsupported command provenance")
-    Assert.deepEqual(compiledMember.scriptTargets, { "common.signpost" },
-      "typed member result retains its used call dependency")
-    Assert.deepEqual(compiledMember.audioSequences, { "SEQ_NONE", "SEQ_PV" },
-      "typed member result retains its sorted music and sound dependencies")
-    Assert.deepEqual(compiledMember.assetNeeds, {},
-      "typed caller result keeps its own direct asset needs empty")
-    local targetRequest = assert(scriptPlan:request("script-member", { memberId = 3 }))
-    awaitReady(session, session:request(targetRequest, "required"),
-      "ProductionPlan requests the source-selected standard script target")
-    local targetResult = assert(session:lookup(scriptTargetMember).metadata,
-      "the called source resource has a typed member result")
-    Assert.equal(targetResult.resources[1].resourceId, "common.signpost",
-      "typed target result matches the Lua standard-script identity")
-    Assert.deepEqual(targetResult.assetNeeds, { "field-effect:ho_oh_appearance" },
-      "typed target result carries its schema-declared asset dependency")
-    Assert.deepEqual(targetResult.sourceOffsets, { 32, 64 },
-      "typed member facts preserve source order and each entry offset")
-    Assert.equal(#targetResult.resourceFacts, 2,
-      "typed result retains facts for both planned resources")
-    Assert.deepEqual(targetResult.resourceFacts[1].audioSequences, { "SEQ_PV" },
-      "first resource retains its direct audio fact")
-    Assert.deepEqual(targetResult.resourceFacts[1].assetNeeds,
-      { "field-effect:ho_oh_appearance" }, "first resource retains its direct asset fact")
-    Assert.deepEqual(targetResult.resourceFacts[2].audioSequences, { "SEQ_NONE" },
-      "second resource retains its separate direct audio fact")
-    Assert.deepEqual(targetResult.audioSequences, { "SEQ_NONE", "SEQ_PV" },
-      "member result exposes the sorted union of resource audio facts")
+    Assert.deepEqual(
+      compiledMember.scriptTargets,
+      { "common.signpost" },
+      "typed member result retains its used call dependency"
+    )
+    Assert.deepEqual(
+      compiledMember.audioSequences,
+      { "SEQ_NONE", "SEQ_PV" },
+      "typed member result retains its sorted music and sound dependencies"
+    )
+    Assert.deepEqual(compiledMember.assetNeeds, {}, "typed caller result keeps its own direct asset needs empty")
+    local targetRequest =
+      ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 3 }))
+    awaitReady(
+      session,
+      session:request(targetRequest, "required"),
+      "ProductionPlan requests the source-selected standard script target"
+    )
+    local targetResult =
+      assert(session:lookup(scriptTargetMember).metadata, "the called source resource has a typed member result")
+    Assert.equal(
+      targetResult.resources[1].resourceId,
+      "common.signpost",
+      "typed target result matches the Lua standard-script identity"
+    )
+    Assert.deepEqual(
+      targetResult.assetNeeds,
+      { "field-effect:ho_oh_appearance" },
+      "typed target result carries its schema-declared asset dependency"
+    )
+    Assert.deepEqual(
+      targetResult.sourceOffsets,
+      { 32, 64 },
+      "typed member facts preserve source order and each entry offset"
+    )
+    Assert.equal(#targetResult.resourceFacts, 2, "typed result retains facts for both planned resources")
+    Assert.deepEqual(
+      targetResult.resourceFacts[1].audioSequences,
+      { "SEQ_PV" },
+      "first resource retains its direct audio fact"
+    )
+    Assert.deepEqual(
+      targetResult.resourceFacts[1].assetNeeds,
+      { "field-effect:ho_oh_appearance" },
+      "first resource retains its direct asset fact"
+    )
+    Assert.deepEqual(
+      targetResult.resourceFacts[2].audioSequences,
+      { "SEQ_NONE" },
+      "second resource retains its separate direct audio fact"
+    )
+    Assert.deepEqual(
+      targetResult.audioSequences,
+      { "SEQ_NONE", "SEQ_PV" },
+      "member result exposes the sorted union of resource audio facts"
+    )
   end
 
   local cellRefs = {}
@@ -628,28 +674,47 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       type(restoredMember.resources[1].resourceId) == "string" and #restoredMember.resources[1].resourceId > 0,
       "snapshot preserves the selected script resource identity"
     )
-    local restoredPlan = assert(session:lookup(sourcePlan).metadata,
-      "snapshot restores the SourcePlan script identity")
-    Assert.equal(restoredPlan.scriptGenerationKey, restoredMember.generationKey,
-      "restored SourcePlan and member share one exact generation digest")
-    Assert.equal(session:lookup(scriptTargetMember).state, "ready",
-      "snapshot restores the called standard-script member")
-    local restoredTarget = assert(session:lookup(scriptTargetMember).metadata,
-      "snapshot restores the target member's per-resource facts")
-    Assert.deepEqual(restoredTarget.sourceOffsets, { 32, 64 },
-      "snapshot preserves both ordered script entry offsets")
-    Assert.deepEqual(restoredTarget.resourceFacts[1].audioSequences, { "SEQ_PV" },
-      "snapshot preserves first-resource audio facts")
-    Assert.deepEqual(restoredTarget.resourceFacts[1].assetNeeds,
-      { "field-effect:ho_oh_appearance" }, "snapshot preserves first-resource asset facts")
-    Assert.deepEqual(restoredTarget.resourceFacts[2].audioSequences, { "SEQ_NONE" },
-      "snapshot preserves second-resource audio facts")
-    Assert.deepEqual(restoredTarget.audioSequences, { "SEQ_NONE", "SEQ_PV" },
-      "snapshot preserves sorted dependency union")
-    local summaryRequest = assert(scriptPlan:request("script-summary", {}))
-    Assert.equal(#summaryRequest.jobs, 4,
-      "summary request graph contains its root, source-plan, and both selected script members: " ..
-        tostring(#summaryRequest.jobs))
+    local restoredPlan = assert(session:lookup(sourcePlan).metadata, "snapshot restores the SourcePlan script identity")
+    Assert.equal(
+      restoredPlan.scriptGenerationKey,
+      restoredMember.generationKey,
+      "restored SourcePlan and member share one exact generation digest"
+    )
+    Assert.equal(
+      session:lookup(scriptTargetMember).state,
+      "ready",
+      "snapshot restores the called standard-script member"
+    )
+    local restoredTarget =
+      assert(session:lookup(scriptTargetMember).metadata, "snapshot restores the target member's per-resource facts")
+    Assert.deepEqual(restoredTarget.sourceOffsets, { 32, 64 }, "snapshot preserves both ordered script entry offsets")
+    Assert.deepEqual(
+      restoredTarget.resourceFacts[1].audioSequences,
+      { "SEQ_PV" },
+      "snapshot preserves first-resource audio facts"
+    )
+    Assert.deepEqual(
+      restoredTarget.resourceFacts[1].assetNeeds,
+      { "field-effect:ho_oh_appearance" },
+      "snapshot preserves first-resource asset facts"
+    )
+    Assert.deepEqual(
+      restoredTarget.resourceFacts[2].audioSequences,
+      { "SEQ_NONE" },
+      "snapshot preserves second-resource audio facts"
+    )
+    Assert.deepEqual(
+      restoredTarget.audioSequences,
+      { "SEQ_NONE", "SEQ_PV" },
+      "snapshot preserves sorted dependency union"
+    )
+    local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
+    Assert.equal(
+      #summaryRequest.jobs,
+      4,
+      "summary request graph contains its root, source-plan, and both selected script members: "
+        .. tostring(#summaryRequest.jobs)
+    )
     local summaryTicket = session:request(summaryRequest, "required")
     awaitReady(session, summaryTicket, "script summary compiles from restored source and member results")
     local summaryLookup = session:lookup(scriptSummary)
@@ -846,15 +911,23 @@ function T.script_member_rejects_variable_valued_audio_operand()
   session:offerSource(source)
   awaitActive(session)
   local sourcePlanRef = { family = "source-plan", selector = {} }
-  local discovery = awaitReady(session, session:request(request({
-    { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
-  }, sourcePlanRef), "required"), "malformed source plan")
+  local discovery = awaitCommitted(
+    session,
+    session:request(
+      request({
+        { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
+      }, sourcePlanRef),
+      "required"
+    ),
+    sourcePlanRef,
+    "malformed source plan"
+  )
   local scriptPlan = ProductionPlan.create("heartgold")
-  Assert.isTrue(scriptPlan:adopt("source-plan", discovery.metadata),
-    "malformed script request adopts its real source discovery")
+  scriptPlan:adopt("source-plan", discovery.metadata)
+  Assert.notNil(scriptPlan.adopted["source-plan"], "malformed script request adopts its real source discovery")
   local memberRef = scriptPlan:reference("script-member", { memberId = 0 })
   local summaryRef = scriptPlan:reference("script-summary", {})
-  local summaryRequest = assert(scriptPlan:request("script-summary", {}))
+  local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
   local ticket = session:request(summaryRequest, "required")
   local deadline = love.timer.getTime() + 30
   local observation
@@ -907,15 +980,23 @@ function T.script_variable_wait_ticks_prevent_summary_publication()
   session:offerSource(source)
   awaitActive(session)
   local sourcePlanRef = { family = "source-plan", selector = {} }
-  local discovery = awaitReady(session, session:request(request({
-    { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
-  }, sourcePlanRef), "required"), "variable Wait source discovery")
+  local discovery = awaitCommitted(
+    session,
+    session:request(
+      request({
+        { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
+      }, sourcePlanRef),
+      "required"
+    ),
+    sourcePlanRef,
+    "variable Wait source discovery"
+  )
   local scriptPlan = ProductionPlan.create("heartgold")
-  Assert.isTrue(scriptPlan:adopt("source-plan", discovery.metadata),
-    "script summary adopts the production SourcePlan result")
+  scriptPlan:adopt("source-plan", discovery.metadata)
+  Assert.notNil(scriptPlan.adopted["source-plan"], "script summary adopts the production SourcePlan result")
   local memberRef = scriptPlan:reference("script-member", { memberId = 0 })
   local summaryRef = scriptPlan:reference("script-summary", {})
-  local summaryRequest = assert(scriptPlan:request("script-summary", {}))
+  local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
   local ticket = session:request(summaryRequest, "required")
   local deadline = love.timer.getTime() + 30
   local observation
@@ -1117,14 +1198,15 @@ function T.field_cell_compiles_from_native_source_plan_and_index_results()
   local sourcePlan, index, _, cell = definitions({
     matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = 0,
   }, MapRomFixture.MAP_ID)
-  local cellTicket = session:request(request({
-    { family = sourcePlan.family, selector = {}, depends = {} },
-    { family = index.family, selector = {}, depends = { sourcePlan } },
-    { family = cell.family, selector = cell.selector, depends = { index, sourcePlan } },
-  }, cell), "required")
-  local cellObservation = awaitReady(session, cellTicket, "native physical field-cell compilation")
-  Assert.isNil(cellObservation.metadata,
-    "only source-plan results expose source-inventory metadata")
+  local cellTicket = session:request(
+    request({
+      { family = sourcePlan.family, selector = {}, depends = {} },
+      { family = index.family, selector = {}, depends = { sourcePlan } },
+      { family = cell.family, selector = cell.selector, depends = { index, sourcePlan } },
+    }, cell),
+    "required"
+  )
+  awaitReady(session, cellTicket, "native physical field-cell compilation")
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")

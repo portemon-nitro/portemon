@@ -492,8 +492,7 @@ function CacheService:bootSourceStatus(epoch)
   if not self._bootRequested[epoch] then
     return nil
   end
-  local status = coordinator.session:status()
-  local source = status ~= nil and status.source or nil
+  local source = coordinator:sourceStatus()
   if source == nil then
     return "pending"
   end
@@ -635,7 +634,7 @@ function CacheService:persistenceStatus(epoch)
   if coordinator == nil then
     return nil
   end
-  return coordinator.session:snapshotStatus()
+  return coordinator:snapshot()
 end
 
 ---@param epoch integer
@@ -649,7 +648,7 @@ function CacheService:recordFirstPlay(epoch)
     return true
   end
   self._firstPlayRequested[epoch] = true
-  coordinator.session:recordFirstPlay("first-play")
+  coordinator:recordFirstPlay()
   return true
 end
 
@@ -731,11 +730,11 @@ function CacheService:update()
     now = host.timer.getTime()
   end
   coordinator:update(now, self._loading[epoch] == true)
-  local status = coordinator.session:status()
-  if status ~= nil and status.state == "failed" then
+  if coordinator:state() == "failed" then
     self._failure = "native production session failed"
-    if status.error ~= nil then
-      local message = status.error.message or status.error.code
+    local error = coordinator:terminalError()
+    if error ~= nil then
+      local message = error.message or error.code
       if message ~= nil then
         self._failure = "native production session failed: " .. tostring(message)
       end

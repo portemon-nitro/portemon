@@ -5,9 +5,14 @@
 -- and a read-only coordinator hydrates the same snapshot while refusing
 -- demand. Targeted-flush durability is proven against a private root by
 -- cache_builder_test: flushing this suite's source-less heartgold session
--- in-process would overwrite the runner-prepared shared snapshot.
+-- in-process would overwrite the runner-prepared shared snapshot. The
+-- coordinator's own scheduling contracts (declaration order, demand and
+-- promotion, build slicing, discovery adoption, sweep control, debounced
+-- flush) run against a fake native session that mirrors the scheduler's
+-- observable semantics.
 
 local Assert = require("tests.support.Assert")
+local ProductionInventories = require("tests.support.ProductionInventories")
 
 local T = {}
 
@@ -113,8 +118,9 @@ function T.interactive_and_batch_sessions_share_identity_and_fail_demand_without
     Assert.equal(required, near, "stronger urgency promotes the same demand instead of duplicating it")
     local observation = awaitTerminal(interactive, near)
     Assert.equal(observation.state, "failed", "demand without a source never reads ready")
+    local cause = failureText(observation):lower()
     Assert.isTrue(
-      failureText(observation):lower():find("source", 1, true) ~= nil,
+      cause:find("source", 1, true) ~= nil or cause:find("rom", 1, true) ~= nil,
       "the failure carries its causal source error: " .. failureText(observation)
     )
     local statistics = interactive.session:statistics()
@@ -230,838 +236,863 @@ function T.coordinator_requires_the_injected_producer_and_receipt()
   end
 end
 
--- Coordinator bounds below use a recording fake native session and plan:
--- they unit-test this module's own admission/sweep bookkeeping (bounded
--- budgets, buffer retention, causal prerequisite propagation), while the
--- tests above prove the same coordinator against the real native session.
-local function fakeCoordinator(planOverrides)
-  local ProductionSession = requireCoordinator()
-  local submitted = {}
-  local session = {
-    submitted = submitted,
-    lookupState = "missing",
-    lookupMetadata = nil,
-    failedFamilies = {},
-    readyFamilies = {},
-  }
-  function session:status()
-    return { state = "active", source = { state = "not_needed" }, identity = { generationId = "g:fake" } }
+-- The tests below drive the coordinator against a fake native session that
+-- mirrors the scheduler's observable contract: declarations are validated
+-- against the graph, a committed or failed root settles once, builds are
+-- handed out once, strongest urgency first, and `finalize` ends a build.
+local URGENCY = { required = 0, near = 1, sweep = 2 }
+
+local function refKey(ref)
+  local fields = {}
+  for field in pairs(ref.selector) do
+    fields[#fields + 1] = field
   end
-  function session:store()
+  table.sort(fields)
+  local parts = { ref.family }
+  for _, field in ipairs(fields) do
+    parts[#parts + 1] = field .. "=" .. tostring(ref.selector[field])
+  end
+  return table.concat(parts, "|")
+end
+
+local function newFakeNative(options)
+  options = options or {}
+  local fake = {
+    nodes = {},
+    order = {},
+    declareCalls = {},
+    demands = {},
+    sweepModes = {},
+    flushCalls = 0,
+    retired = 0,
+    sealed = options.restored == true,
+    graph = options.restored == true,
+    urgency = {},
+    committedValues = {},
+    failed = {},
+    settledSent = {},
+    pendingSettle = {},
+    handedOut = {},
+    builds = {},
+    finalized = {},
+    failBuilds = {},
+    literalCalls = 0,
+    snapshot = options.snapshot or { state = "clean", revision = 0 },
+    sweepState = { settled = false },
+    source = options.source or { state = "not_needed" },
+    identityReported = false,
+    pollCalls = 0,
+    lastMaxBuilds = nil,
+    sealCalls = 0,
+  }
+  local function node(ref)
+    return fake.nodes[refKey(ref)]
+  end
+  function fake:declare(jobs)
+    if self.sealed then
+      error("CONFLICT: the job graph is sealed", 0)
+    end
+    local local_ = {}
+    for _, job in ipairs(jobs) do
+      local key = refKey(job)
+      for _, dependency in ipairs(job.depends) do
+        assert(
+          self.nodes[refKey(dependency)] ~= nil or local_[refKey(dependency)] ~= nil,
+          key .. " depends on an undeclared job " .. refKey(dependency)
+        )
+      end
+      local_[key] = job
+    end
+    for _, job in ipairs(jobs) do
+      local key = refKey(job)
+      if self.nodes[key] == nil then
+        self.nodes[key] = { ref = { family = job.family, selector = job.selector }, job = job }
+        self.order[#self.order + 1] = key
+      end
+    end
+    self.declareCalls[#self.declareCalls + 1] = #jobs
+  end
+  function fake:sealScopes(scopes)
+    assert(not self.sealed, "second seal")
+    for _, ref in ipairs(scopes.complete) do
+      assert(node(ref) ~= nil, "scope root is undeclared: " .. refKey(ref))
+    end
+    self.sealed = true
+    self.graph = true
+    self.sealCalls = self.sealCalls + 1
+    self.scopes = scopes
+  end
+  function fake:demand(roots, urgency)
+    for _, ref in ipairs(roots) do
+      local entry = assert(node(ref), "demand of an undeclared job " .. refKey(ref))
+      local key = refKey(ref)
+      local rank = URGENCY[urgency]
+      if self.urgency[key] == nil or rank < self.urgency[key] then
+        self.urgency[key] = rank
+      end
+      self.demands[#self.demands + 1] = { key = key, urgency = urgency }
+      if self.committedValues[key] ~= nil or self.failed[key] ~= nil then
+        self.pendingSettle[key] = true
+      end
+      entry.demanded = true
+    end
+  end
+  function fake:setSweep(mode)
+    self.sweepModes[#self.sweepModes + 1] = mode
+  end
+  -- Commit a leaf (non-finalizer) job with its projected result.
+  function fake:commit(ref, value)
+    local key = refKey(ref)
+    assert(self.nodes[key] ~= nil, "commit of an undeclared job " .. key)
+    self.committedValues[key] = { value = value }
+    if self.urgency[key] ~= nil then
+      self.pendingSettle[key] = true
+    end
+  end
+  function fake:failJob(ref, message)
+    local key = refKey(ref)
+    self.failed[key] = message
+    if self.urgency[key] ~= nil then
+      self.pendingSettle[key] = true
+    end
+    for dependentKey, entry in pairs(self.nodes) do
+      for _, dependency in ipairs(entry.job.depends) do
+        if refKey(dependency) == key then
+          self.failed[dependentKey] = self.failed[dependentKey] or message
+          if self.urgency[dependentKey] ~= nil then
+            self.pendingSettle[dependentKey] = true
+          end
+        end
+      end
+    end
+  end
+  function fake:_depsCommitted(entry)
+    for _, dependency in ipairs(entry.job.depends) do
+      if self.committedValues[refKey(dependency)] == nil then
+        return false
+      end
+    end
+    return true
+  end
+  function fake:poll(maxBuilds)
+    self.pollCalls = self.pollCalls + 1
+    self.lastMaxBuilds = maxBuilds
+    local poll = {
+      state = options.state or "active",
+      error = options.state == "failed" and { code = "TERMINAL", message = "session boom" } or nil,
+      graph = self.graph,
+      sealed = self.sealed,
+      complete = "pending",
+      sweep = self.sweepState,
+      snapshot = self.snapshot,
+      source = self.source,
+    }
+    if not self.identityReported then
+      self.identityReported = true
+      poll.identity = { generationId = "g:fake", producerId = "p:fake" }
+    end
+    local settled = {}
+    local keys = {}
+    for key in pairs(self.pendingSettle) do
+      keys[#keys + 1] = key
+    end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+      self.pendingSettle[key] = nil
+      local entry = self.nodes[key]
+      if self.failed[key] ~= nil then
+        settled[#settled + 1] = {
+          family = entry.ref.family,
+          selector = entry.ref.selector,
+          state = "failed",
+          error = self.failed[key],
+        }
+      else
+        settled[#settled + 1] = { family = entry.ref.family, selector = entry.ref.selector, state = "ready" }
+      end
+    end
+    poll.settled = settled
+    -- Finalizer jobs whose dependencies are committed and that someone wants.
+    local wanted = {}
+    for _, key in ipairs(self.order) do
+      local entry = self.nodes[key]
+      if
+        entry.job.finalizer
+        and self.urgency[key] ~= nil
+        and not self.handedOut[key]
+        and self.committedValues[key] == nil
+        and self.failed[key] == nil
+        and self:_depsCommitted(entry)
+      then
+        wanted[#wanted + 1] = key
+      end
+    end
+    table.sort(wanted, function(left, right)
+      if self.urgency[left] ~= self.urgency[right] then
+        return self.urgency[left] < self.urgency[right]
+      end
+      return left < right
+    end)
+    local builds = {}
+    for index = 1, math.min(maxBuilds, #wanted) do
+      local key = wanted[index]
+      self.handedOut[key] = true
+      builds[#builds + 1] = { family = self.nodes[key].ref.family, selector = self.nodes[key].ref.selector }
+    end
+    if #builds > 0 then
+      poll.builds = builds
+    end
+    return poll
+  end
+  function fake:finalize(ref, payload)
+    local key = refKey(ref)
+    assert(self.handedOut[key], "CONFLICT: finalize was not requested for this job")
+    self.finalized[#self.finalized + 1] = { key = key, payload = payload }
+    self:commit(ref, {})
+  end
+  function fake:failBuild(ref, message)
+    local key = refKey(ref)
+    assert(self.handedOut[key], "CONFLICT: failBuild needs a build that poll handed out")
+    self.failBuilds[#self.failBuilds + 1] = { key = key, message = message }
+    self:failJob(ref, { code = "TERMINAL", message = message })
+  end
+  function fake:failures()
+    local failures = {}
+    for _, key in ipairs(self.order) do
+      if self.failed[key] ~= nil then
+        failures[#failures + 1] = {
+          family = self.nodes[key].ref.family,
+          selector = self.nodes[key].ref.selector,
+          error = self.failed[key],
+        }
+      end
+    end
+    return failures
+  end
+  function fake:result(ref)
+    local committed = self.committedValues[refKey(ref)]
+    if committed == nil then
+      return nil
+    end
+    local value = committed.value
+    local handle = {}
+    function handle:get(path)
+      local current = value
+      for _, key in ipairs(path or {}) do
+        if type(current) ~= "table" then
+          return nil
+        end
+        current = current[key]
+      end
+      return current
+    end
+    function handle:count()
+      return #value
+    end
+    function handle:leaf()
+      return { leaf = true }
+    end
+    return handle
+  end
+  function fake:literal(value, maxNodes)
+    self.literalCalls = self.literalCalls + 1
+    local count = 0
+    local function walk(current)
+      count = count + 1
+      if count > maxNodes then
+        return false
+      end
+      if type(current) == "table" and not current.literal then
+        for _, child in pairs(current) do
+          if not walk(child) then
+            return false
+          end
+        end
+      end
+      return true
+    end
+    if not walk(value) then
+      return nil
+    end
+    return { literal = true, nodes = count }
+  end
+  function fake:lookup(_)
+    return { state = "missing" }
+  end
+  function fake:store()
     return nil
   end
-  function session:lookup(ref)
-    local state = self.lookupState
-    if self.lookupReadyFamilies ~= nil then
-      state = self.lookupReadyFamilies[ref.family] and "ready" or "missing"
-    end
-    local result = { state = state }
-    if state == "ready" then
-      result.metadata = self.lookupMetadata
-    end
-    return result
+  function fake:status()
+    return { state = "active" }
   end
-  function session:committed(ref)
-    return self:lookup(ref).state == "ready"
+  function fake:snapshotStatus()
+    return self.snapshot
   end
-  function session:request(plan, urgency)
-    submitted[#submitted + 1] = { plan = plan, urgency = urgency }
-    local families = {}
-    for _, root in ipairs(plan.roots) do
-      families[#families + 1] = root.family
-    end
-    return { families = families, family = families[1] }
+  function fake:flush()
+    self.flushCalls = self.flushCalls + 1
+    return nil
   end
-  function session:observe(ticket)
-    for _, family in ipairs(ticket.families or { ticket.family }) do
-      if self.failedFamilies[family] then
-        return { state = "failed", error = { code = "PREREQUISITE_FAILED", message = "prerequisite boom" } }
-      end
-    end
-    for _, family in ipairs(ticket.families or { ticket.family }) do
-      if not self.readyFamilies[family] then
-        return { state = "pending" }
-      end
-    end
-    return { state = "ready" }
+  function fake:recordFirstPlay(name)
+    assert(self.sealed, "INVALID_INPUT: session scopes are not sealed")
+    self.firstPlay = (self.firstPlay or 0) + 1
+    self.firstPlayName = name
   end
-  local plan = { adopted = { ["source-plan"] = {}, ["mon-layout"] = {} } }
-  function plan:reference(family, selector)
-    return { family = family, selector = selector or {} }
+  function fake:setLoading() end
+  function fake:checkBootSource() end
+  function fake:retire()
+    self.retired = self.retired + 1
+    return "barrier"
   end
-  plan._committed = {}
-  function plan:adoptCommitted(ref)
-    self._committed[ref.family] = true
-    return true
-  end
-  function plan:hasAdoptedResult(ref)
-    return self._committed[ref.family] == true
-  end
-  function plan:dropFinalizeCache(_) end
-  function plan:request(family, selector)
-    if self.requestImpl ~= nil then
-      return self.requestImpl(family, selector)
-    end
-    local ref = { family = family, selector = selector or {} }
-    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-  end
-  function plan:scopes()
-    return nil, { { family = "source-plan", selector = {} }, { family = "mon-layout", selector = {} } }
-  end
-  for key, value in pairs(planOverrides or {}) do
-    plan[key] = value
-  end
-  local coordinator = setmetatable({
-    session = session,
-    plan = plan,
-    _closed = false,
-    _readOnly = false,
-    _requests = {},
-    _pending = {},
-    _roots = {},
-    _settledCount = 0,
-    _sweepFailure = nil,
-    _now = nil,
-    _scopesSealed = true,
-    _scopes = { milestones = {}, complete = {} },
-    _sweepEnabled = false,
-    _composites = {},
-    _sweepBuffer = {},
-    _sweepExhausted = false,
-    _lastForegroundAt = 0,
-    _reader = nil,
-    _resident = nil,
-  }, ProductionSession)
-  return coordinator, session, plan
+  return fake
 end
 
-function T.batch_sessions_never_flush_periodically()
-  local coordinator, session = fakeCoordinator()
-  coordinator._mode = "batch"
-  local flushCalls = 0
-  function session:snapshotStatus()
-    return { state = "dirty", revision = 1 }
-  end
-  function session:flush()
-    flushCalls = flushCalls + 1
-    return 1
-  end
-  coordinator:update(1000, false)
-  coordinator:update(1010, false)
-  coordinator:update(1020, false)
-  Assert.equal(flushCalls, 0, "batch sessions leave snapshot writes to the explicit batch flush")
-end
-
-function T.interactive_sessions_flush_periodically_when_dirty()
-  local coordinator, session = fakeCoordinator()
-  coordinator._mode = "interactive"
-  local flushCalls = 0
-  function session:snapshotStatus()
-    return { state = "dirty", revision = 1 }
-  end
-  function session:flush()
-    flushCalls = flushCalls + 1
-    return 1
-  end
-  coordinator:update(1000, false)
-  coordinator:update(1010, false)
-  Assert.isTrue(flushCalls > 0, "interactive sessions debounce-flush dirty revisions")
-end
-
-function T.sweep_submits_roots_beyond_the_reorder_window_once_each_until_exhaustion()
-  local rootCount = 20
-  local cursor = 0
-  local coordinator, session = fakeCoordinator({
-    nextSweep = function(_)
-      cursor = cursor + 1
-      if cursor > rootCount then
-        return nil, "done"
-      end
-      return { family = "sweepfam", selector = { n = cursor } }, "pending"
-    end,
-  })
-  coordinator:enableSweep()
-  for _ = 1, 10 do
-    coordinator:update(1000, false)
-  end
-  Assert.isTrue(coordinator._sweepExhausted, "the sweep terminates when the plan cursor is exhausted")
-  Assert.equal(#coordinator._sweepBuffer, 0, "no sweep lookahead remains after exhaustion")
-  Assert.equal(#session.submitted, rootCount, "every sweep root beyond the first window was eventually submitted")
-  for index, submission in ipairs(session.submitted) do
-    Assert.equal(submission.plan.roots[1].selector.n, index, "sweep roots submit once each in plan order")
-    Assert.equal(submission.urgency, "sweep", "sweep roots submit at sweep urgency")
-  end
-end
-
-function T.settled_roots_drop_tickets_and_leave_the_active_poll_set()
-  local coordinator, session = fakeCoordinator()
-  session.readyFamilies["fam"] = true
-  coordinator:request("fam", { n = 1 }, "required")
-  coordinator:update(1000, false)
-  coordinator:update(1001, false)
-  local found
-  for _, state in pairs(coordinator._roots) do
-    found = state
-  end
-  Assert.isTrue(found ~= nil and found.done, "the root settles done once its ticket reports ready")
-  Assert.isNil(found.rootTicket, "a settled root drops its native ticket handle")
-  Assert.equal(#found.tickets, 0, "a settled root drops its ticket list")
-  Assert.isNil(coordinator._activeRoots[found.key], "a settled root leaves the active poll set")
-end
-
-function T.sweep_in_flight_is_capped_by_settlement_not_submission()
-  local rootCount = 200
-  local cursor = 0
-  local coordinator, session = fakeCoordinator({
-    nextSweep = function(_)
-      cursor = cursor + 1
-      if cursor > rootCount then
-        return nil, "done"
-      end
-      return { family = "sweepfam", selector = { n = cursor } }, "pending"
-    end,
-  })
-  coordinator:enableSweep()
-  for _ = 1, 30 do
-    coordinator:update(1000, false)
-  end
-  Assert.isTrue(#session.submitted <= 64, "unsettled sweep submissions stay within the lookahead cap")
-  Assert.equal(coordinator._sweepInFlightCount, #session.submitted, "every submission holds an in-flight slot")
-  session.readyFamilies["sweepfam"] = true
-  for _ = 1, 40 do
-    coordinator:update(1001, false)
-  end
-  Assert.isTrue(#session.submitted > 64, "settled sweep roots release their slots for later roots")
-end
-
--- Pending-handle visits are budgeted separately from expansions,
--- and rotation is fair within an urgency class: a pass whose first
--- handles only hit re-expansion backoff stops after the visit bound,
--- but the next pass rotates to handles the first pass never reached
--- instead of re-visiting the same backed-off prefix forever.
-function T.pending_handle_visits_are_bounded_when_expansions_back_off()
-  local expansions = 0
-  local attempted = {}
-  local coordinator = fakeCoordinator({
-    requestImpl = function(family, selector)
-      expansions = expansions + 1
-      attempted[selector.n] = true
-      local ref = { family = family, selector = selector or {} }
-      -- Empty jobs keep every handle pending (attempted but never
-      -- submitted), so each pass backoff-stamps exactly the handles
-      -- it visited and rotation must carry later passes onward.
-      return { roots = { ref }, jobs = {} }
-    end,
-  })
-  for n = 1, 40 do
-    coordinator:request("fam", { n = n }, "required")
-  end
-  coordinator:update(1000, false)
-  Assert.equal(expansions, 8, "the first pass expands only the ordinary admission budget")
-  expansions = 0
-  coordinator:update(1000.1, false)
-  Assert.equal(expansions, 8, "the second pass rotates to the next handles within the visit bound")
-  for pass = 3, 5 do
-    coordinator:update(1000 + (pass - 1) * 0.1, false)
-  end
-  local distinct = 0
-  for _ in pairs(attempted) do
-    distinct = distinct + 1
-  end
-  Assert.equal(distinct, 40, "fair rotation eventually visits every pending handle")
-end
-
--- Urgency beats queue position: stuck near handles (backoff, empty
--- expansions) must not starve a fresh required handle behind them,
--- and promoting an already-queued near handle to required moves it
--- to the front of the required class immediately.
-function T.required_work_is_not_starved_by_stuck_near_handles()
-  local flags = { promoted = false }
-  local expansions = 0
-  local coordinator, session = fakeCoordinator({
-    requestImpl = function(family, selector)
-      expansions = expansions + 1
-      local ref = { family = family, selector = selector or {} }
-      local admitted = selector.n == 100 or (selector.n == 1 and flags.promoted)
-      if not admitted then
-        return { roots = { ref }, jobs = {} }
-      end
-      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-    end,
-  })
-  local stuck = {}
-  for n = 1, 12 do
-    stuck[n] = coordinator:request("fam", { n = n }, "near")
-  end
-  coordinator:update(1000, false)
-  Assert.equal(expansions, 8, "the first pass is bounded by the ordinary visit budget")
-  local fresh = coordinator:request("fam", { n = 100 }, "required")
-  local promoted = coordinator:request("fam", { n = 1 }, "required")
-  Assert.equal(promoted, stuck[1], "promotion upgrades the queued handle instead of duplicating it")
-  flags.promoted = true
-  expansions = 0
-  coordinator:update(1000.1, false)
-  Assert.isTrue(fresh.admitted, "fresh required work admits ahead of the stuck near prefix")
-  Assert.isTrue(expansions <= 8, "the pass stays within the visit bound")
-  local sawRequired = false
-  for _, submission in ipairs(session.submitted) do
-    if submission.urgency == "required" and submission.plan.roots[1].selector.n == 100 then
-      sawRequired = true
-    end
-  end
-  Assert.isTrue(sawRequired, "the required handle reached the native session at required urgency")
-  coordinator:update(1000.3, false)
-  Assert.isTrue(promoted.admitted, "the promoted handle admits once its backoff expires")
-end
-
--- Leftover expansion budget is not sweep budget while required or
--- near work is still waiting for admission.
-function T.sweep_waits_while_required_work_is_pending()
-  local coordinator, session = fakeCoordinator({
-    nextSweep = function(_)
-      return { family = "fam", selector = { n = 555 } }, "pending"
-    end,
-    requestImpl = function(family, selector)
-      local ref = { family = family, selector = selector or {} }
-      if selector.n == 555 then
-        return { roots = { ref }, jobs = { { family = family, selector = selector, depends = {} } } }
-      end
-      return { roots = { ref }, jobs = {} }
-    end,
-  })
-  coordinator:enableSweep()
-  for n = 1, 8 do
-    coordinator:request("fam", { n = n }, "required")
-  end
-  coordinator:update(1000, false)
-  coordinator:update(1000.1, false)
-  Assert.equal(#session.submitted, 0, "the sweep spends no leftover budget ahead of waiting required work")
-end
-
-function T.ordinary_admission_is_bounded_per_update_and_loading_raises_the_bound()
-  local coordinator, session = fakeCoordinator()
-  local handles = {}
-  for n = 1, 12 do
-    handles[n] = coordinator:request("fam", { n = n }, "required")
-  end
-  coordinator:update(1000, false)
-  local admitted = 0
-  for _, handle in ipairs(handles) do
-    if handle.admitted then
-      admitted = admitted + 1
-    end
-  end
-  Assert.equal(admitted, 8, "ordinary admission admits at most the bounded budget per update")
-  Assert.equal(#session.submitted, 8, "only the admitted handles reached the native session")
-  coordinator:update(1001, true)
-  admitted = 0
-  for _, handle in ipairs(handles) do
-    if handle.admitted then
-      admitted = admitted + 1
-    end
-  end
-  Assert.equal(admitted, 12, "the remaining demand admits on the next bounded pass")
-  Assert.equal(#session.submitted, 12, "every admitted handle submitted exactly its own job")
-end
-
-function T.prerequisite_failure_fails_the_dependent_handle_with_its_cause()
-  local coordinator, session = fakeCoordinator({
-    requestImpl = function(family, selector)
-      if family == "mainfam" then
-        return nil, { { family = "prereq", selector = {} } }
-      end
-      local ref = { family = family, selector = selector or {} }
-      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-    end,
-  })
-  session.failedFamilies.prereq = true
-  local handle = coordinator:request("mainfam", { n = 1 }, "required")
-  coordinator:update(1000, false)
-  coordinator:update(1001, false)
-  local observation = coordinator:observe(handle)
-  Assert.equal(observation.state, "failed", "a failed prerequisite fails its dependent instead of pending forever")
-  Assert.isTrue(
-    failureText(observation):find("prerequisite boom", 1, true) ~= nil,
-    "the dependent carries the causal prerequisite failure: " .. failureText(observation)
-  )
-end
-
--- Adopting a committed result records presence through the cheap
--- committed check; the projection is fetched fresh per read. Discovery
--- inventories fold in through a lookup and the first adoption wins.
-function T.adoption_records_presence_and_fetches_fresh_results()
-  local ProductionPlan = require("romdump.src.build.ProductionPlan")
-  local coordinator, session = fakeCoordinator()
-  coordinator.plan = ProductionPlan.create("heartgold")
-  local plan = coordinator.plan
-  local lookups = 0
-  local fetches = 0
-  session.lookupState = "ready"
-  function session:committed(_)
-    return true
-  end
-  local lookup = session.lookup
-  function session:lookup(ref)
-    lookups = lookups + 1
-    return lookup(self, ref)
-  end
-  plan._payloadFetcher = function(_)
-    fetches = fetches + 1
-    return { coverage = 1, rows = { { id = 7 } } }
-  end
-  local leaves = {}
-  plan._leafFetcher = function(jobRef, path)
-    leaves[#leaves + 1] = { family = jobRef.family, path = path }
-    return "leaf"
-  end
-  local ref = plan:reference("script-summary", {})
-  Assert.isNil(plan:adoptedResult(ref), "an unadopted result reads absent")
-  Assert.isNil(plan:adoptedField(ref, { "coverage" }), "an unadopted result has no fields")
-  Assert.throws(function()
-    plan:leafValue(ref, { "rows" })
-  end, "an unadopted result cannot be referenced")
-  Assert.isTrue(coordinator:_adopt(ref), "a committed result adopts")
-  Assert.isTrue(coordinator:_adopt(ref), "re-adoption is idempotent")
-  Assert.equal(lookups, 0, "result adoption never looks up the projection")
-  local first, second = plan:adoptedResult(ref), plan:adoptedResult(ref)
-  Assert.equal(fetches, 2, "every read fetches the committed projection")
-  Assert.isTrue(first ~= second, "each read returns a table the caller owns")
-  Assert.equal(first.coverage, 1)
-  Assert.equal(plan:adoptedField(ref, { "coverage" }), 1)
-  Assert.equal(plan:adoptedField(ref, { "rows", 1, "id" }), 7)
-  Assert.isNil(plan:adoptedField(ref, { "rows", 2, "id" }), "a path that leaves the result reads absent")
-  Assert.equal(plan:leafValue(ref, { "rows" }), "leaf")
-  Assert.equal(leaves[1].family, "script-summary")
-  Assert.equal(leaves[1].path[1], "rows")
-
-  local inventoryRef = plan:reference("source-plan")
-  session.lookupMetadata = { mapIds = { 1 } }
-  Assert.isTrue(coordinator:_adopt(inventoryRef), "a discovery inventory adopts through its lookup")
-  local adopted = plan.adopted["source-plan"]
-  session.lookupMetadata = { mapIds = { 2 } }
-  Assert.isTrue(coordinator:_adopt(inventoryRef), "a repeated inventory adoption is accepted")
-  Assert.isTrue(plan.adopted["source-plan"] == adopted, "the first inventory adoption wins")
-end
-
-function T.request_before_discovery_settles_stays_pending_then_fails_with_its_cause()
+local function fakeCoordinator(options)
+  options = options or {}
   local ProductionSession = requireCoordinator()
   local runtime = require("portemon.runtime")
-  local producer = runtime.newProducer()
+  local fake = newFakeNative(options)
+  local producer = {
+    select = function()
+      return fake
+    end,
+  }
+  local coordinator = assert(ProductionSession.new({
+    producer = producer,
+    receipt = receipt(runtime),
+    versionId = "heartgold",
+    mode = options.mode or "interactive",
+    binding = nil,
+    readOnly = options.readOnly,
+  }))
+  return coordinator, fake
+end
+
+local function discoveryFixture()
+  return {
+    ["source-plan"] = ProductionInventories.sourcePlan(),
+    ["mon-layout"] = ProductionInventories.monLayout(),
+  }
+end
+
+local function pump(coordinator, rounds, now)
+  now = now or 1000
+  for step = 1, rounds do
+    coordinator:update(now + step * 0.001, false)
+  end
+end
+
+local function commitClosure(fake, coordinator, ref, values)
+  -- Commit every non-finalizer job in the closure of `ref`.
+  local visited = {}
+  local function visit(key)
+    if visited[key] then
+      return
+    end
+    visited[key] = true
+    local entry = fake.nodes[key]
+    for _, dependency in ipairs(entry.job.depends) do
+      visit(refKey(dependency))
+    end
+    if not entry.job.finalizer then
+      fake:commit(entry.ref, (values or {})[key] or {})
+    end
+  end
+  visit(refKey(coordinator.plan:reference(ref.family, ref.selector)))
+end
+
+function T.a_leafless_root_is_declared_demanded_built_and_settles_once()
+  local coordinator, fake = fakeCoordinator()
+  local handle = coordinator:request("spawns", {}, "required")
+  Assert.equal(coordinator:observe(handle).state, "pending", "nothing is native before the first poll")
+  pump(coordinator, 3)
+  Assert.equal(#fake.declareCalls, 1, "the closure is declared in one call")
+  Assert.equal(fake.demands[1].key, "spawns", "the root is demanded after its closure is declared")
+  Assert.equal(fake.demands[1].urgency, "required", "the demand carries the request urgency")
+  Assert.equal(#fake.finalized, 1, "the handed-out build is finalized")
+  Assert.equal(#fake.finalized[1].payload.records > 0, true, "the finalize payload carries records")
+  Assert.equal(coordinator:observe(handle).state, "ready", "a committed root reads ready")
+  local demands = #fake.demands
+  pump(coordinator, 3)
+  Assert.equal(#fake.finalized, 1, "a build is handed out and finalized exactly once")
+  Assert.equal(#fake.demands, demands, "a settled root is never demanded again")
+  coordinator:close()
+end
+
+function T.stronger_urgency_promotes_the_same_handle_and_weaker_is_ignored()
+  local coordinator, fake = fakeCoordinator()
+  local near = coordinator:request("spawns", {}, "near")
+  pump(coordinator, 1)
+  local required = coordinator:request("spawns", {}, "required")
+  Assert.equal(required, near, "the same demand is promoted, not duplicated")
+  local weaker = coordinator:request("spawns", {}, "sweep")
+  Assert.equal(weaker, near, "a weaker request shares the handle")
+  pump(coordinator, 1)
+  local urgencies = {}
+  for _, demand in ipairs(fake.demands) do
+    urgencies[#urgencies + 1] = demand.urgency
+  end
+  Assert.deepEqual(urgencies, { "near", "required" }, "each strictly stronger urgency is demanded once")
+  coordinator:close()
+end
+
+function T.a_build_that_raises_fails_its_root_with_the_cause_and_the_queue_continues()
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  local original = PlanFinalizers.builders["spawns"]
+  PlanFinalizers.builders["spawns"] = function()
+    error("builder boom", 0)
+  end
   local ok, err = pcall(function()
-    local coordinator = assert(ProductionSession.new({
-      producer = producer,
-      receipt = receipt(runtime),
-      versionId = "heartgold",
-      mode = "interactive",
-      binding = nil,
-    }))
-    local handle = coordinator:request("milestone", "bootstrap", "required")
-    Assert.equal(
-      coordinator:observe(handle).state,
-      "pending",
-      "demand registered before discovery settles reads pending, never ready"
-    )
-    local observation = awaitTerminal(coordinator, handle)
-    Assert.equal(observation.state, "failed", "missing discovery plus no source settles as a causal failure")
-    Assert.isTrue(
-      failureText(observation):lower():find("source", 1, true) ~= nil,
-      "the delayed failure carries its source cause: " .. failureText(observation)
-    )
+    local coordinator, fake = fakeCoordinator()
+    local failing = coordinator:request("spawns", {}, "required")
+    local healthy = coordinator:request("field-weather", {}, "required")
+    pump(coordinator, 6)
+    Assert.equal(#fake.failBuilds, 1, "the failed build is reported to the native session once")
+    Assert.isTrue(fake.failBuilds[1].message:find("builder boom", 1, true) ~= nil, "failBuild carries the cause")
+    local observation = coordinator:observe(failing)
+    Assert.equal(observation.state, "failed", "the root fails")
+    Assert.isTrue(failureText(observation):find("builder boom", 1, true) ~= nil, "the failure carries its cause")
+    Assert.equal(coordinator:observe(healthy).state, "ready", "an unrelated build still lands")
+    local failed = coordinator:failedRoots()
+    Assert.equal(#failed, 1, "failed roots list the failure")
+    Assert.equal(failed[1].family, "spawns", "failed roots name the family")
     coordinator:close()
   end)
-  producer:shutdown()
+  PlanFinalizers.builders["spawns"] = original
   if not ok then
     error(err, 0)
   end
 end
 
-function T.nested_marker_root_settles_through_its_own_continuation()
-  local coordinator, session, plan = fakeCoordinator()
-  plan.requestImpl = function(family, selector)
-    local ref = { family = family, selector = selector or {} }
-    if family == "outer" then
-      local innerJob = plan._committed.inner
-          and {
-            family = "inner",
-            selector = {},
-            depends = { { family = "leaf", selector = {} } },
-            finalize = { marker = true },
-          }
-        or { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, bundleMarker = true }
-      return {
-        roots = { ref },
-        jobs = {
-          innerJob,
-          {
-            family = "outer",
-            selector = {},
-            depends = { { family = "inner", selector = {} } },
-            finalize = { marker = true },
-          },
-        },
-      }
+function T.builds_are_time_sliced_across_updates_and_batch_runs_them_to_completion()
+  local Checkpoint = require("romdump.src.build.Checkpoint")
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  local original = PlanFinalizers.builders["spawns"]
+  local steps = 0
+  PlanFinalizers.builders["spawns"] = function()
+    for _ = 1, 50 do
+      steps = steps + 1
+      Checkpoint.here()
     end
-    if family == "inner" and not plan._committed.leaf then
-      return nil, { { family = "leaf", selector = {} } }
-    end
-    local depends = family == "inner" and { { family = "leaf", selector = {} } } or {}
-    local job = { family = family, selector = selector or {}, depends = depends }
-    if family == "inner" then
-      job.finalize = { marker = true }
-    end
-    return { roots = { ref }, jobs = { job } }
+    return { records = {}, references = {} }
   end
-  session.lookupReadyFamilies = {}
-  local handle = coordinator:request("outer", {}, "required")
-  coordinator:update(1000, false)
-  Assert.equal(
-    coordinator:observe(handle).state,
-    "pending",
-    "the outer root waits while its nested bundle is unresolved"
-  )
-  local leafSubmitted = false
-  for _, submission in ipairs(session.submitted) do
-    for _, job in ipairs(submission.plan.jobs) do
-      if job.family == "leaf" then
-        leafSubmitted = true
-      end
-      Assert.isNil(job.bundleMarker, "a marker pseudo-job never reaches the native session")
+  local ok, err = pcall(function()
+    local WorkQueue = require("romdump.src.build.WorkQueue")
+    local clock = 0
+    local function tick()
+      clock = clock + 0.001
+      return clock
     end
-  end
-  Assert.isTrue(leafSubmitted, "the nested bundle's leaf enrolls as its own prerequisite")
-  session.readyFamilies.leaf = true
-  session.lookupReadyFamilies.leaf = true
-  coordinator:update(1001, false)
-  local innerSubmitted = false
-  for _, submission in ipairs(session.submitted) do
-    for _, job in ipairs(submission.plan.jobs) do
-      if job.family == "inner" and job.finalize ~= nil then
-        innerSubmitted = true
-      end
+    local interactive, interactiveFake = fakeCoordinator()
+    interactive._queue = WorkQueue.new(tick)
+    interactive:request("spawns", {}, "required")
+    interactive:update(1, false)
+    interactive:update(1.001, false)
+    Assert.isTrue(steps > 0 and steps < 50, "an ordinary update stops a build at its slice budget")
+    Assert.equal(#interactiveFake.finalized, 0, "a suspended build has not finalized")
+    for round = 1, 100 do
+      interactive:update(1.002 + round * 0.001, false)
     end
+    Assert.equal(steps, 50, "the build resumes across updates until it completes")
+    Assert.equal(#interactiveFake.finalized, 1, "the build finalizes once it completes")
+    interactive:close()
+
+    steps = 0
+    local batch, batchFake = fakeCoordinator({ mode = "batch" })
+    batch:request("spawns", {}, "required")
+    batch:update(1, true)
+    batch:update(1.001, true)
+    Assert.equal(steps, 50, "a batch update runs queued work to completion")
+    Assert.equal(#batchFake.finalized, 1, "the batch build finalized in one update")
+    batch:close()
+  end)
+  PlanFinalizers.builders["spawns"] = original
+  if not ok then
+    error(err, 0)
   end
-  Assert.isTrue(innerSubmitted, "the nested finalizer submits once its leaf commits")
-  session.readyFamilies.inner = true
-  session.lookupReadyFamilies.inner = true
-  coordinator:update(1002, false)
-  Assert.isTrue(handle.admitted, "the outer root submits after its nested bundle commits")
-  session.readyFamilies.outer = true
-  coordinator:update(1003, false)
-  Assert.equal(
-    coordinator:observe(handle).state,
-    "ready",
-    "the outer root settles ready through the nested continuation"
-  )
 end
 
-function T.restored_nested_bundle_satisfies_outer_root_without_leaf_adoption()
-  local coordinator, session, plan = fakeCoordinator()
-  -- Restored snapshot: the inner bundle and its leaf are committed
-  -- natively, but the plan has not adopted the leaf results, so the
-  -- outer expansion still emits the inner bundle as a marker job.
-  plan._committed.inner = true
-  plan._committed.leaf = true
-  plan.requestImpl = function(family, selector)
-    local ref = { family = family, selector = selector or {} }
-    if family == "outer" then
-      return {
-        roots = { ref },
-        jobs = {
-          { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, bundleMarker = true },
-          {
-            family = "outer",
-            selector = {},
-            depends = { { family = "inner", selector = {} } },
-            finalize = { marker = true },
-          },
-        },
-      }
+function T.oversized_record_values_are_converted_to_literals_in_pieces()
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  local original = PlanFinalizers.builders["spawns"]
+  local big = {}
+  for index = 1, 30 do
+    local row = {}
+    for column = 1, 1000 do
+      row[column] = column
     end
-    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+    big[index] = row
   end
-  session.lookupReadyFamilies = { inner = true, leaf = true }
-  local handle = coordinator:request("outer", {}, "required")
-  coordinator:update(1000, false)
-  Assert.isTrue(handle.admitted, "a restored nested bundle satisfies the outer root without re-adoption")
-  for _, submission in ipairs(session.submitted) do
-    for _, job in ipairs(submission.plan.jobs) do
-      Assert.isNil(job.bundleMarker, "the satisfied marker never reaches the native session")
-      Assert.isTrue(job.family ~= "inner", "a committed nested bundle is not resubmitted")
-    end
+  PlanFinalizers.builders["spawns"] = function()
+    return {
+      records = { { role = "index", kind = "lua", value = big }, { role = "scalar", kind = "lua", value = 1 } },
+      references = {},
+    }
   end
-  session.readyFamilies.outer = true
-  coordinator:update(1001, false)
-  Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready against the restored bundle")
+  local ok, err = pcall(function()
+    local coordinator, fake = fakeCoordinator({ mode = "batch" })
+    coordinator:request("spawns", {}, "required")
+    pump(coordinator, 3, 1)
+    Assert.equal(#fake.finalized, 1, "the build finalized")
+    local records = fake.finalized[1].payload.records
+    Assert.isTrue(fake.literalCalls > 1, "a value over the node budget is converted in several calls")
+    Assert.isTrue(records[1].value[1].literal == true, "the pieces of the oversized value are literals")
+    Assert.equal(records[2].value, 1, "a scalar value is passed through")
+    coordinator:close()
+  end)
+  PlanFinalizers.builders["spawns"] = original
+  if not ok then
+    error(err, 0)
+  end
 end
 
-function T.required_demand_promotes_a_sweep_submitted_root()
-  local coordinator, session = fakeCoordinator({
-    nextSweep = function(_)
-      return { family = "fam", selector = { n = 1 } }, "pending"
-    end,
-  })
+function T.finalize_reader_hands_a_builder_committed_results_once_per_build()
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  local original = PlanFinalizers.builders["spawns"]
+  local seen = {}
+  PlanFinalizers.builders["spawns"] = function(plan, _, reader)
+    local leaf = plan:reference("field-weather")
+    seen.first = reader.result(leaf)
+    seen.second = reader.field(leaf, { "x" })
+    return { records = {}, references = {} }
+  end
+  local ok, err = pcall(function()
+    local coordinator, fake = fakeCoordinator({ mode = "batch" })
+    fake.committedValues["field-weather"] = { value = { x = 7 } }
+    coordinator.session:declare({ { family = "field-weather", selector = {}, depends = {}, finalizer = true } })
+    coordinator:request("spawns", {}, "required")
+    pump(coordinator, 3, 1)
+    Assert.equal(#fake.finalized, 1, "the build ran")
+    Assert.equal(seen.first.x, 7, "a whole result reads through the committed handle")
+    Assert.equal(seen.second, 7, "a field reads through the same committed handle")
+    coordinator:close()
+  end)
+  PlanFinalizers.builders["spawns"] = original
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.builds_wait_for_dependencies_and_foreground_work_gets_a_wider_build_window()
+  local coordinator, fake = fakeCoordinator()
+  coordinator:request("field-font", {}, "sweep")
+  pump(coordinator, 2)
+  Assert.equal(fake.lastMaxBuilds, 1, "an idle session takes one build at a time")
+  Assert.equal(#fake.finalized, 0, "a finalizer waits for its leaves")
+  coordinator:request("spawns", {}, "required")
+  pump(coordinator, 1, 2000)
+  Assert.isTrue(fake.lastMaxBuilds > 1, "the player's work widens the build window")
+  coordinator:close()
+end
+
+function T.read_only_coordinators_refuse_demand_and_never_flush_or_build()
+  local coordinator, fake = fakeCoordinator({ readOnly = true, snapshot = { state = "dirty", revision = 1 } })
+  Assert.isNil(coordinator:request("spawns", {}, "required"), "a read-only session refuses demand")
   coordinator:enableSweep()
-  coordinator:update(1000, false)
-  local sweepSubmissions = #session.submitted
-  Assert.isTrue(sweepSubmissions > 0, "the sweep submitted the root at sweep urgency")
-  local handle = coordinator:request("fam", { n = 1 }, "required")
-  Assert.notNil(handle, "foreground demand registers against the swept root")
-  coordinator:update(1001, false)
-  local promoted = false
-  for _, submission in ipairs(session.submitted) do
-    if submission.urgency == "required" and #submission.plan.jobs == 0 then
-      for _, root in ipairs(submission.plan.roots) do
-        if root.family == "fam" then
-          promoted = true
-        end
-      end
-    end
-  end
-  Assert.isTrue(promoted, "the new required handle promotes the sweep-submitted root natively")
+  pump(coordinator, 3, 1000)
+  coordinator:update(1100, false)
+  Assert.equal(fake.flushCalls, 0, "a read-only session persists nothing")
+  Assert.equal(#fake.demands, 0, "a read-only session demands nothing")
+  Assert.equal(fake.lastMaxBuilds, 0, "a read-only session takes no builds")
+  coordinator:close()
 end
 
-function T.composite_upgrade_propagates_to_member_and_phase_handles()
-  local coordinator, session = fakeCoordinator()
-  local logical = coordinator:requestLogical(5, "sweep")
-  coordinator:update(1000, false)
-  local mapData = coordinator._requests["map-data|mapId=5"]
-  Assert.notNil(mapData, "logical expansion enrolled its map-data phase handle")
-  Assert.equal(mapData.urgency, "sweep", "phase handles start at the composite urgency")
-  coordinator:requestLogical(5, "required")
-  Assert.equal(logical.urgency, "required", "the composite itself upgrades")
-  Assert.equal(mapData.urgency, "required", "the upgrade propagates to already-enrolled phase handles")
-  coordinator.plan.adopted["source-plan"] = {
-    mapCells = { { mapId = 7, cells = { { matrixMemberId = 3, index = 0 } } } },
-    audioSequences = {},
+function T.read_only_coordinators_adopt_the_inventories_a_snapshot_holds()
+  local coordinator, fake = fakeCoordinator({ readOnly = true })
+  local fixture = discoveryFixture()
+  for name, inventory in pairs(fixture) do
+    fake:declare({ { family = name, selector = {}, depends = {} } })
+    fake:commit({ family = name, selector = {} }, inventory)
+  end
+  coordinator:update(1, false)
+  Assert.notNil(coordinator.plan.adopted["source-plan"], "the source inventory is adopted from the snapshot")
+  Assert.notNil(coordinator.plan.adopted["mon-layout"], "the layout inventory is adopted from the snapshot")
+  Assert.notNil(coordinator.plan:scopes(), "the audit's scopes derive from the adopted inventories")
+  coordinator:close()
+end
+
+function T.close_with_a_suspended_build_retires_once_and_drops_the_build()
+  local Checkpoint = require("romdump.src.build.Checkpoint")
+  local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
+  local original = PlanFinalizers.builders["spawns"]
+  PlanFinalizers.builders["spawns"] = function()
+    for _ = 1, 100 do
+      Checkpoint.here()
+    end
+    return { records = {}, references = {} }
+  end
+  local ok, err = pcall(function()
+    local WorkQueue = require("romdump.src.build.WorkQueue")
+    local clock = 0
+    local coordinator, fake = fakeCoordinator()
+    coordinator._queue = WorkQueue.new(function()
+      clock = clock + 0.001
+      return clock
+    end)
+    coordinator:request("spawns", {}, "required")
+    coordinator:update(1, false)
+    coordinator:update(1.001, false)
+    Assert.equal(coordinator._queue:count(), 1, "the build is suspended mid-way")
+    local barrier = coordinator:close()
+    Assert.equal(barrier, "barrier", "close returns the native barrier")
+    Assert.equal(fake.retired, 1, "the native session is retired")
+    Assert.equal(coordinator._queue:count(), 0, "the suspended build is dropped")
+    Assert.equal(coordinator:close(), "barrier", "a second close is idempotent")
+    Assert.equal(fake.retired, 1, "the native session is retired exactly once")
+    local polls = fake.pollCalls
+    coordinator:update(2, false)
+    Assert.equal(fake.pollCalls, polls, "a closed session polls nothing")
+    Assert.equal(#fake.finalized, 0, "a dropped build never finalizes")
+    Assert.isNil(coordinator:request("spawns", {}, "required"), "a closed session refuses demand")
+  end)
+  PlanFinalizers.builders["spawns"] = original
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.a_failed_boot_source_fails_demand_with_the_native_error_and_is_reported()
+  local sourceError = { code = "SOURCE_REQUIRED", message = "no source is bound" }
+  local coordinator, fake = fakeCoordinator({ source = { state = "failed", error = sourceError } })
+  local handle = coordinator:request("field-weather", {}, "required")
+  pump(coordinator, 2)
+  fake:failJob(coordinator.plan:reference("field-weather"), "field-weather requires a verified ROM")
+  pump(coordinator, 2)
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "failed", "demand that needs the source fails")
+  Assert.isTrue(failureText(observation):find("verified ROM", 1, true) ~= nil, failureText(observation))
+  Assert.equal(coordinator:sourceStatus().state, "failed", "the source status is exposed from the last poll")
+  Assert.equal(coordinator:sourceStatus().error.code, "SOURCE_REQUIRED", "the causal source error is reported")
+  coordinator:close()
+end
+
+function T.a_failed_native_session_fails_pending_handles_with_the_terminal_error()
+  local coordinator = fakeCoordinator({ state = "failed" })
+  local handle = coordinator:request("spawns", {}, "required")
+  pump(coordinator, 2)
+  Assert.equal(coordinator:state(), "failed", "the terminal state is exposed")
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "failed", "a pending handle fails with the terminal error")
+  Assert.isTrue(failureText(observation):find("session boom", 1, true) ~= nil, failureText(observation))
+  coordinator:close()
+end
+
+function T.a_failed_dependency_fails_the_dependent_with_the_dependency_cause()
+  local coordinator, fake = fakeCoordinator()
+  local handle = coordinator:request("field-font", {}, "required")
+  pump(coordinator, 2)
+  local leaf = coordinator.plan:reference("field-font.font-0")
+  Assert.notNil(fake.nodes[refKey(leaf)], "the leaf is declared as a dependency")
+  fake:failJob(leaf, { code = "BOOM", message = "leaf boom" })
+  pump(coordinator, 2)
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "failed", "the dependent fails")
+  Assert.isTrue(failureText(observation):find("leaf boom", 1, true) ~= nil, failureText(observation))
+  Assert.isTrue(#coordinator:failedRoots() >= 1, "failed roots list the failure")
+  coordinator:close()
+end
+
+function T.a_root_needing_discovery_enrolls_it_adopts_it_and_then_declares_its_closure()
+  local coordinator, fake = fakeCoordinator()
+  local fixture = discoveryFixture()
+  local handle = coordinator:request("audio-bank", { bankId = 1 }, "near")
+  pump(coordinator, 2)
+  Assert.equal(fake.demands[1].key, "source-plan", "the blocked closure demands the source inventory first")
+  Assert.isNil(fake.nodes["audio-bank|bankId=1"], "the dependent is not declared before its inventory")
+  fake:commit({ family = "source-plan", selector = {} }, fixture["source-plan"])
+  pump(coordinator, 3)
+  Assert.notNil(coordinator.plan.adopted["source-plan"], "the committed inventory is adopted")
+  Assert.notNil(fake.nodes["audio-bank|bankId=1"], "the dependent closure is declared after adoption")
+  local demanded = false
+  for _, demand in ipairs(fake.demands) do
+    demanded = demanded or demand.key == "audio-bank|bankId=1"
+  end
+  Assert.isTrue(demanded, "the root is demanded once declared")
+  Assert.equal(coordinator:observe(handle).state, "pending", "the root settles with its commit")
+  commitClosure(fake, coordinator, { family = "audio-bank", selector = { bankId = 1 } })
+  pump(coordinator, 3)
+  Assert.equal(coordinator:observe(handle).state, "ready", "the root reads ready once committed")
+  coordinator:close()
+end
+
+function T.a_failed_discovery_fails_the_roots_that_wait_for_it()
+  local coordinator, fake = fakeCoordinator()
+  local handle = coordinator:request("audio-bank", { bankId = 1 }, "near")
+  pump(coordinator, 2)
+  fake:failJob({ family = "source-plan", selector = {} }, { code = "BOOM", message = "discovery boom" })
+  pump(coordinator, 3)
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "failed", "the waiting root fails")
+  Assert.isTrue(failureText(observation):find("discovery boom", 1, true) ~= nil, failureText(observation))
+  coordinator:close()
+end
+
+function T.a_restored_graph_demands_directly_and_reads_inventories_lazily()
+  local coordinator, fake = fakeCoordinator({ restored = true })
+  local fixture = discoveryFixture()
+  for name, inventory in pairs(fixture) do
+    fake.nodes[name] = { ref = { family = name, selector = {} }, job = { family = name, selector = {}, depends = {} } }
+    fake.order[#fake.order + 1] = name
+    fake:commit({ family = name, selector = {} }, inventory)
+  end
+  local leaf = { family = "audio-bank", selector = { bankId = 1 } }
+  fake.nodes["audio-bank|bankId=1"] =
+    { ref = leaf, job = { family = "audio-bank", selector = leaf.selector, depends = {} } }
+  fake.order[#fake.order + 1] = "audio-bank|bankId=1"
+  fake.nodes["audio-catalog"] = {
+    ref = { family = "audio-catalog", selector = {} },
+    job = { family = "audio-catalog", selector = {}, depends = {} },
   }
-  local field = coordinator:requestField(7, "sweep")
-  local cell = field.handles[#field.handles]
-  coordinator:requestField(7, "required")
-  Assert.equal(field.logical.urgency, "required", "a field upgrade propagates to its logical closure")
-  if cell ~= nil and cell.kind == "field-cell" then
-    Assert.equal(cell.urgency, "required", "a field upgrade propagates to cell handles")
-  end
-  Assert.isTrue(session ~= nil, "fake session present")
+  fake.order[#fake.order + 1] = "audio-catalog"
+  local handle = coordinator:request("audio-bank", { bankId = 1 }, "required")
+  pump(coordinator, 2)
+  Assert.equal(#fake.declareCalls, 0, "a restored graph is never declared again")
+  Assert.equal(fake.demands[1].key, "audio-bank|bankId=1", "the root is demanded directly")
+  Assert.isNil(coordinator.plan.adopted["source-plan"], "no inventory is read for a root that needs none")
+  fake:commit(leaf, {})
+  pump(coordinator, 2)
+  Assert.equal(coordinator:observe(handle).state, "ready", "the demanded root settles")
+  local milestone = coordinator:request("milestone", "startup-audio", "required")
+  pump(coordinator, 4)
+  Assert.notNil(coordinator.plan.adopted["source-plan"], "a milestone that needs audio banks reads the inventory")
+  Assert.equal(coordinator:observe(milestone).state, "pending", "the milestone waits for its roots")
+  coordinator:close()
 end
 
-function T.sweep_root_with_prerequisites_settles_its_finalizer()
-  local coordinator, session, plan = fakeCoordinator()
-  local swept = false
-  plan.nextSweep = function(_)
-    if swept then
-      return nil, "done"
-    end
-    swept = true
-    return { family = "sweepfam", selector = {} }, "pending"
-  end
-  plan.requestImpl = function(family, selector)
-    local ref = { family = family, selector = selector or {} }
-    if family == "sweepfam" and not plan._committed.leaf then
-      return nil, { { family = "leaf", selector = {} } }
-    end
-    local depends = family == "sweepfam" and { { family = "leaf", selector = {} } } or {}
-    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = depends } } }
-  end
-  session.lookupReadyFamilies = {}
+function T.the_complete_graph_is_declared_in_slices_sealed_once_and_swept_after_quiet()
+  local coordinator, fake = fakeCoordinator({ mode = "interactive" })
+  local fixture = discoveryFixture()
   coordinator:enableSweep()
-  coordinator:update(1000, false)
-  Assert.equal(#coordinator._sweepBuffer, 1, "the unsubmitted sweep root stays buffered while its leaf is in flight")
-  session.readyFamilies.leaf = true
-  session.lookupReadyFamilies.leaf = true
-  coordinator:update(1001, false)
-  local rootSubmitted = false
-  for _, submission in ipairs(session.submitted) do
-    for _, job in ipairs(submission.plan.jobs) do
-      if job.family == "sweepfam" then
-        rootSubmitted = true
-      end
-    end
+  pump(coordinator, 2)
+  fake:commit({ family = "source-plan", selector = {} }, fixture["source-plan"])
+  fake:commit({ family = "mon-layout", selector = {} }, fixture["mon-layout"])
+  local settledRounds = 0
+  while fake.sealCalls == 0 and settledRounds < 400 do
+    pump(coordinator, 1, 1000 + settledRounds)
+    settledRounds = settledRounds + 1
   end
-  Assert.isTrue(rootSubmitted, "the sweep submits the root job itself once its leaf commits")
-  Assert.equal(#coordinator._sweepBuffer, 0, "the submitted sweep root leaves the buffer")
-  session.readyFamilies.sweepfam = true
-  session.lookupReadyFamilies.sweepfam = true
-  coordinator:update(1002, false)
-  local state
-  for _, rootState in pairs(coordinator._roots) do
-    if rootState.ref.family == "sweepfam" then
-      state = rootState
-    end
+  Assert.equal(fake.sealCalls, 1, "the complete scope is sealed once")
+  Assert.isTrue(#fake.declareCalls > 5, "the complete graph is declared in many slices")
+  for _, count in ipairs(fake.declareCalls) do
+    Assert.isTrue(count <= 100, "a declaration slice is bounded")
   end
-  Assert.isTrue(state ~= nil and state.done == true, "the sweep root settles done instead of being consumed unobserved")
+  Assert.isTrue(#fake.order > 1000, "the whole job graph is declared")
+  Assert.equal(#fake.sweepModes, 0, "the sweep waits for a quiet period")
+  coordinator:update(5000, false)
+  coordinator:update(5002, false)
+  Assert.equal(fake.sweepModes[#fake.sweepModes], "on", "the sweep runs when the player is idle")
+  coordinator:request("spawns", {}, "required")
+  coordinator:update(5003, false)
+  Assert.equal(
+    fake.sweepModes[#fake.sweepModes],
+    "paused",
+    "the sweep pauses while the player's own request is pending"
+  )
+  coordinator:close()
 end
 
-function T.complete_only_sweep_enrolls_discovery_and_settles_its_failure()
-  local coordinator, session = fakeCoordinator()
-  coordinator.plan.adopted = {}
-  coordinator._scopesSealed = false
+function T.first_play_is_recorded_once_the_scopes_are_sealed()
+  local coordinator, fake = fakeCoordinator({ mode = "batch" })
+  local fixture = discoveryFixture()
+  coordinator:recordFirstPlay()
+  coordinator:update(1, true)
+  Assert.isNil(fake.firstPlay, "nothing is recorded before the graph is sealed")
+  coordinator:update(1.001, true)
+  fake:commit({ family = "source-plan", selector = {} }, fixture["source-plan"])
+  fake:commit({ family = "mon-layout", selector = {} }, fixture["mon-layout"])
+  for round = 1, 6 do
+    coordinator:update(1.002 + round * 0.001, true)
+  end
+  Assert.equal(fake.sealCalls, 1, "recording first play seals the scopes")
+  Assert.equal(fake.firstPlay, 1, "first play is recorded exactly once")
+  Assert.equal(fake.firstPlayName, "first-play", "the first-play milestone is the one recorded")
+  coordinator:close()
+end
+
+function T.batch_sweep_runs_without_waiting_for_a_quiet_period()
+  local coordinator, fake = fakeCoordinator({ mode = "batch" })
   coordinator:enableSweep()
-  coordinator:update(1000, false)
-  local enrolled = {}
-  for _, submission in ipairs(session.submitted) do
-    enrolled[submission.plan.roots[1].family] = submission.urgency
+  coordinator:update(1, true)
+  coordinator:update(1.0005, true)
+  local fixture = discoveryFixture()
+  fake:commit({ family = "source-plan", selector = {} }, fixture["source-plan"])
+  fake:commit({ family = "mon-layout", selector = {} }, fixture["mon-layout"])
+  for round = 1, 5 do
+    coordinator:update(1 + round * 0.001, true)
   end
-  Assert.equal(enrolled["source-plan"], "sweep", "a complete-only sweep enrolls source-plan discovery")
-  Assert.equal(enrolled["mon-layout"], "sweep", "a complete-only sweep enrolls mon-layout discovery")
-  Assert.isNil(coordinator:sweepFailure(), "discovery in flight is not a sweep failure")
-
-  local failing, failingSession = fakeCoordinator()
-  failing.plan.adopted = {}
-  failing._scopesSealed = false
-  failingSession.failedFamilies["source-plan"] = true
-  failing:enableSweep()
-  failing:update(1000, false)
-  failing:update(1001, false)
-  Assert.notNil(failing:sweepFailure(), "a discovery failure settles the complete sweep with its cause")
+  Assert.equal(fake.sealCalls, 1, "a batch update declares the whole graph and seals it")
+  Assert.equal(fake.sweepModes[#fake.sweepModes], "on", "the batch sweep starts at once")
+  fake.sweepState = { settled = true, failure = "sweep boom" }
+  coordinator:update(2, true)
+  Assert.isTrue(coordinator:sweepSettled(), "the sweep settles from the poll")
+  Assert.equal(coordinator:sweepFailure(), "sweep boom", "the sweep failure is reported")
+  coordinator:close()
 end
 
--- A sweep root leaves the buffer once submitted; its later ticket
--- failure must still settle the sweep with its cause instead of
--- leaving the complete gate waiting on stale scope state.
-function T.sweep_root_failure_after_submission_settles_the_sweep_with_its_cause()
-  local coordinator, session = fakeCoordinator()
-  local swept = false
-  coordinator.plan.nextSweep = function(_)
-    if swept then
-      return nil, "done"
-    end
-    swept = true
-    return { family = "sweepfam", selector = {} }, "pending"
-  end
-  coordinator:enableSweep()
+function T.composites_demand_their_members_and_fail_with_a_member_cause()
+  local coordinator, fake = fakeCoordinator()
+  local fixture = discoveryFixture()
+  local field = coordinator:requestField(0, "near")
+  pump(coordinator, 2)
+  fake:commit({ family = "source-plan", selector = {} }, fixture["source-plan"])
+  pump(coordinator, 4)
+  Assert.notNil(fake.nodes["map|mapId=0"], "the visual map is declared")
+  Assert.notNil(fake.nodes["field-cell|index=0|matrixMemberId=0"], "the map's cells are declared")
+  local before = #fake.demands
+  coordinator:requestField(0, "required")
+  pump(coordinator, 2)
+  Assert.isTrue(#fake.demands > before, "an upgrade demands every member again at the stronger urgency")
+  Assert.equal(coordinator:observe(field).state, "pending", "the composite waits for its members")
+  fake:failJob({ family = "map", selector = { mapId = 0 } }, { code = "BOOM", message = "map boom" })
+  pump(coordinator, 3)
+  local observation = coordinator:observe(field)
+  Assert.equal(observation.state, "failed", "a failed member fails the composite")
+  Assert.isTrue(failureText(observation):find("map boom", 1, true) ~= nil, failureText(observation))
+  coordinator:close()
+end
+
+function T.batch_sessions_never_flush_periodically()
+  local coordinator, fake = fakeCoordinator({ mode = "batch", snapshot = { state = "dirty", revision = 1 } })
   coordinator:update(1000, false)
-  Assert.equal(#session.submitted, 1, "the sweep root submitted and left the buffer")
-  Assert.equal(#coordinator._sweepBuffer, 0, "the submitted root is no longer buffered")
-  Assert.isNil(coordinator:sweepFailure(), "no sweep failure while the root is in flight")
-  session.failedFamilies.sweepfam = true
-  coordinator:update(1001, false)
-  Assert.notNil(coordinator:sweepFailure(), "the submitted root's failure settles the sweep")
-  Assert.isTrue(
-    failureText({ error = coordinator:sweepFailure() }):find("prerequisite boom", 1, true) ~= nil,
-    "the sweep failure carries the causal ticket error"
-  )
+  coordinator:update(1010, false)
+  coordinator:update(1020, false)
+  Assert.equal(fake.flushCalls, 0, "batch sessions leave snapshot writes to the explicit batch flush")
+  coordinator:close()
 end
 
--- A planning error in one asset's expansion fails only that asset: the
--- coordinator records the cause on its root and keeps admitting other
--- demand instead of propagating the Lua error out of update().
-function T.planning_failure_fails_only_its_own_root_and_admission_continues()
-  local coordinator, session = fakeCoordinator({
-    requestImpl = function(family, selector)
-      if family == "boomfam" then
-        error("boomfam expansion exploded", 0)
-      end
-      local ref = { family = family, selector = selector or {} }
-      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-    end,
-  })
-  local bad = coordinator:request("boomfam", {}, "required")
-  local good = coordinator:request("okfam", {}, "required")
-  coordinator:update(1000, false)
-  local observation = coordinator:observe(bad)
-  Assert.equal(observation.state, "failed", "the asset whose planning raised settles failed with its cause")
-  Assert.isTrue(
-    failureText(observation):find("boomfam expansion exploded", 1, true) ~= nil,
-    "the planning cause reaches the observer: " .. failureText(observation)
-  )
-  Assert.isTrue(good.admitted or #session.submitted > 0, "admission of other assets continues past the failure")
-end
-
--- A root the native store already holds committed adopts its result into
--- the plan on the admission path, so dependents gated on that adoption
--- expand instead of waiting forever for a settlement that never comes.
-function T.committed_prerequisite_is_adopted_before_its_dependent_expands()
-  local coordinator, session, plan = fakeCoordinator({
-    requestImpl = function(family, selector)
-      local ref = { family = family, selector = selector or {} }
-      if family == "consumerfam" then
-        local prerequisite = { family = "restoredfam", selector = {} }
-        if not plan:hasAdoptedResult(prerequisite) then
-          return nil, { prerequisite }
-        end
-        return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-      end
-      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
-    end,
-  })
-  function session:committed(ref)
-    return ref.family == "restoredfam"
-  end
-  session.lookupState = "ready"
-  session.lookupMetadata = nil
-  local handle = coordinator:request("consumerfam", {}, "required")
-  coordinator:update(1000, false)
-  coordinator:update(1000.3, false)
-  coordinator:update(1000.6, false)
-  Assert.isTrue(
-    plan:hasAdoptedResult({ family = "restoredfam", selector = {} }),
-    "the committed prerequisite result is adopted into the plan"
-  )
-  Assert.isTrue(
-    handle.admitted or #session.submitted > 0,
-    "the dependent expands once its committed prerequisite is adopted"
-  )
-end
-
--- Every failed root stays individually observable with its cause, so a
--- builder can list all failures instead of stopping at the first.
-function T.failed_roots_lists_every_failure_with_its_cause()
-  local coordinator, session = fakeCoordinator()
-  session.failedFamilies = { failone = true, failtwo = true }
-  coordinator:request("failone", { n = 1 }, "required")
-  coordinator:request("failtwo", { n = 2 }, "required")
+function T.interactive_sessions_flush_after_a_quiet_interval_when_dirty()
+  local coordinator, fake = fakeCoordinator({ snapshot = { state = "dirty", revision = 1 } })
   coordinator:update(1000, false)
   coordinator:update(1001, false)
-  Assert.notNil(coordinator.failedRoots, "the coordinator enumerates its failed roots")
-  local failures = coordinator:failedRoots()
-  Assert.equal(#failures, 2, "both failed roots are listed, not just the first")
-  local causes = {}
-  for _, failure in ipairs(failures) do
-    causes[failure.family] = failureText(failure)
-  end
-  Assert.isTrue(
-    (causes.failone or ""):find("prerequisite boom", 1, true) ~= nil,
-    "the first failure carries its own cause"
-  )
-  Assert.isTrue(
-    (causes.failtwo or ""):find("prerequisite boom", 1, true) ~= nil,
-    "the second failure carries its own cause"
-  )
+  Assert.equal(fake.flushCalls, 0, "a dirty snapshot is not flushed before the quiet interval")
+  coordinator:update(1002.5, false)
+  Assert.equal(fake.flushCalls, 1, "a dirty snapshot flushes once the quiet interval has passed")
+  fake.snapshot = { state = "clean", revision = 1 }
+  coordinator:update(1010, false)
+  Assert.equal(fake.flushCalls, 1, "a clean snapshot is left alone")
+  coordinator:close()
 end
 
--- A failed snapshot write retries with growing delay up to a bound,
--- latches its error once, and stops instead of re-flushing every update
--- or losing the failure silently.
 function T.failed_snapshot_flush_retries_with_backoff_up_to_a_bound()
-  local coordinator, session = fakeCoordinator()
-  coordinator._mode = "interactive"
-  local flushCalls = 0
   local snapshot = { state = "failed", revision = 1, error = { code = "SNAPSHOT_WRITE_FAILED", message = "disk full" } }
-  function session:snapshotStatus()
-    return snapshot
-  end
-  function session:flush()
-    flushCalls = flushCalls + 1
-    return nil
-  end
+  local coordinator, fake = fakeCoordinator({ snapshot = snapshot })
   coordinator:update(1000, false)
   coordinator:update(1000.1, false)
   coordinator:update(1001, false)
-  Assert.isTrue(flushCalls <= 1, "a failed flush is not retried on every update")
+  Assert.isTrue(fake.flushCalls <= 1, "a failed flush is not retried on every update")
   for step = 1, 40 do
     coordinator:update(1001 + step * 10, false)
   end
-  Assert.isTrue(flushCalls >= 2, "the failed flush was retried")
-  Assert.isTrue(flushCalls <= 6, "flush retries stop at their bound")
-  Assert.notNil(coordinator.flushFailure, "the coordinator exposes the latched flush failure")
+  Assert.isTrue(fake.flushCalls >= 2, "the failed flush was retried")
+  Assert.isTrue(fake.flushCalls <= 6, "flush retries stop at their bound")
   Assert.isTrue(
-    failureText(coordinator:flushFailure()):find("disk full", 1, true) ~= nil,
+    failureText({ error = coordinator:flushFailure() }):find("disk full", 1, true) ~= nil,
     "the flush error is reported once with its cause"
   )
-  local settled = flushCalls
+  local settled = fake.flushCalls
   coordinator:update(2000, false)
   coordinator:update(3000, false)
-  Assert.equal(flushCalls, settled, "no flush attempts happen after the retry bound")
+  Assert.equal(fake.flushCalls, settled, "no flush attempts happen after the retry bound")
+  coordinator:close()
 end
 
 return { tests = T }

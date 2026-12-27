@@ -272,7 +272,11 @@ function T.duplicate_requests_promote_without_duplicating_demand()
       love.timer.sleep(0.001)
     end
     Assert.isFalse(ready, "source-less demand fails causally, never reads ready")
-    Assert.isTrue(tostring(failure):lower():find("source", 1, true) ~= nil, tostring(failure))
+    local failureText = tostring(failure):lower()
+    Assert.isTrue(
+      failureText:find("source", 1, true) ~= nil or failureText:find("rom", 1, true) ~= nil,
+      "the causal missing-source error reaches the caller: " .. tostring(failure)
+    )
     service:shutdown()
   end)
   producer:shutdown()
@@ -401,11 +405,7 @@ function T.retired_epoch_settlement_is_reaped_by_update_without_a_new_selection(
       love.timer.sleep(0.001)
     end
     Assert.isNil(service._retired[epoch], "update reaps the settled retired epoch with no new selection")
-    Assert.equal(
-      service._barrierEpoch[barrier],
-      epoch,
-      "the reaped epoch keeps only its lightweight barrier record"
-    )
+    Assert.equal(service._barrierEpoch[barrier], epoch, "the reaped epoch keeps only its lightweight barrier record")
     Assert.equal(
       service:barrierStatus(epoch, barrier),
       "ready",
