@@ -4,6 +4,7 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local MapCellCenter = require("romdump.src.build.recipes.support.MapCellCenter")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local PcCache = require("libs.assets.src.PcCache")
 local PcSources = require("romdump.src.config.PcSources")
@@ -1426,19 +1427,19 @@ local function buildPcFinalize(results, sourcePlan)
         local PcMapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
         local chosenByMapId = {}
         if sourcePlan ~= nil then
-          local matrixByMemberId = {}
-          for _, candidate in ipairs(sourcePlan.cellIndex or {}) do
-            matrixByMemberId[candidate.matrixMemberId] = candidate
+          local cellsByMatrixIndex = {}
+          for _, matrix in ipairs(sourcePlan.cellIndex or {}) do
+            for _, cell in ipairs(matrix.cells) do
+              cellsByMatrixIndex[matrix.matrixMemberId .. ":" .. cell.index] = cell
+            end
           end
           for _, group in ipairs(sourcePlan.mapCells or {}) do
-            local selector = group.cells ~= nil and group.cells[1] or nil
-            local matrix = selector ~= nil and matrixByMemberId[selector.matrixMemberId] or nil
-            if matrix ~= nil and selector ~= nil then
-              for _, cell in ipairs(matrix.cells) do
-                if cell.index == selector.index then
-                  chosenByMapId[group.mapId] = cell
-                end
-              end
+            local cells = {}
+            for _, selector in ipairs(group.cells) do
+              cells[#cells + 1] = cellsByMatrixIndex[selector.matrixMemberId .. ":" .. selector.index]
+            end
+            if #cells > 0 then
+              chosenByMapId[group.mapId] = MapCellCenter.of(cells)
             end
           end
         end

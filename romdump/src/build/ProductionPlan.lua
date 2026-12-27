@@ -11,6 +11,7 @@ local SummarySources = require("romdump.src.config.SummarySources")
 local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
 local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
 local PlanValidation = require("romdump.src.build.plan.PlanValidation")
+local MapCellCenter = require("romdump.src.build.recipes.support.MapCellCenter")
 
 local ProductionPlan = {}
 ---@class ProductionPlanInstance
@@ -542,23 +543,7 @@ function Plan:_mapCells(mapId)
   if matching == nil then
     return children
   end
-  local centerX, centerZ = 0, 0
-  for _, cell in ipairs(matching) do
-    centerX = centerX + cell.x
-    centerZ = centerZ + cell.z
-  end
-  centerX = centerX / #matching
-  centerZ = centerZ / #matching
-  local central, best = nil, nil
-  for _, cell in ipairs(matching) do
-    local dx, dz = cell.x - centerX, cell.z - centerZ
-    local distance = dx * dx + dz * dz
-    if best == nil or distance < best then
-      best = distance
-      central = cell
-    end
-  end
-  local centerCell = assert(central, "a non-empty cell match always centers on a cell")
+  local centerCell = MapCellCenter.of(matching)
   for dz = -1, 1 do
     for dx = -1, 1 do
       if dx ~= 0 or dz ~= 0 then
