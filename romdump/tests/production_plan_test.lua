@@ -147,6 +147,46 @@ function T.finalizer_flag_marks_exactly_the_bundle_families()
   Assert.isTrue(seenBundle, "the complete scope declares finalizer jobs")
 end
 
+function T.the_ending_builds_every_message_bank_it_reads()
+  local EndingSources = require("romdump.src.config.EndingSources")
+  for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+    local ProductionPlan = require("romdump.src.build.ProductionPlan")
+    local plan = ProductionPlan.create(versionId)
+    local profile = plan:profile("d" .. string.rep("a", 64), {
+      revision = 1,
+      scriptApi = 1,
+      sourceDigest = string.rep("b", 64),
+      definitions = {},
+    })
+    local selectable = {}
+    for _, family in ipairs(profile.families) do
+      if family.name == "source-plan" then
+        for _, bankId in ipairs(family.parameters.messageBankIds) do
+          selectable[bankId] = true
+        end
+      end
+    end
+    local banks = {}
+    for _, child in ipairs(assert(plan:dependencies(plan:reference("ending")))) do
+      if child.family == "message-bank" then
+        banks[#banks + 1] = child.selector.bankId
+        Assert.isTrue(
+          selectable[child.selector.bankId] == true,
+          "the source plan selects ending bank " .. child.selector.bankId
+        )
+      end
+    end
+    table.sort(banks)
+    local expected = EndingSources.messageBankIds()
+    table.sort(expected)
+    Assert.deepEqual(banks, expected, "the ending depends on its message banks for " .. versionId)
+    Assert.isTrue(
+      selectable[440] == true and selectable[750] == true,
+      "the credit roll and move-name banks are selectable"
+    )
+  end
+end
+
 function T.every_bundle_family_has_one_finalize_builder_and_no_other_does()
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
   local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")

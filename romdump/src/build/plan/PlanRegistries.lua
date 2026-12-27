@@ -903,6 +903,9 @@ local function endingLeafRefs(plan)
   for _, name in ipairs(ENDING_LEAF_NAMES) do
     refs[#refs + 1] = plan:reference(name)
   end
+  for _, bankId in ipairs(EndingSources.messageBankIds()) do
+    refs[#refs + 1] = plan:reference("message-bank", { bankId = bankId })
+  end
   return refs
 end
 

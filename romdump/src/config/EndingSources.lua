@@ -780,10 +780,8 @@ function EndingSources.followerEntries()
   for speciesId = 1, MonSources.MAX_SPECIES do
     local speciesKey = MonSources.speciesKeys[speciesId]
     if speciesKey ~= nil and speciesKey ~= "EGG" and speciesKey ~= "BAD_EGG" and speciesKey ~= "NONE" then
-      local offset = assert(
-        MonSources.followerModelOffset(speciesId),
-        "a species has no follower model: " .. speciesKey
-      )
+      local offset =
+        assert(MonSources.followerModelOffset(speciesId), "a species has no follower model: " .. speciesKey)
       for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
         for _, gender in ipairs({ "male", "female" }) do
           local paramIndex = assert(
@@ -803,6 +801,22 @@ function EndingSources.followerEntries()
     end
   end
   return entries
+end
+
+-- Every message bank the ending's own sections read, plus the save-status
+-- window bank and the localized species, move and month names the showcase
+-- paints.
+---@return integer[] bankIds
+function EndingSources.messageBankIds()
+  return {
+    40,
+    EndingSources.REGISTRATION_MESSAGE_BANK,
+    EndingSources.SHOWCASE_MESSAGE_BANK,
+    237,
+    239,
+    EndingSources.CREDITS_MESSAGE_BANK,
+    750,
+  }
 end
 
 -- Every ending leaf name, in recipe construction order. The dance

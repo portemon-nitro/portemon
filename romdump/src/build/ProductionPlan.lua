@@ -6,6 +6,7 @@ local ScriptCommands = require("romdump.src.catalog.hgss.script_commands")
 local ScriptSchema = require("libs.script.src.Schema")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
+local EndingSources = require("romdump.src.config.EndingSources")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 local SummarySources = require("romdump.src.config.SummarySources")
 local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
@@ -159,9 +160,9 @@ function Plan:profile(luaDigest, assetContract)
   end
   -- The source inventory selects every bank a plan edge can name: the
   -- required field banks plus the pokedex presentation's buildable fixed
-  -- text banks, which the retired producer compiled on demand from the
-  -- same archive. The message summary still indexes only the required
-  -- banks (see the stored list below).
+  -- text banks and the ending's banks, which the retired producer compiled
+  -- on demand from the same archive. The message summary still indexes
+  -- only the required banks (see the stored list below).
   local requiredBankIds = FieldMessages.requiredBankIds(fullMaps, ScriptMembers.banks)
   self.summaryBankIds = copy(requiredBankIds)
   local PokedexSources = require("romdump.src.config.PokedexSources")
@@ -172,6 +173,12 @@ function Plan:profile(luaDigest, assetContract)
   end
   for _, bankId in ipairs(PokedexSources.messageBankIds()) do
     if not PokedexSources.unbuildableMessageBanks[bankId] and not selectableSeen[bankId] then
+      selectableSeen[bankId] = true
+      selectableBankIds[#selectableBankIds + 1] = bankId
+    end
+  end
+  for _, bankId in ipairs(EndingSources.messageBankIds()) do
+    if not selectableSeen[bankId] then
       selectableSeen[bankId] = true
       selectableBankIds[#selectableBankIds + 1] = bankId
     end
