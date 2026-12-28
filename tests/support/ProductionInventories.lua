@@ -27,6 +27,17 @@ function ProductionInventories.sourcePlan()
     "SEQ_SE_DP_CUSTOM06",
     "SEQ_SE_GS_GEARCANCEL",
     "SEQ_SE_DP_BAG_004",
+    "SEQ_SE_GS_BUTTON01",
+    "SEQ_SE_GS_ZKN03",
+    "SEQ_SE_GS_ZKN04",
+    "SEQ_SE_GS_ZKN_BUTTON8",
+    "SEQ_SE_GS_ZUKAN06",
+    "SEQ_SE_DP_Z_SEARCH",
+    "SEQ_SE_GS_ZUKAN01",
+    "SEQ_SE_GS_ZUKAN02",
+    "SEQ_SE_GS_ZUKAN03",
+    "SEQ_SE_GS_ZUKAN04",
+    "SEQ_SE_GS_RAKKA01",
   }) do
     sequences[#sequences + 1] = { sequenceId = symbol, symbol = symbol, bankId = 1 }
   end

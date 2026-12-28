@@ -165,14 +165,6 @@ function PokegearSources.radioUpper(skin)
   return { char = 34 + skin, screen = 40 + skin, palette = 4 + skin }
 end
 
--- The radio windows print in text colors (1,2,0): the title window
--- resolves bank 0 of the MAIN palette member (10+skin, loaded to
--- MAIN_BG), while the host and script windows resolve bank 0 of the
--- SUB palette member (4+skin, loaded to SUB_BG). These are
--- NCLR-local banks of those members.
-PokegearSources.radioTitlePaletteBank = 0
-PokegearSources.radioWindowPaletteBank = 0
-
 -- Map planes follow the source background layers. The lower screen holds
 -- the chrome (26+s tiles, screen 32+s), the 512x512 world (shared world
 -- tiles, screen 11) on the main palette 20+s, and the marking-mode panel
@@ -329,20 +321,6 @@ PokegearSources.phoneSprites = {
 
 PokegearSources.phoneSpriteOrder = { "phone" }
 
-PokegearSources.radioSpritePalette = 0
-
--- The radio OBJ set (resdat descriptors 36-39 over the radio archive):
--- CHAR/CELL/ANIM are radio archive members 1/2/3 with palette member
--- 0. Compiled sequences are one-based NANR index+1: the cursor
--- template names animation 0 (compiled sequence 1) at hardware
--- palette slot 4, and the four speaker templates name animations
--- 1-4 (compiled sequences 2-5) at slot 5; the radio palette uploads
--- at slot 4 (0x40), so local banks are 0 for the cursor and 1 for
--- the speakers.
-PokegearSources.radioSprites = {
-  radio = { char = 1, cell = 2, anim = 3, banks = { [2] = 1, [3] = 1, [4] = 1, [5] = 1 } },
-}
-
 PokegearSources.radioSpriteOrder = { "radio" }
 
 -- In-call dimming policy: zero-based palette banks darkened toward black
@@ -473,6 +451,25 @@ PokegearSources.broadcastMessages = {
     lineBase = { bank = 412, entryBase = 2 },
   },
 }
+
+-- Every message bank the radio shows print from, in ascending order.
+---@return integer[]
+function PokegearSources.broadcastMessageBankIds()
+  local set = {}
+  for _, show in pairs(PokegearSources.broadcastMessages) do
+    for _, reference in pairs(show) do
+      if type(reference) == "table" then
+        set[reference.bank] = true
+      end
+    end
+  end
+  local ids = {}
+  for bankId in pairs(set) do
+    ids[#ids + 1] = bankId
+  end
+  table.sort(ids)
+  return ids
+end
 
 -- Daily broadcast constants: the shared password identity modulus, the
 -- card-selection table shape, and the talk flavor moduli.

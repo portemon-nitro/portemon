@@ -733,10 +733,56 @@ local function pokedexLeafRefs(plan)
   return refs
 end
 
+-- Appends the deduplicated audio banks behind a presentation root's fixed
+-- cues, resolved through the adopted audio index in ascending order.
+---@param refs table[]
+---@param plan ProductionPlanInstance
+---@param sequences (string|integer)[]
+---@param owner string root name used in diagnostics
+local function appendAudioBankRefs(refs, plan, sequences, owner)
+  local source = assert(plan.adopted["source-plan"], owner .. " source inventory is not adopted")
+  local banks, seen = {}, {}
+  for _, reference in ipairs(sequences) do
+    local found
+    for _, record in ipairs(source.audioSequences) do
+      if record.sequenceId == reference or record.symbol == reference then
+        found = record
+        break
+      end
+    end
+    assert(found ~= nil, owner .. " audio reference has no adopted sequence: " .. tostring(reference))
+    if not seen[found.bankId] then
+      seen[found.bankId] = true
+      banks[#banks + 1] = found.bankId
+    end
+  end
+  table.sort(banks)
+  for _, bankId in ipairs(banks) do
+    refs[#refs + 1] = plan:reference("audio-bank", { bankId = bankId })
+  end
+end
+
+-- Every cue the Pokedex browser can emit.
+local POKEDEX_AUDIO_SEQUENCES = {
+  "SEQ_SE_GS_BUTTON01",
+  "SEQ_SE_GS_GEARCANCEL",
+  "SEQ_SE_GS_ZKN03",
+  "SEQ_SE_GS_ZKN04",
+  "SEQ_SE_GS_ZKN_BUTTON8",
+  "SEQ_SE_GS_ZUKAN06",
+  "SEQ_SE_DP_Z_SEARCH",
+  "SEQ_SE_DP_CUSTOM06",
+  "SEQ_SE_GS_ZUKAN01",
+  "SEQ_SE_GS_ZUKAN02",
+  "SEQ_SE_GS_ZUKAN03",
+  "SEQ_SE_GS_ZUKAN04",
+  "SEQ_SE_GS_RAKKA01",
+}
+
 local function pokedexPrerequisiteRefs(plan)
-  -- Baseline presentation edges, exactly: the data root, shared mon
-  -- layout/font families, and the buildable fixed text banks. There
-  -- is no source-plan gate on this root.
+  -- The data root, shared mon layout/font families, the buildable fixed
+  -- text banks, and the audio catalog plus the banks behind every cue the
+  -- browser emits, so a presented dex never plays an unbuilt bank.
   local PokedexSources = require("romdump.src.config.PokedexSources")
   local deps = {
     { kind = "pokedex-data", key = "global" },
@@ -762,6 +808,8 @@ local function pokedexPrerequisiteRefs(plan)
       refs[#refs + 1] = plan:reference(dep.kind)
     end
   end
+  refs[#refs + 1] = plan:reference("audio-catalog")
+  appendAudioBankRefs(refs, plan, POKEDEX_AUDIO_SEQUENCES, "pokedex")
   return refs
 end
 
@@ -1575,59 +1623,21 @@ local function easyChatPrerequisiteRefs(plan)
   -- The presentation scope waits for the data root fact plus the
   -- shared field UI/font families, and its fixed editor cues resolve
   -- through the adopted audio index to their banks (baseline edges).
-  local source = assert(plan.adopted["source-plan"], "easy-chat source inventory is not adopted")
-  local banks, seen = {}, {}
-  for _, reference in ipairs(EASY_CHAT_AUDIO_SEQUENCES) do
-    local found
-    for _, record in ipairs(source.audioSequences) do
-      if record.sequenceId == reference or record.symbol == reference then
-        found = record
-        break
-      end
-    end
-    assert(found ~= nil, "easy-chat audio reference has no adopted sequence: " .. tostring(reference))
-    if not seen[found.bankId] then
-      seen[found.bankId] = true
-      banks[#banks + 1] = found.bankId
-    end
-  end
-  table.sort(banks)
   local refs = {
     plan:reference("easy-chat-data"),
     plan:reference("field-ui"),
     plan:reference("field-font"),
     plan:reference("audio-catalog"),
   }
-  for _, bankId in ipairs(banks) do
-    refs[#refs + 1] = plan:reference("audio-bank", { bankId = bankId })
-  end
+  appendAudioBankRefs(refs, plan, EASY_CHAT_AUDIO_SEQUENCES, "easy-chat")
   return refs
 end
 
 local function martPrerequisiteRefs(plan)
   -- The mart catalog references the item catalog, and its feedback
   -- sounds resolve through the adopted audio index to their banks.
-  local source = assert(plan.adopted["source-plan"], "mart source inventory is not adopted")
-  local banks, seen = {}, {}
-  for _, reference in ipairs(MART_AUDIO_SEQUENCES) do
-    local found
-    for _, record in ipairs(source.audioSequences) do
-      if record.sequenceId == reference or record.symbol == reference then
-        found = record
-        break
-      end
-    end
-    assert(found ~= nil, "mart audio reference has no adopted sequence: " .. tostring(reference))
-    if not seen[found.bankId] then
-      seen[found.bankId] = true
-      banks[#banks + 1] = found.bankId
-    end
-  end
-  table.sort(banks)
   local refs = { plan:reference("items"), plan:reference("audio-catalog") }
-  for _, bankId in ipairs(banks) do
-    refs[#refs + 1] = plan:reference("audio-bank", { bankId = bankId })
-  end
+  appendAudioBankRefs(refs, plan, MART_AUDIO_SEQUENCES, "mart")
   return refs
 end
 

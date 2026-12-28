@@ -64,6 +64,11 @@ function FieldMessages.requiredBankIds(maps, scriptBanks)
   for _, bankId in ipairs(PokegearSources.phoneMessageBankIds()) do
     set[bankId] = true
   end
+  -- The radio broadcast banks are addressed only by the radio show sources;
+  -- no map header or field script bank names them.
+  for _, bankId in ipairs(PokegearSources.broadcastMessageBankIds()) do
+    set[bankId] = true
+  end
   set[PokegearSources.phoneClassLabels.specialBank] = true
   set[PokegearSources.phoneClassLabels.trainerBank] = true
   set[PokegearSources.phoneClassLabels.landmarkBank] = true

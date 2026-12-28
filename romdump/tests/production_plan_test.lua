@@ -147,6 +147,30 @@ function T.finalizer_flag_marks_exactly_the_bundle_families()
   Assert.isTrue(seenBundle, "the complete scope declares finalizer jobs")
 end
 
+function T.the_pokedex_waits_for_the_sounds_its_browser_plays()
+  local ProductionPlan = require("romdump.src.build.ProductionPlan")
+  local undiscovered = ProductionPlan.create("heartgold")
+  local children, inventory = undiscovered:dependencies(undiscovered:reference("pokedex"))
+  Assert.isNil(children, "the sound banks are not guessed before discovery")
+  Assert.equal(inventory, "source-plan", "the pokedex names the inventory it needs")
+  local plan = planWithDiscovery()
+  local families = dependencyFamilies(plan, plan:reference("pokedex"))
+  Assert.isTrue(families["audio-catalog"] == true, "the pokedex depends on the audio catalog")
+  Assert.isTrue(families["audio-bank"] == true, "the pokedex depends on the banks behind its cues")
+end
+
+function T.every_radio_show_prints_from_a_selectable_message_bank()
+  local FieldMessages = require("romdump.src.config.FieldMessages")
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local required = {}
+  for _, bankId in ipairs(FieldMessages.requiredBankIds({}, {})) do
+    required[bankId] = true
+  end
+  for show, references in pairs(PokegearSources.broadcastMessages) do
+    Assert.isTrue(required[references.title.bank] == true, show .. " title bank is built")
+  end
+end
+
 function T.the_ending_builds_every_message_bank_it_reads()
   local EndingSources = require("romdump.src.config.EndingSources")
   for _, versionId in ipairs({ "heartgold", "soulsilver" }) do

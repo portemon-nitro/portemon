@@ -415,6 +415,7 @@ local PREREQUISITE_DEPENDENCIES = {
   ["pokedex"] = {
     prerequisites = PlanRegistries.pokedexPrerequisiteRefs,
     leaves = PlanRegistries.pokedexLeafRefs,
+    inventory = "source-plan",
   },
 }
 
