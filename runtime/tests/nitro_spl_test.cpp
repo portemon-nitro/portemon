@@ -4,6 +4,7 @@
 // the GX texel decode the particle compiler stages through.
 #include "runtime/src/nitro/gx/gx.hpp"
 #include "runtime/src/nitro/spl.hpp"
+#include "runtime/src/producer/particle.hpp"
 #include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
@@ -147,6 +148,37 @@ void gx_texture_decode_rejects_short_texels() {
     PORTEMON_CHECK(!decoded);
 }
 
+void particle_compile_texture_records_carry_the_source_format() {
+    const auto member = spl_member(1U);
+    const auto compiled = producer::particle::compile(
+        std::span<const std::byte>(member.data(), member.size()), 1U,
+        [](std::uint32_t id) { return "particle-" + std::to_string(id) + ".g4im"; });
+    PORTEMON_CHECK(compiled);
+    if (!compiled)
+        return;
+    const auto* textures =
+        std::get_if<producer::LiteralValue::TableOwner>(&compiled.value().textures.value);
+    PORTEMON_CHECK(textures != nullptr && *textures != nullptr &&
+                   (*textures)->entries.size() == 1U);
+    if (textures == nullptr || *textures == nullptr || (*textures)->entries.size() != 1U)
+        return;
+    const auto* record =
+        std::get_if<producer::LiteralValue::TableOwner>(&(*textures)->entries.front().value.value);
+    PORTEMON_CHECK(record != nullptr && *record != nullptr);
+    if (record == nullptr || *record == nullptr)
+        return;
+    bool found = false;
+    for (const producer::LiteralEntry& entry : (*record)->entries) {
+        const auto* key = std::get_if<std::string>(&entry.key.value);
+        if (key == nullptr || *key != "format")
+            continue;
+        const auto* format = std::get_if<double>(&entry.value.value);
+        PORTEMON_CHECK(format != nullptr && *format == 4.0);
+        found = true;
+    }
+    PORTEMON_CHECK(found);
+}
+
 } // namespace
 
 void nitro_spl_tests() {
@@ -156,6 +188,7 @@ void nitro_spl_tests() {
     spl_decode_rejects_trailing_bytes();
     gx_texture_decode_format4_matches_expected_rgba();
     gx_texture_decode_rejects_short_texels();
+    particle_compile_texture_records_carry_the_source_format();
 }
 
 } // namespace portemon::runtime::tests

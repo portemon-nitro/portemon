@@ -1262,6 +1262,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
             if (!added)
                 return Result<Lit>::failure(added.error());
             textures.push_back(rec({{"id", num(texture_id)},
+                                    {"format", *lit_get(*texture, "format")},
                                     {"width", *lit_get(*texture, "width")},
                                     {"height", *lit_get(*texture, "height")},
                                     {"image", str(texture_key)},

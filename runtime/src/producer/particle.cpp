@@ -239,6 +239,7 @@ struct ParticleCompiler final {
             }
             texture_values_.push_back(record({
                 {"id", number(texture.id)},
+                {"format", number(texture.format)},
                 {"width", number(texture.width)},
                 {"height", number(texture.height)},
                 {"image", text(image)},
