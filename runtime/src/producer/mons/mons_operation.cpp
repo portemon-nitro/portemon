@@ -512,10 +512,12 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 
+// Without `appearanceHash` the operation publishes both icon frames; with it
+// the operation publishes only the appearance fingerprint and binds no files.
 Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputValue& parameters,
                                          const InputValue& outputs) {
     if (!exact_fields(sources, {"pokemonIcons"}) ||
-        !optional_fields(parameters, {"appearanceHash"}, {}) || !exact_fields(outputs, {"frames"}))
+        !optional_fields(parameters, {"appearanceHash"}, {}))
         return Result<Operation>::failure(invalid("mon icon-visual profile is invalid"));
     MonIconVisualOperation operation{};
     if (const InputValue* hash_value = field(parameters.as_table(), "appearanceHash")) {
@@ -525,7 +527,13 @@ Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputV
     }
     if (!input_source_path(field(sources.as_table(), "pokemonIcons"), operation.icon_archive_path))
         return Result<Operation>::failure(invalid("mon icon-visual source is invalid"));
-    const InputValue* binding = field(outputs.as_table(), "frames");
+    if (operation.appearance_hash) {
+        if (!empty_record(outputs))
+            return Result<Operation>::failure(invalid("mon icon-visual outputs are invalid"));
+        return Result<Operation>::success(Operation{std::move(operation)});
+    }
+    const InputValue* binding =
+        exact_fields(outputs, {"frames"}) ? field(outputs.as_table(), "frames") : nullptr;
     std::string kind;
     if (binding == nullptr || !exact_fields(*binding, {"kind", "directory", "suffix"}) ||
         !input_string(field(binding->as_table(), "kind"), kind) || kind != "id" ||
@@ -2148,7 +2156,7 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
     std::string appearance;
     if (visual_operation.appearance_hash)
         appearance = icon_appearance_hash(frames.value());
-    for (std::size_t frame = 0; frame < 2U; ++frame) {
+    for (std::size_t frame = 0; frame < 2U && !visual_operation.appearance_hash; ++frame) {
         auto encoded = raster::encode_g4im(frames.value()[frame]);
         if (!encoded)
             return Result<PreparedArtifact>::failure(encoded.error());

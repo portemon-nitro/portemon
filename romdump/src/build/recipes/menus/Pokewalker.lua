@@ -272,9 +272,7 @@ function Pokewalker.families(version)
     operation = "hgss.mon_icon_visual",
     sources = { pokemonIcons = { kind = "rom_file", path = HgssArchives.resolve("pokemon_icons", version.id).path } },
     parameters = { appearanceHash = true },
-    outputs = {
-      frames = { kind = "id", directory = assetDir .. "/icon-fingerprints/", suffix = ".g4im" },
-    },
+    outputs = {},
     size = "normal",
   })
   add({

@@ -681,6 +681,34 @@ void icon_appearance_hash_tests() {
     PORTEMON_CHECK(producer::operation_detail::icon_appearance_hash(frames) != "64ce4a3e:21");
 }
 
+// The appearance fingerprint binds no frame files; the plain icon visual binds
+// exactly its frame directory.
+void icon_visual_operation_binds_frames_only_without_the_fingerprint() {
+    const auto sources = [] {
+        return record({std::string("pokemonIcons")},
+                      record({std::string("kind"), std::string("path")},
+                             InputValue::string("rom_file"), InputValue::string("a/0/2/0")));
+    };
+    const auto frames_binding = [] {
+        return record({std::string("frames")},
+                      record({std::string("kind"), std::string("directory"), std::string("suffix")},
+                             InputValue::string("id"),
+                             InputValue::string("assets/generated/mon/icons/"),
+                             InputValue::string(".g4im")));
+    };
+    const auto hash_parameters = [] {
+        return record({std::string("appearanceHash")}, InputValue::boolean(true));
+    };
+    PORTEMON_CHECK(producer::decode_operation("hgss.mon_icon_visual", sources(), hash_parameters(),
+                                              table({}, {})));
+    PORTEMON_CHECK(!producer::decode_operation("hgss.mon_icon_visual", sources(), hash_parameters(),
+                                               frames_binding()));
+    PORTEMON_CHECK(producer::decode_operation("hgss.mon_icon_visual", sources(), table({}, {}),
+                                              frames_binding()));
+    PORTEMON_CHECK(!producer::decode_operation("hgss.mon_icon_visual", sources(), table({}, {}),
+                                               table({}, {})));
+}
+
 } // namespace
 
 void producer_operation_mon_tests() {
@@ -689,6 +717,7 @@ void producer_operation_mon_tests() {
     pokedex_data_operation_tests();
     mon_indexed_portrait_operation_tests();
     icon_appearance_hash_tests();
+    icon_visual_operation_binds_frames_only_without_the_fingerprint();
 }
 
 } // namespace portemon::runtime::tests

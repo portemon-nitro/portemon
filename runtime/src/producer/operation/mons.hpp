@@ -136,7 +136,8 @@ struct MonLayoutOperation final {
 struct MonIconVisualOperation final {
     std::string icon_archive_path;
     SelectorIdOutput frames;
-    // When true, the result carries the appearance hash of the decoded frames.
+    // When true, the result carries the appearance hash of the decoded frames
+    // and no frame files are published.
     bool appearance_hash = false;
 };
 
