@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -250,10 +251,24 @@ struct EffectState final {
                                      {"colorMode", num(decoded.value().color_mode)}}));
 }
 
+// Battle-animation cells publish character-tile indices: every object of a
+// bank shares one character depth, which the bank's mapping units rescale by.
 [[nodiscard]] Result<Lit> decode_cell_payload(std::span<const std::byte> bytes) {
     auto bank = g2d::decode_cell_bank(bytes);
     if (!bank)
         return Result<Lit>::failure(bank.error());
+    std::optional<std::uint32_t> depth;
+    for (const g2d::Cell& cell : bank.value().cells) {
+        for (const g2d::CellObject& obj : cell.objects) {
+            const std::uint32_t obj_depth = obj.color_256 ? 4U : 3U;
+            if (depth && *depth != obj_depth)
+                return Result<Lit>::failure(
+                    invalid("battle effect cell bank mixes character depths"));
+            depth = obj_depth;
+        }
+    }
+    if (auto step = g2d::normalize_cell_tiles(bank.value(), depth.value_or(3U)); !step)
+        return Result<Lit>::failure(step.error());
     std::vector<Lit> cells;
     for (const g2d::Cell& cell : bank.value().cells) {
         std::vector<Lit> objs;

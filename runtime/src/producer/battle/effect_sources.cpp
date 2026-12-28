@@ -356,7 +356,12 @@ bool is_source_noop(std::uint32_t opcode) {
 bool is_tile_plane_slot(const std::string& role, const std::string& slot) {
     if (role == "battle-background")
         return slot == "character";
-    if (role != "battle-animation-callback" || slot.size() != 18U)
+    if (role != "battle-animation-callback")
+        return false;
+    // The sliding backdrop installs like the object-window stripes.
+    if (slot == "character")
+        return true;
+    if (slot.size() != 18U)
         return false;
     // stripeGraphic<digit>Char
     return slot.compare(0U, 13U, "stripeGraphic") == 0 && slot[13] >= '0' && slot[13] <= '9' &&

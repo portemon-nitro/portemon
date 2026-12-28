@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace portemon::runtime::storage {
@@ -140,6 +141,11 @@ struct PaletteRemap final {
 };
 
 [[nodiscard]] Result<CellBank> decode_cell_bank(std::span<const std::byte> cell);
+
+// Rescales OBJ tile bases from the bank's mapping units (32 << mapping
+// bytes) to character-tile indices at the paired character depth
+// (3 = 4bpp, 4 = 8bpp).
+[[nodiscard]] Result<std::monostate> normalize_cell_tiles(CellBank& bank, std::uint32_t depth);
 
 // Decoded NCGR tiles owned by the caller: `tiles` holds every tile at
 // `depth` bytes-per-pixel packing (3 = 4bpp, 4 = 8bpp).

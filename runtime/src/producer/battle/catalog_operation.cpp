@@ -127,29 +127,6 @@ using Literal = LiteralValue;
          {"bounds", literal_array(std::move(bounds))}});
 }
 
-// Transition cell normalization: source 32-byte NCER OBJ tile units
-// convert to decoded character-tile indices at the sibling character
-// depth's scale; scaled tiles past the u16 range reject.
-[[nodiscard]] Result<std::monostate> normalize_catalog_cells(g2d::CellBank& cells,
-                                                             std::uint32_t depth) {
-    const std::uint32_t mapping = cells.mapping;
-    if (mapping > 3U || (depth != 3U && depth != 4U))
-        return Result<std::monostate>::failure(
-            invalid("catalog-resource transition cell mapping is invalid"));
-    const std::uint32_t scale =
-        depth == 3U ? (1U << mapping) : (mapping >= 1U ? (1U << (mapping - 1U)) : 1U);
-    for (g2d::Cell& cell : cells.cells) {
-        for (g2d::CellObject& obj : cell.objects) {
-            const std::uint32_t scaled = static_cast<std::uint32_t>(obj.tile) * scale;
-            if (scaled > 65535U)
-                return Result<std::monostate>::failure(
-                    invalid("catalog-resource transition cell tile is out of range"));
-            obj.tile = static_cast<std::uint16_t>(scaled);
-        }
-    }
-    return Result<std::monostate>::success();
-}
-
 struct DecodedCatalog final {
     std::string format;
     Literal geometry;
@@ -390,7 +367,7 @@ decode_catalog_cell(const std::span<const std::byte> bytes,
     if (!cells)
         return Result<DecodedCatalog>::failure(cells.error());
     if (normalize_depth) {
-        auto normalized = normalize_catalog_cells(cells.value(), *normalize_depth);
+        auto normalized = g2d::normalize_cell_tiles(cells.value(), *normalize_depth);
         if (!normalized)
             return Result<DecodedCatalog>::failure(normalized.error());
     }

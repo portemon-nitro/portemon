@@ -566,6 +566,23 @@ Result<CellBank> decode_cell_bank(std::span<const std::byte> cell) {
     return Result<CellBank>::success(std::move(bank));
 }
 
+Result<std::monostate> normalize_cell_tiles(CellBank& bank, std::uint32_t depth) {
+    const std::uint32_t mapping = bank.mapping;
+    if (mapping > 3U || (depth != 3U && depth != 4U))
+        return Result<std::monostate>::failure(invalid("cell tile mapping is invalid"));
+    const std::uint32_t scale =
+        depth == 3U ? (1U << mapping) : (mapping >= 1U ? (1U << (mapping - 1U)) : 1U);
+    for (Cell& cell : bank.cells) {
+        for (CellObject& object : cell.objects) {
+            const std::uint32_t scaled = static_cast<std::uint32_t>(object.tile) * scale;
+            if (scaled > 65535U)
+                return Result<std::monostate>::failure(invalid("cell tile base is out of range"));
+            object.tile = static_cast<std::uint16_t>(scaled);
+        }
+    }
+    return Result<std::monostate>::success();
+}
+
 static Result<std::monostate> apply_animation_uaat(std::span<const std::byte> payload,
                                                    std::vector<AnimationSequence>& sequences) {
     // UAAT user animation attributes: an optional extension past the

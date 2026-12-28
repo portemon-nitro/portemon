@@ -337,7 +337,7 @@ void battle_scene_decode_and_selector_tests() {
     }
 }
 
-// Backdrop and object-window stripe characters stay raw tile planes; every
+// Backdrop, sliding-backdrop and object-window stripe characters stay raw tile planes; every
 // other character slot is an uploaded texture.
 void battle_effect_tile_plane_slot_tests() {
     namespace fx = producer::operation_detail::effect_detail;
@@ -347,7 +347,8 @@ void battle_effect_tile_plane_slot_tests() {
     PORTEMON_CHECK(fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphic9Char"));
     PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphic0Palette"));
     PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphicXChar"));
-    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "character"));
+    PORTEMON_CHECK(fx::is_tile_plane_slot("battle-animation-callback", "character"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "palette"));
     PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-particle", "stripeGraphic0Char"));
 }
 
