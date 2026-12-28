@@ -9,6 +9,7 @@ local FieldMoveCutInBannerSources = require("romdump.src.config.FieldMoveCutInBa
 local ItemSources = require("romdump.src.config.ItemSources")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
+local MenuProtocol = require("libs.assets.src.MenuProtocol")
 local EndingSources = require("romdump.src.config.EndingSources")
 local StarterChoiceSources = require("romdump.src.config.StarterChoiceSources")
 local StartupSources = require("romdump.src.config.StartupSources")
@@ -1594,11 +1595,13 @@ local FIELD_RUNTIME = {
   "pokedex-data",
   "easy-chat-data",
   "mart",
+  "pokewalker",
   "bank",
   "summary",
   "spawns",
   "starter-choice",
-  "message-bank:196",
+  "message-bank:" .. MenuProtocol.START_MENU_MESSAGE_BANK,
+  "message-bank:" .. MenuProtocol.STANDARD_MESSAGE_BANK,
   "message-bank:40",
   "message-bank:46",
   "message-bank:265",
@@ -1638,6 +1641,48 @@ local function martPrerequisiteRefs(plan)
   -- sounds resolve through the adopted audio index to their banks.
   local refs = { plan:reference("items"), plan:reference("audio-catalog") }
   appendAudioBankRefs(refs, plan, MART_AUDIO_SEQUENCES, "mart")
+  return refs
+end
+
+-- What an on-demand screen needs besides its own leaves: the shared field UI
+-- and font it draws with, the roots it borrows art from, and the banks behind
+-- the cues its sources declare.
+---@param owner string
+---@param sourcesName string? config module that declares the screen's cues; a silent screen has none
+---@param borrowed string[]? further roots
+---@return fun(plan: ProductionPlanInstance): table[]
+local function screenPrerequisites(owner, sourcesName, borrowed)
+  local function prerequisiteRefs(plan)
+    local refs = { plan:reference("field-ui"), plan:reference("field-font") }
+    for _, name in ipairs(borrowed or {}) do
+      refs[#refs + 1] = plan:reference(name)
+    end
+    if sourcesName ~= nil then
+      local audio = require("romdump.src.config." .. sourcesName).audio
+      local cues = {}
+      for _, sequence in pairs(audio.sequences or audio) do
+        cues[#cues + 1] = sequence
+      end
+      refs[#refs + 1] = plan:reference("audio-catalog")
+      appendAudioBankRefs(refs, plan, cues, owner)
+    end
+    return refs
+  end
+  return prerequisiteRefs
+end
+
+local function pokegearPrerequisiteRefs(plan)
+  -- The radio plays one sequence per role.
+  local binding, err = PokegearSources.radioAudioRecords(plan.version.id)
+  if binding == nil then
+    error(err or "the pokegear radio audio binding is unavailable", 0)
+  end
+  local cues = {}
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    cues[#cues + 1] = binding[role]
+  end
+  local refs = { plan:reference("audio-catalog") }
+  appendAudioBankRefs(refs, plan, cues, "pokegear")
   return refs
 end
 
@@ -2267,6 +2312,8 @@ return {
   FIELD_RUNTIME = FIELD_RUNTIME,
   easyChatPrerequisiteRefs = easyChatPrerequisiteRefs,
   martPrerequisiteRefs = martPrerequisiteRefs,
+  screenPrerequisites = screenPrerequisites,
+  pokegearPrerequisiteRefs = pokegearPrerequisiteRefs,
   BAG_REQUIRED_NAMES = BAG_REQUIRED_NAMES,
   bagLeafRefs = bagLeafRefs,
   PC_REQUIRED_NAMES = PC_REQUIRED_NAMES,

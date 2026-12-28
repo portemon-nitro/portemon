@@ -4,6 +4,53 @@
 
 local ProductionInventories = {}
 
+-- Producer sources whose screens declare the cues they play.
+local CUE_SOURCES = {
+  "AlphPuzzleSources",
+  "BerryPotsSources",
+  "BugContestSwapSources",
+  "SafariAreaCustomizerSources",
+  "SafariDecorationSources",
+  "UnownReportSources",
+  "VoltorbFlipSources",
+}
+
+-- Sequence ids and banks of the declared screen and radio cues start past
+-- every id the fixed symbols below use.
+local CUE_SEQUENCE_BASE = 5000
+local CUE_BANK_BASE = 100
+
+---@param sequences table[] appended in place, one distinct bank per new symbol
+local function appendDeclaredCues(sequences)
+  local known, symbols = {}, {}
+  for _, record in ipairs(sequences) do
+    known[record.symbol] = true
+  end
+  local function add(symbol)
+    if not known[symbol] then
+      known[symbol] = true
+      symbols[#symbols + 1] = symbol
+    end
+  end
+  for _, name in ipairs(CUE_SOURCES) do
+    local audio = require("romdump.src.config." .. name).audio
+    for _, symbol in pairs(audio.sequences or audio) do
+      add(symbol)
+    end
+  end
+  for _, symbol in pairs(assert(require("romdump.src.config.PokegearSources").radioAudioRecords("heartgold"))) do
+    add(symbol)
+  end
+  table.sort(symbols)
+  for index, symbol in ipairs(symbols) do
+    sequences[#sequences + 1] = {
+      sequenceId = CUE_SEQUENCE_BASE + index,
+      symbol = symbol,
+      bankId = CUE_BANK_BASE + index,
+    }
+  end
+end
+
 local function range(last)
   local ids = {}
   for id = 0, last do
@@ -41,8 +88,9 @@ function ProductionInventories.sourcePlan()
   }) do
     sequences[#sequences + 1] = { sequenceId = symbol, symbol = symbol, bankId = 1 }
   end
-  sequences[#sequences + 1] = { sequenceId = 2, symbol = "SEQ_SE_DP_SELECT", bankId = 1 }
+  sequences[#sequences + 1] = { sequenceId = 2, symbol = "SEQ_PV", bankId = 3 }
   sequences[#sequences + 1] = { sequenceId = 1603, symbol = "SEQ_SE_DP_BAG_004B", bankId = 1 }
+  appendDeclaredCues(sequences)
   return {
     audioBankIds = range(800),
     audioSequences = sequences,

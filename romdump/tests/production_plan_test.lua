@@ -12,9 +12,10 @@ local ProductionInventories = require("tests.support.ProductionInventories")
 
 local T = {}
 
-local function planWithDiscovery()
+---@param versionId string? HeartGold when absent
+local function planWithDiscovery(versionId)
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
-  local plan = ProductionPlan.create("heartgold")
+  local plan = ProductionPlan.create(versionId or "heartgold")
   plan.adopted["source-plan"] = ProductionInventories.sourcePlan()
   plan.adopted["mon-layout"] = ProductionInventories.monLayout()
   return plan
@@ -252,6 +253,85 @@ function T.static_milestones_resolve_without_discovery_and_audio_ones_wait_for_i
   Assert.isNil(audio, "audio banks are chosen from the source inventory")
   Assert.equal(inventory, "source-plan", "the audio milestone names the inventory")
   Assert.notNil(planWithDiscovery():milestoneRoots("startup-audio"), "the audio milestone resolves once adopted")
+end
+
+local function rootKeys(roots)
+  local keys = {}
+  for _, ref in ipairs(roots) do
+    keys[refKeyOf(ref)] = true
+  end
+  return keys
+end
+
+local function bankOf(plan, sequence)
+  for _, record in ipairs(plan.adopted["source-plan"].audioSequences) do
+    if record.sequenceId == sequence or record.symbol == sequence then
+      return record.bankId
+    end
+  end
+  error("the inventory names no sequence " .. tostring(sequence))
+end
+
+function T.startup_audio_waits_for_both_banks_of_the_title_cry()
+  local CryPlayer = require("libs.hgss.src.audio.CryPlayer")
+  local StartupSources = require("romdump.src.config.StartupSources")
+  for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+    local plan = planWithDiscovery(versionId)
+    local keys = rootKeys(assert(plan:milestoneRoots("startup-audio")))
+    local species = StartupSources.TITLE_RESOURCES[versionId].crySpeciesId
+    Assert.isTrue(keys["audio-bank|bankId=" .. species] == true, "the legendary's own cry bank for " .. versionId)
+    local sequenceBank = bankOf(plan, CryPlayer.STANDARD_CRY_SEQUENCE_ID)
+    Assert.isTrue(keys["audio-bank|bankId=" .. sequenceBank] == true, "the bank behind the standard cry sequence")
+  end
+end
+
+function T.field_runtime_waits_for_the_menu_label_banks_and_the_pokewalker()
+  local MenuProtocol = require("libs.assets.src.MenuProtocol")
+  local keys = rootKeys(assert(planWithDiscovery():milestoneRoots("field-runtime")))
+  for _, bankId in ipairs({ MenuProtocol.START_MENU_MESSAGE_BANK, MenuProtocol.STANDARD_MESSAGE_BANK }) do
+    Assert.isTrue(keys["message-bank|bankId=" .. bankId] == true, "menu labels come from bank " .. bankId)
+  end
+  Assert.isTrue(keys.pokewalker == true, "the Pokewalker screen is ready with the field")
+end
+
+function T.on_demand_screens_wait_for_the_shared_ui_and_every_cue_they_declare()
+  local screens = {
+    ["alph-inscription"] = false,
+    ["alph-puzzle"] = "AlphPuzzleSources",
+    ["berry-pots"] = "BerryPotsSources",
+    ["bug-contest-swap"] = "BugContestSwapSources",
+    ["safari-area-customizer"] = "SafariAreaCustomizerSources",
+    ["safari-decoration"] = "SafariDecorationSources",
+    ["unown-report"] = "UnownReportSources",
+    ["voltorb-flip"] = "VoltorbFlipSources",
+  }
+  local plan = planWithDiscovery()
+  for family, sources in pairs(screens) do
+    local keys = rootKeys(assert(plan:dependencies(plan:reference(family))))
+    Assert.isTrue(keys["field-ui"] == true, family .. " waits for the field UI")
+    Assert.isTrue(keys["field-font"] == true, family .. " waits for the field font")
+    if sources then
+      local audio = require("romdump.src.config." .. sources).audio
+      Assert.isTrue(keys["audio-catalog"] == true, family .. " waits for the audio catalog")
+      for _, cue in pairs(audio.sequences or audio) do
+        Assert.isTrue(keys["audio-bank|bankId=" .. bankOf(plan, cue)] == true, family .. " waits for " .. cue)
+      end
+    end
+  end
+  local decoration = rootKeys(assert(plan:dependencies(plan:reference("safari-decoration"))))
+  Assert.isTrue(decoration["safari-object-models"] == true, "decorating draws the safari object models")
+  local pots = rootKeys(assert(plan:dependencies(plan:reference("berry-pots"))))
+  Assert.isTrue(pots.items == true and pots.bag == true, "berry pots draw bag items")
+end
+
+function T.pokegear_waits_for_the_music_of_every_radio_role()
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local plan = planWithDiscovery()
+  local keys = rootKeys(assert(plan:dependencies(plan:reference("pokegear"))))
+  Assert.isTrue(keys["audio-catalog"] == true, "the radio waits for the audio catalog")
+  for role, sequence in pairs(assert(PokegearSources.radioAudioRecords("heartgold"))) do
+    Assert.isTrue(keys["audio-bank|bankId=" .. bankOf(plan, sequence)] == true, "the radio waits for " .. role)
+  end
 end
 
 function T.complete_scope_covers_every_application_request_kind()

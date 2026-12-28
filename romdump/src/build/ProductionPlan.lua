@@ -8,6 +8,7 @@ local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local EndingSources = require("romdump.src.config.EndingSources")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
+local StartupSources = require("romdump.src.config.StartupSources")
 local SummarySources = require("romdump.src.config.SummarySources")
 local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
 local PlanFinalizers = require("romdump.src.build.plan.PlanFinalizers")
@@ -366,19 +367,10 @@ local LEAF_DEPENDENCIES = {
   ["move-icons"] = PlanRegistries.moveIconsLeafRefs,
   ["bank"] = PlanRegistries.bankLeafRefs,
   ["bank.pack-atlas"] = PlanRegistries.bankSpriteRefs,
-  ["alph-inscription"] = PlanRegistries.alphInscriptionLeafRefs,
-  ["alph-puzzle"] = PlanRegistries.alphPuzzleLeafRefs,
-  ["berry-pots"] = PlanRegistries.berryPotsLeafRefs,
-  ["bug-contest-swap"] = PlanRegistries.bugContestSwapLeafRefs,
-  ["unown-report"] = PlanRegistries.unownReportLeafRefs,
-  ["voltorb-flip"] = PlanRegistries.voltorbFlipLeafRefs,
   ["safari-object-models"] = PlanRegistries.safariObjectModelLeafRefs,
-  ["safari-area-customizer"] = PlanRegistries.safariAreaCustomizerLeafRefs,
-  ["safari-decoration"] = PlanRegistries.safariDecorationLeafRefs,
   ["pokewalker"] = pokewalkerLeaves,
   ["bag"] = PlanRegistries.bagLeafRefs,
   ["pokemon-care"] = PlanRegistries.careLeafRefs,
-  ["pokegear"] = PlanRegistries.pokegearLeafRefs,
   ["battle-ball"] = PlanRegistries.ballLeafRefs,
   ["battle-effect"] = PlanRegistries.battleEffectLeafRefs,
   ["battle-scene"] = PlanRegistries.battleSceneLeafRefs,
@@ -415,6 +407,54 @@ local PREREQUISITE_DEPENDENCIES = {
   ["pokedex"] = {
     prerequisites = PlanRegistries.pokedexPrerequisiteRefs,
     leaves = PlanRegistries.pokedexLeafRefs,
+    inventory = "source-plan",
+  },
+  ["alph-inscription"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("alph-inscription"),
+    leaves = PlanRegistries.alphInscriptionLeafRefs,
+  },
+  ["alph-puzzle"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("alph-puzzle", "AlphPuzzleSources"),
+    leaves = PlanRegistries.alphPuzzleLeafRefs,
+    inventory = "source-plan",
+  },
+  ["berry-pots"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("berry-pots", "BerryPotsSources", { "items", "bag" }),
+    leaves = PlanRegistries.berryPotsLeafRefs,
+    inventory = "source-plan",
+  },
+  ["bug-contest-swap"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("bug-contest-swap", "BugContestSwapSources"),
+    leaves = PlanRegistries.bugContestSwapLeafRefs,
+    inventory = "source-plan",
+  },
+  ["unown-report"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("unown-report", "UnownReportSources"),
+    leaves = PlanRegistries.unownReportLeafRefs,
+    inventory = "source-plan",
+  },
+  ["voltorb-flip"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("voltorb-flip", "VoltorbFlipSources"),
+    leaves = PlanRegistries.voltorbFlipLeafRefs,
+    inventory = "source-plan",
+  },
+  ["safari-area-customizer"] = {
+    prerequisites = PlanRegistries.screenPrerequisites("safari-area-customizer", "SafariAreaCustomizerSources"),
+    leaves = PlanRegistries.safariAreaCustomizerLeafRefs,
+    inventory = "source-plan",
+  },
+  ["safari-decoration"] = {
+    prerequisites = PlanRegistries.screenPrerequisites(
+      "safari-decoration",
+      "SafariDecorationSources",
+      { "safari-object-models" }
+    ),
+    leaves = PlanRegistries.safariDecorationLeafRefs,
+    inventory = "source-plan",
+  },
+  ["pokegear"] = {
+    prerequisites = PlanRegistries.pokegearPrerequisiteRefs,
+    leaves = PlanRegistries.pokegearLeafRefs,
     inventory = "source-plan",
   },
 }
@@ -1009,8 +1049,18 @@ function Plan:milestoneRoots(name)
   end
   if name == "startup-audio" then
     local roots = parseList({ "source-plan", "audio-catalog" })
+    -- The title cry plays the standard cry sequence with the legendary's own
+    -- bank, so it needs that sequence's bank and the species bank.
+    local crySpeciesId = StartupSources.TITLE_RESOURCES[self.version.id].crySpeciesId
     for _, ref in
-      ipairs(audioBankRefs(self, source, { "SEQ_GS_TITLE", "SEQ_GS_POKEMON_THEME", "SEQ_SE_DP_SELECT" }, {}))
+      ipairs(
+        audioBankRefs(
+          self,
+          source,
+          { "SEQ_GS_TITLE", "SEQ_GS_POKEMON_THEME", "SEQ_SE_DP_SELECT", "SEQ_PV" },
+          { crySpeciesId }
+        )
+      )
     do
       roots[#roots + 1] = ref
     end
