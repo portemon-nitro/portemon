@@ -116,6 +116,7 @@ struct EasyChatDataOperation final {
     std::uint32_t greeting_count = 0;
     std::uint32_t trendy_base = 0;
     std::uint32_t trendy_count = 0;
+    std::vector<std::uint32_t> never_word_ids;
     std::uint32_t seen_max_word_id = 0;
     std::uint32_t game_clear_max_word_id = 0;
     std::vector<EasyChatGroupSelection> groups;

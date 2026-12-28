@@ -380,6 +380,8 @@ static Result<std::monostate> decode_easy_chat_selections(const InputValue::Tabl
         !input_u32(field(parameter_table, "trendyBase"), operation.trendy_base) ||
         !input_u32(field(parameter_table, "trendyCount"), operation.trendy_count) ||
         operation.trendy_count == 0U || operation.trendy_count > 4096U ||
+        !input_u32_array(field(parameter_table, "neverWordIds"), operation.never_word_ids) ||
+        operation.never_word_ids.size() > 4096U ||
         !input_u32(field(parameter_table, "seenMaxWordId"), operation.seen_max_word_id) ||
         !input_u32(field(parameter_table, "gameClearMaxWordId"),
                    operation.game_clear_max_word_id) ||
@@ -514,33 +516,21 @@ static Result<std::monostate> decode_easy_chat_grid_avatar(const InputValue::Tab
 
 Result<Operation> decode_easy_chat_data(const InputValue& sources, const InputValue& parameters,
                                         const InputValue& outputs) {
-    constexpr std::array<std::string_view, 27> parameter_names{"versionId",
-                                                               "catalogSchema",
-                                                               "charmap",
-                                                               "wordBanks",
-                                                               "templateBanks",
-                                                               "templateMessages",
-                                                               "interfaceBanks",
-                                                               "groupLabelBank",
-                                                               "categoryEmpty",
-                                                               "tabs",
-                                                               "buttons",
-                                                               "promptAnswer",
-                                                               "promptIncomplete",
-                                                               "promptQuit",
-                                                               "ordinary",
-                                                               "greetingBase",
-                                                               "greetingCount",
-                                                               "trendyBase",
-                                                               "trendyCount",
-                                                               "seenMaxWordId",
-                                                               "gameClearMaxWordId",
-                                                               "groups",
-                                                               "initials",
-                                                               "gridCells",
-                                                               "primoWords",
-                                                               "avatarChoices",
-                                                               "avatarRows"};
+    constexpr std::array<std::string_view, 28> parameter_names{
+        "versionId",        "catalogSchema",
+        "charmap",          "wordBanks",
+        "templateBanks",    "templateMessages",
+        "interfaceBanks",   "groupLabelBank",
+        "categoryEmpty",    "tabs",
+        "buttons",          "promptAnswer",
+        "promptIncomplete", "promptQuit",
+        "ordinary",         "greetingBase",
+        "greetingCount",    "trendyBase",
+        "trendyCount",      "neverWordIds",
+        "seenMaxWordId",    "gameClearMaxWordId",
+        "groups",           "initials",
+        "gridCells",        "primoWords",
+        "avatarChoices",    "avatarRows"};
     if (!exact_fields(sources, {"messages"}) || !exact_fields(parameters, parameter_names) ||
         !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(

@@ -158,6 +158,7 @@ local function easyChatFamilies(version)
         greetingCount = EasyChatSources.greetingCount,
         trendyBase = EasyChatSources.trendyBase,
         trendyCount = EasyChatSources.trendyCount,
+        neverWordIds = EasyChatSources.neverWordIds,
         seenMaxWordId = EasyChatSources.seenMaxWordId,
         gameClearMaxWordId = EasyChatSources.gameClearMaxWordId,
         groups = groups,

@@ -1229,6 +1229,10 @@ void easy_chat_artifact_checks_tests(const ArrayEntries& array_entries, const Ar
                            string_field(*eligibility0, "kind") != nullptr &&
                            *string_field(*eligibility0, "kind") == "seen" &&
                            *string_field(*eligibility0, "speciesKey") == "ZERO");
+            const auto* eligibility1 = literal_field(words->at(1).value, "eligibility");
+            PORTEMON_CHECK(eligibility1 != nullptr &&
+                           *string_field(*eligibility1, "kind") == "never" &&
+                           string_field(*eligibility1, "speciesKey") == nullptr);
             const auto* tokens0 = array_entries(literal_field(words->at(0).value, "tokens"));
             PORTEMON_CHECK(tokens0 != nullptr && tokens0->size() == 3U);
             if (tokens0 != nullptr && tokens0->size() == 3U) {
@@ -1272,7 +1276,7 @@ void easy_chat_rejects_tests(const producer::EasyChatDataOperation& operation,
     }
     // A species identity absent from the catalog join rejects.
     {
-        const std::map<std::uint32_t, std::string> short_species{{0U, "ZERO"}};
+        const std::map<std::uint32_t, std::string> short_species{{1U, "ONE"}};
         PORTEMON_CHECK(
             !producer::easy_chat_data::assemble_catalog(operation, members, short_species));
     }
@@ -1364,6 +1368,7 @@ void easy_chat_data_operation_tests() {
     operation.greeting_count = 1U;
     operation.trendy_base = 20U;
     operation.trendy_count = 1U;
+    operation.never_word_ids = {1U};
     operation.seen_max_word_id = 1U;
     operation.game_clear_max_word_id = 1U;
     operation.groups = {{"g0", {2U}}};

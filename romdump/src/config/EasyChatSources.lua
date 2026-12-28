@@ -3900,6 +3900,9 @@ EasyChatSources.trendyCount = 32
 -- bound join species keys, words up to the game-clear bound need game
 -- clear, then greeting/trendy bits, then always available.
 EasyChatSources.seenMaxWordId = 495
+-- NONE/EGG/BAD_EGG are never offered: the source invalid-species predicate
+-- reads them as never seen.
+EasyChatSources.neverWordIds = { 0, 494, 495 }
 EasyChatSources.gameClearMaxWordId = 963
 
 -- Source graphics archive behind the editor presentation.

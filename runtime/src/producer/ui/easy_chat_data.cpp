@@ -294,6 +294,10 @@ struct CatalogAssembler final {
     }
 
     Result<LiteralValue> eligibility(std::uint32_t word_id) {
+        if (std::find(operation.never_word_ids.begin(), operation.never_word_ids.end(), word_id) !=
+            operation.never_word_ids.end())
+            return Result<LiteralValue>::success(
+                literal_record({{"kind", literal_string("never")}}));
         if (word_id <= operation.seen_max_word_id) {
             const auto found = species_by_native_id.find(word_id);
             if (found == species_by_native_id.end())
