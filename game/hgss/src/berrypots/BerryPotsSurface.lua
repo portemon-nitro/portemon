@@ -473,10 +473,10 @@ function Renderer:_drawTile(graphics, tileIndex, x, y)
 end
 
 -- Draws the source list menu: top/separator/bottom three-tile groups
--- with the selected row's highlight (+12) and the separator below it
--- (+18), row fills and centered Font4 labels in the normal/selected
--- inks. The feedback blink swaps the chosen row's ink pair every two
--- ticks.
+-- with the focused row's highlight (+12) and the separator below it
+-- (+18), row fills and centered Font4 labels in the normal ink. The
+-- chosen row alone takes the selected ink pair while its feedback
+-- blink shows it, swapping every two ticks.
 ---@param self BerryPotsSurface.Renderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown> pots view
@@ -489,7 +489,7 @@ function Renderer:_drawListMenu(graphics, view)
   local focused = view.focusedRow or 0
   local feedbackTicks = view.feedbackTicks or 0
   local blinking = view.phase == "contextFeedback"
-  local chosenSelected = not blinking or math.floor(feedbackTicks / 2) % 2 == 0
+  local chosenSelected = blinking and math.floor(feedbackTicks / 2) % 2 == 0
   local outerY = count == 3 and 56 or 80
   local function focusedAt(row)
     return row == focused

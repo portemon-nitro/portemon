@@ -1210,6 +1210,8 @@ function T.give_resume_decline_returns_to_browse_in_the_same_controller()
   })
   Assert.equal(nativeStatus(controller).state, "message", "the replacement text appears before Yes/No")
   controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "message", "the last page waits for its own acknowledgement")
+  controller:updateFixed({ { type = "confirm" } })
   Assert.equal(
     nativeStatus(controller).state,
     "give_question",
@@ -1241,6 +1243,9 @@ function T.give_resume_yes_shows_ordered_result_then_browses_in_place()
     message = { templateKey = "switchHeldPrompt", displayName = "LEAD", itemNames = { "CHERI BERRY" } },
   })
   controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({})
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "give_question", "the last page acknowledgement opens the prompt")
   controller:updateFixed({})
   controller:updateFixed({ { type = "confirm" } })
   for _ = 1, 8 do
@@ -1280,6 +1285,7 @@ function T.bag_give_question_decline_returns_from_the_same_controller()
     disposition = "bag",
     message = { templateKey = "switchHeldPrompt", displayName = "LEAD", itemNames = { "CHERI BERRY" } },
   })
+  controller:updateFixed({ { type = "confirm" } })
   controller:updateFixed({ { type = "confirm" } })
   controller:updateFixed({})
   controller:updateFixed({ { type = "cancel" } })
@@ -3121,19 +3127,22 @@ function T.question_outcome_answers_yes_no_and_cancel()
       kind = "changed",
       question = { templateKey = "learnMove", displayName = "MON0", moveNames = { "TACKLE" } },
     })
-    -- The three-page question prints its first pages with no prompt;
-    -- each acknowledgement turns one page with the continue sound.
-    for page = 1, 2 do
+    -- The three-page question prints every page with no prompt;
+    -- each acknowledgement turns one page with the continue sound,
+    -- and acknowledging the last page opens the prompt over it.
+    for page = 1, 3 do
       local paging = nativeStatus(controller)
       Assert.equal(paging.state, "message", "page " .. page .. " waits for acknowledgement")
       Assert.equal(paging.messagePage, page)
-      Assert.isNil(paging.prompt, "the prompt waits for the last page")
+      Assert.isNil(paging.prompt, "the prompt waits for the last page acknowledgement")
       local before = #sounds
       controller:updateFixed({ { type = "confirm" } })
-      Assert.deepEqual({ sounds[before + 1] }, { "SEQ_SE_DP_SELECT" }, "turning a page plays the continue sound")
+      if page < 3 then
+        Assert.deepEqual({ sounds[before + 1] }, { "SEQ_SE_DP_SELECT" }, "turning a page plays the continue sound")
+      end
     end
     local asking = nativeStatus(controller)
-    Assert.equal(asking.state, "confirm", "the last page opens the owned prompt")
+    Assert.equal(asking.state, "confirm", "acknowledging the last page opens the owned prompt")
     Assert.equal(asking.messagePage, 3, "the prompt opens over the last page")
     Assert.equal(asking.message.templateKey, "learnMove", "the question stays visible with its prompt")
     for _, event in ipairs(case.events) do

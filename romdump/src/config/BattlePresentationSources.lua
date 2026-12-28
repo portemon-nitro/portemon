@@ -2977,6 +2977,18 @@ for action, variants in pairs(BLOCKED_VARIANT_RECORDS) do
     }
   end
 end
+-- subscript_0073_EncoreStart: "{0} received an encore!" (msg 372-374).
+local ENCORED_VARIANT_RECORDS = {
+  own = 372,
+  wild = 373,
+  foe = 374,
+}
+for side, messageId in pairs(ENCORED_VARIANT_RECORDS) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/encored/" .. side] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
 for condition, variants in pairs(RESIDUAL_VARIANT_RECORDS) do
   for side, messageId in pairs(variants) do
     BattlePresentationSources.MESSAGE_RECORDS["battle/narration/residual/" .. condition .. "/" .. side] = {

@@ -482,4 +482,53 @@ function T.retired_barrier_survives_the_reaper_for_its_holder()
   end
 end
 
+-- A cell (or field) acquisition prefetch missed while walking blocks the
+-- caller on the transport until the controller answers instead of raising
+-- "is not ready" for a merely pending cell.
+function T.cell_and_field_emergency_ensure_blocks_until_the_controller_answers()
+  local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")
+  local requests, updates, answerAt = {}, 0, 3
+  local service = {
+    select = function()
+      return 1
+    end,
+    request = function(_, _, selector)
+      requests[#requests + 1] = selector
+      return 1
+    end,
+    observe = function()
+      if updates >= answerAt then
+        return true, nil
+      end
+      return nil, nil
+    end,
+    update = function()
+      updates = updates + 1
+      return { ordinary = 0 }
+    end,
+  }
+  local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
+  local host = provisioner:gameHost()
+  local descriptor = { matrixMemberId = 0, index = 201 }
+  Assert.isTrue(host.ensureCell(descriptor), "the emergency cell ensure returns once the controller answers")
+  Assert.equal(updates, answerAt, "the transport is pumped until the cell answer arrives")
+  Assert.equal(requests[1].requestKind, "cell", "the emergency demand names the cell")
+  Assert.equal(requests[1].urgency, "required", "the emergency cell demand is required")
+  Assert.equal(requests[1].matrixMemberId, 0, "the emergency cell demand carries its matrix member")
+  Assert.equal(requests[1].index, 201, "the emergency cell demand carries its index")
+
+  updates = 0
+  Assert.isTrue(host.ensureField(48), "the emergency field ensure returns once the controller answers")
+  Assert.equal(updates, answerAt, "the transport is pumped until the field answer arrives")
+  Assert.equal(requests[#requests].requestKind, "field", "the emergency demand names the field")
+  Assert.equal(requests[#requests].mapId, 48, "the emergency field demand carries its map")
+
+  service.observe = function()
+    return nil, "producer failed"
+  end
+  local ok, err = pcall(host.ensureCell, descriptor)
+  Assert.isFalse(ok, "a controller failure still raises")
+  Assert.equal(err, "producer failed", "the failure carries its cause")
+end
+
 return { tests = T }

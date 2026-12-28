@@ -239,13 +239,18 @@ end
 
 ---@param packet table<string, unknown> detached delivery packet picturing the event battlers
 ---@param side integer battler side under ordering (1 ally, 2 foe)
+---@param includeEventTime boolean? false reads only the delivered before/after views
 ---@return integer[] sorted distinct occupied positions for the side
-local function sidePositionOrder(packet, side)
+local function sidePositionOrder(packet, side, includeEventTime)
   local seen = {} ---@type table<integer, boolean>
   local order = {} ---@type integer[]
   local before = packet.before --[[@as table<string, unknown>?]]
   local after = packet.after --[[@as table<string, unknown>?]]
-  for _, view in ipairs({ before or {}, after or {}, packet.eventTime or {} }) do
+  local views = { before or {}, after or {} }
+  if includeEventTime ~= false then
+    views[#views + 1] = packet.eventTime or {}
+  end
+  for _, view in ipairs(views) do
     if type(view) == "table" then
       if side == 1 then
         collectSidePositions(view.own --[[@as table<integer, table<string, unknown>>?]], seen, order)
@@ -332,37 +337,79 @@ local function resolveEntry(packet, entry, role, slotGeometry)
       error(role .. " combatant " .. tostring(combatant) .. " carries no battle position", 0)
     end
   end
-  local order = sidePositionOrder(packet, side --[[@as integer]])
+  local ownOrder = sidePositionOrder(packet, 1)
+  local foeOrder = sidePositionOrder(packet, 2)
+  local order = side == 1 and ownOrder or foeOrder
   if #order == 0 then
     error(role .. " combatant " .. tostring(combatant) .. " has no live side positions", 0)
   end
   if #order > 2 then
     error(role .. " combatant " .. tostring(combatant) .. " has too many live side positions", 0)
   end
-  local battler = { side = side, position = position }
-  local row
-  if #order == 1 then
-    row = BattleScene.slotRow(battler, nil, slotGeometry)
-  else
-    local claimed = false
-    for _, slot in ipairs(order) do
-      if slot == position then
-        claimed = true
+  -- Native battler types follow the battle format, never live
+  -- occupancy: a doubles survivor keeps its declared double slot
+  -- after its partner faints, so packet-level positions decide
+  -- doubles once for both sides. Declared positions are sequential
+  -- (player side first, then foes): singles declare {1, 2} and
+  -- doubles declare own {1, 2} beside foes {3, 4}. Two live positions
+  -- on either side name doubles directly; a lone survivor's signal
+  -- (own 2, foe 3 or 4) reads the delivered views, whose records
+  -- carry declared positions, never checkpoint-only positions.
+  local doubles = #ownOrder >= 2 or #foeOrder >= 2
+  if not doubles then
+    for _, declared in ipairs(sidePositionOrder(packet, 1, false)) do
+      if declared == 2 then
+        doubles = true
         break
       end
     end
-    if not claimed then
-      error(
-        role
-          .. " combatant "
-          .. tostring(combatant)
-          .. " position "
-          .. tostring(position)
-          .. " is outside its live side order",
-        0
-      )
+  end
+  if not doubles then
+    for _, declared in ipairs(sidePositionOrder(packet, 2, false)) do
+      if declared == 3 or declared == 4 then
+        doubles = true
+        break
+      end
     end
-    row = BattleScene.slotRow(battler, order, slotGeometry)
+  end
+  local battler = { side = side, position = position }
+  local row
+  if not doubles then
+    row = BattleScene.slotRow(battler, nil, slotGeometry)
+  else
+    -- Declared positions rank by their side's declared order; legacy
+    -- positions outside that universe keep their live claimed rank.
+    local declaredOrder = (side == 1 and { 1, 2 } or { 3, 4 }) --[[@as integer[] ]]
+    local declared = false
+    for _, slot in ipairs(declaredOrder) do
+      if slot == position then
+        declared = true
+        break
+      end
+    end
+    if declared then
+      row = BattleScene.slotRow(battler, declaredOrder, slotGeometry)
+    else
+      local claimed = false
+      for _, slot in ipairs(order) do
+        if slot == position then
+          claimed = true
+          break
+        end
+      end
+      if not claimed then
+        error(
+          role
+            .. " combatant "
+            .. tostring(combatant)
+            .. " position "
+            .. tostring(position)
+            .. " is outside its live side order",
+          0
+        )
+      end
+      row = BattleScene.slotRow(battler, order, slotGeometry)
+    end
   end
   assert(type(row) == "table", role .. " resolves its native slot row")
   local sideType = row.sideType
@@ -1231,6 +1278,10 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
       -- The Disable animation rides the admitted primary above; the
       -- operation itself owns no second root.
       pushOmit("omit:disable-application-carries-no-root")
+    elseif operationKind == "encore-applied" then
+      -- The Encore animation rides the admitted primary above; the
+      -- operation itself owns no second root.
+      pushOmit("omit:encore-application-carries-no-root")
     elseif operationKind == "switch-ready" then
       local reason = applied.reason
       local departing = applied.departing

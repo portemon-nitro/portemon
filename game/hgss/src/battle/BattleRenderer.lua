@@ -6536,12 +6536,18 @@ local function drawEvolutionMain(resources, evolution, textPalette)
   graphics.rectangle("fill", 0, 0, 256, 192)
   graphics.setColor(1, 1, 1, 1)
   local background = assets:drawable("battle:evolution:main")
-  if background ~= nil then
-    drawArtwork(graphics, background, nil, 0, 0)
+  if background ~= nil and bottom > top then
+    -- The compiled main raster is EvolutionScene's BG3 dome: the retail
+    -- window keeps BG3 (and BG0 below) inside-only, so the dome is
+    -- clipped to the same moving slit as the particles instead of
+    -- glowing past the slit edges at the top and bottom of the screen.
+    LogicalSurface.clip(graphics, { x = 0, y = top, width = 256, height = bottom - top }, function()
+      drawArtwork(graphics, background, nil, 0, 0)
+    end)
   end
   -- Retail Pokepics are OBJs: the outside window mask keeps BG1 and OBJ
-  -- visible, so the portraits draw full-screen while only the BG0 3D
-  -- particles stay clipped to the narrowing window.
+  -- visible, so the portraits draw full-screen while the BG3 dome and
+  -- the BG0 3D particles stay clipped to the narrowing window.
   if selectors ~= nil then
     local function drawPicture(selector, scale, frame, xOffset)
       if scale <= 0 then

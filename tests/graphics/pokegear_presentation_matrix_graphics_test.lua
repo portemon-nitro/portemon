@@ -51,6 +51,20 @@ local function visualRef(path, width, height)
   return { image = path, width = width, height = height, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- One single-frame dimmed sprite sequence per compiled id: the matrix
 -- never paints phone sprites, but the generated family identity
 -- requires the dimmed set on every validating manifest.
@@ -115,10 +129,14 @@ local function fixtureManifest()
     mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
-    configure = { foreground = configureForeground, patch = configurePatch },
+    configure = {
+      foreground = configureForeground,
+      patch = configurePatch,
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = {
       foreground = phoneForeground,
       foregroundDim = phoneForegroundDim,
@@ -133,9 +151,31 @@ local function fixtureManifest()
       upper = mapUpper,
       world = visualRef("assets/generated/pokegear/map-world.g4im", 256, 192),
       upperBase = visualRef("assets/generated/pokegear/map-upper-base.g4im", 256, 192),
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im", 256, 192) },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im", 256, 192) },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im", 256, 280) },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
     },
-    fly = { pairs = { visualRef("assets/generated/pokegear/fly-pair-1.g4im", 256, 192) } },
-    radio = { main = radioMain, second = radioSecond, upper = radioUpper },
+    fly = {
+      pairs = { visualRef("assets/generated/pokegear/fly-pair-1.g4im", 256, 192) },
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im", 256, 192) },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im", 256, 192) },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im", 256, 192) },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im", 256, 192) },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im", 256, 192) },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im", 256, 16) },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = radioMain,
+      second = radioSecond,
+      upper = radioUpper,
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 }, [5] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-5-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
+    },
     catalog = {
       contacts = {
         { key = "matrix.caller.elm", sortWeight = 10 },
@@ -158,6 +198,7 @@ local function fixtureManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},

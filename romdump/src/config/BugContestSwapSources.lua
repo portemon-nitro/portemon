@@ -34,11 +34,13 @@ BugContestSwapSources.archive = {
   -- top 256x192.
   visibleHeight = 192,
   -- Sprite sequences: 0 is the panel frame, 1 the choice cursor under
-  -- palette override bank 1. Cells select numeric OBJ mapping zero.
+  -- palette override bank 1. The cell bank header selects OBJ mapping
+  -- 1 (tile indices count in 64-byte units); the compiler refuses a
+  -- declaration that disagrees with the decoded bank header.
   panelSequenceId = 0,
   cursorSequenceId = 1,
   cursorPaletteBank = 1,
-  cellMapping = 0,
+  cellMapping = 1,
 }
 
 -- Health-bar tiles on the panel-window character set (DrawHpBar): six
@@ -67,6 +69,8 @@ BugContestSwapSources.messages = {
 -- the panel windows at (1, 2, 0), and the gender labels at the source
 -- male (7, 8, 0) and female (3, 4, 0) colors. Entries name
 -- { foreground, shadow, background } slots in the role's font palette.
+-- Background slot 0 is the hardware transparent index, so the panel
+-- roles lower it to transparent runtime ink over the panel chrome.
 BugContestSwapSources.textInk = {
   main = { archive = "NARC_graphic_font", member = 7, foreground = 1, shadow = 2, background = 15 },
   panel = { archive = "NARC_graphic_font", member = 7, foreground = 1, shadow = 2, background = 0 },

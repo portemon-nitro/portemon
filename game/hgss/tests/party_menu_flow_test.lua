@@ -1652,6 +1652,7 @@ function T.tests.bag_give_to_an_occupied_holder_asks_before_any_change(context)
       "the held-item question uses its generated template"
     )
     status = drive(rig, { { type = "confirm" } })
+    status = drive(rig, { { type = "confirm" } })
     Assert.isNil(status.transition, "entering Yes/No stays inside the existing Party app")
     status = drive(rig, {})
     Assert.equal(
@@ -2373,13 +2374,13 @@ function T.tests.evolution_stone_target_stamps_able_and_unable(context)
 end
 
 -- Pages through the three-page delete-a-move question: the Yes/No
--- prompt opens only over its last printer page.
+-- prompt opens only once the last printer page is acknowledged.
 local function askToDeleteAMove(rig)
   local status = untilChildState(rig, "message")
   Assert.equal(partyChild(status).message.templateKey, "learnMove", "a full set asks to delete a move")
-  for page = 1, 2 do
+  for page = 1, 3 do
     Assert.equal(partyChild(liveStatus(rig)).messagePage, page, "the question prints page " .. page)
-    Assert.isNil(partyChild(liveStatus(rig)).prompt, "the prompt waits for the last page")
+    Assert.isNil(partyChild(liveStatus(rig)).prompt, "the prompt waits for the last page acknowledgement")
     drive(rig, { { type = "confirm" } })
   end
   status = untilChildState(rig, "confirm")
@@ -2418,6 +2419,14 @@ function T.tests.rare_candy_full_move_set_decline_keeps_the_moves_and_still_evol
   drive(rig, { { type = "confirm" } })
   for _ = 1, 12 do
     rig.flow:updateFixed({})
+  end
+  -- The stop question prints its pages before its prompt opens;
+  -- acknowledge through them without answering yet.
+  for _ = 1, 40 do
+    if partyChild(liveStatus(rig)).state == "confirm" then
+      break
+    end
+    drive(rig, { { type = "confirm" } })
   end
   status = untilChildState(rig, "confirm")
   Assert.equal(partyChild(status).message.templateKey, "stopTeach", "declining asks whether to stop")

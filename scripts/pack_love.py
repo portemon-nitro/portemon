@@ -30,10 +30,6 @@ FONT_FILES = (
 AUDIO_FILES = tuple(
     f"assets/audio/launcher/{name}.ogg" for name in ("boot", "focus", "confirm", "back", "error")
 ) + ("assets/audio/launcher/README.md",)
-MAIN_MENU_ICON_FILES = (
-    "assets/ui/mainmenu/sign-out-left.png",
-    "assets/ui/mainmenu/LICENSE.phosphor.txt",
-)
 INPUT_GLYPH_FILES = (
     "assets/ui/input/tilemap_white_packed.png",
     "assets/ui/input/LICENSE.kenney.txt",
@@ -49,7 +45,6 @@ REQUIRED_FILES = (
     *FONT_FILES,
     *AUDIO_FILES,
     BOOT_LOGO_FILE,
-    *MAIN_MENU_ICON_FILES,
     *INPUT_GLYPH_FILES,
 )
 SEMVER_IDENTIFIER = r"[0-9A-Za-z-]+"

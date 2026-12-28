@@ -286,15 +286,30 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
     },
   }
 
+  -- Record how many draws precede each clip entry so the assertions
+  -- below prove the background draw itself runs under the window clip,
+  -- not merely that two clips exist somewhere in the frame.
+  local clipDrawCounts = {}
+  local intersectScissor = graphics.intersectScissor
+  graphics.intersectScissor = function(...)
+    clipDrawCounts[#clipDrawCounts + 1] = #graphics.draws
+    return intersectScissor(...)
+  end
   BattleRenderer.drawPane(resources, evolution, "detail", {}, {})
   Assert.deepEqual(
     graphics.scissorIntersections[1].requested,
     { 0, 40, 256, 80 },
+    "the BG3 background dome is clipped to the moving retail window"
+  )
+  Assert.deepEqual(
+    graphics.scissorIntersections[2].requested,
+    { 0, 40, 256, 80 },
     "the BG0 3D particles stay clipped to the moving retail window while the OBJ portraits draw full-screen"
   )
+  Assert.equal(clipDrawCounts[1], 0, "the background dome draws under the first window clip")
   Assert.isTrue(
     graphics.draws[1].image == mainBg,
-    "the source BG2 gradient spans the main display outside the moving OBJ window"
+    "the source gradient draws first, under the moving window clip"
   )
   local pictures = {}
   local particleBlit = nil

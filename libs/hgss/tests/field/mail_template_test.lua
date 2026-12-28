@@ -137,6 +137,12 @@ function T.converts_persisted_lines_to_numeric_messages_verbatim()
   Assert.deepEqual(flagged.words, { 0x8005, NULL_WORD })
   local edges = MailTemplate.toMessage({ template = "mail-template:0:19", words = { "5", false } })
   Assert.deepEqual(edges, { bank = 0, number = 19, words = { 5, NULL_WORD } })
+  for _, word in ipairs({ "0x2A", " 42", "042", "42 " }) do
+    Assert.isFalse(
+      pcall(MailTemplate.toMessage, { template = "mail-template:2:4", words = { word, false } }),
+      "non-canonical word spelling " .. word .. " fails conversion"
+    )
+  end
 end
 
 function T.rejects_malformed_template_keys_and_word_fields()

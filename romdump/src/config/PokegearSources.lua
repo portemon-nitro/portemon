@@ -139,6 +139,20 @@ function PokegearSources.phoneUpper(skin)
   return { char = 16 + skin, screen = 22 + skin, palette = 4 + skin }
 end
 
+-- The radio windows (all .palette = 0 in pokegear_radio_gfx.c) print
+-- in text colors (1,2,0): the title window resolves bank 0 of the
+-- MAIN palette member (10+skin, loaded to MAIN_BG), while the host and
+-- script windows resolve bank 0 of the SUB palette member (4+skin,
+-- loaded to SUB_BG). These are NCLR-local banks of those members.
+PokegearSources.radioTitlePaletteBank = 0
+PokegearSources.radioWindowPaletteBank = 0
+
+-- The radio lower screens run 38 tiles tall for main (256x304: the
+-- visible 24 rows plus the channel-button face rows at y192 and the
+-- empty rows below) and 24 tiles for second and upper (256x192).
+-- Main and second share the character member per skin; retail loads
+-- main in front of second, so neither plane is cropped or clipped to
+-- the visible rows by the producer.
 function PokegearSources.radioMain(skin)
   return { char = 16 + skin, screen = 22 + skin, palette = 10 + skin }
 end
@@ -264,9 +278,10 @@ PokegearSources.mapSpriteOrder = { "markers", "mapObjects", "wordPlate" }
 -- sprite resource descriptors of archive a/1/7/5 bind these members:
 -- setup descriptors 40-43 point at setup archive members 3/2/1/0 and
 -- phone descriptors 44-47 at phone archive members 3/2/1/0. Per-sequence
--- palette banks are untranscribed for the setup card, so every setup
--- sequence draws with bank 0 following the unlisted-sequence convention
--- below. The phone card transcribes the sSpriteTemplates palette slots
+-- palette banks follow the setup templates in
+-- pokegear_configure_gfx.c: the four corner-cursor templates name
+-- hardware slot 6 (local bank 2 after the slot-4 upload base), and
+-- sequence 9 keeps bank 0. The phone card transcribes the sSpriteTemplates palette slots
 -- from pokegear_phone_gfx.c. The templates name hardware OBJ palette
 -- slots, while the source uploads NCLR member 0 at hardware color entry
 -- 0x40 (slot 4, four banks per sixteen colors), so each template slot
@@ -285,7 +300,19 @@ PokegearSources.configureSpritePalette = 0
 PokegearSources.phoneSpritePalette = 0
 
 PokegearSources.configureSprites = {
-  configure = { char = 1, cell = 2, anim = 3, banks = {} },
+  configure = { char = 1, cell = 2, anim = 3, banks = { [1] = 2, [2] = 2, [3] = 2, [4] = 2 } },
+}
+
+-- The radio OBJ set (resdat descriptors 36-39 over the radio archive):
+-- CHAR/CELL/ANIM are radio archive members 1/2/3 with palette member 0.
+-- Compiled sequences are one-based NANR index+1: the cursor template
+-- names animation 0 (compiled sequence 1) at hardware palette slot 4,
+-- and the four speaker templates name animations 1-4 (compiled
+-- sequences 2-5) at slot 5; the radio palette uploads at slot 4
+-- (0x40), so local banks are 0 for the cursor and 1 for the speakers.
+PokegearSources.radioSpritePalette = 0
+PokegearSources.radioSprites = {
+  radio = { char = 1, cell = 2, anim = 3, banks = { [2] = 1, [3] = 1, [4] = 1, [5] = 1 } },
 }
 
 PokegearSources.configureSpriteOrder = { "configure" }
@@ -373,38 +400,43 @@ PokegearSources.broadcastSchedule = {
   cycling = { station = 3, period = 3, shows = { "radio.search-party", "radio.serial-drama", "radio.buena" } },
 }
 
--- Per-show message token references by semantic show key. Banks and
--- entries are field message identities, one-based entry numbers.
+-- Per-show message token references by semantic show key. Banks are
+-- field message member identities; entries are zero-based source
+-- message numbers (title 0, host 1, intro 2, outro 3).
 PokegearSources.broadcastMessages = {
   ["radio.music"] = {
-    title = { bank = 500, entry = 1 },
-    intro = { bank = 500, entry = 2 },
-    march = { bank = 500, entry = 10 },
-    lullaby = { bank = 500, entry = 11 },
-    hoenn = { bank = 500, entry = 12 },
-    sinnoh = { bank = 500, entry = 13 },
-    cardSelection = { bank = 500, entry = 14 },
-    marchAlternate = { bank = 500, entry = 15 },
+    title = { bank = 416, entry = 0 },
+    intro = { bank = 416, entry = 2 },
+    march = { bank = 416, entry = 4 },
+    lullaby = { bank = 416, entry = 5 },
+    hoenn = { bank = 416, entry = 10 },
+    sinnoh = { bank = 416, entry = 11 },
+    cardSelection = { bank = 416, entry = 3 },
+    marchAlternate = { bank = 416, entry = 12 },
   },
   ["radio.talk"] = {
-    title = { bank = 501, entry = 1 },
-    intro = { bank = 501, entry = 2 },
-    outbreak = { bank = 501, entry = 3 },
-    detail = { bank = 501, entry = 5 },
-    pairBase = { bank = 502, entryBase = 1, pairCount = 5 },
+    title = { bank = 414, entry = 0 },
+    intro = { bank = 414, entry = 2 },
+    outbreak = { bank = 414, entry = 32 },
+    pairLine = { bank = 414, entry = 4 },
+    flavorLine = { bank = 414, entry = 5 },
   },
   ["radio.search-party"] = {
-    title = { bank = 503, entry = 1 },
-    lines = { bank = 503, firstEntry = 2, lineCount = 4 },
+    title = { bank = 419, entry = 0 },
+    intro = { bank = 419, entry = 2 },
+    outro = { bank = 419, entry = 3 },
+    episodeBase = { bank = 419, entryBase = 4 },
   },
   ["radio.serial-drama"] = {
-    title = { bank = 504, entry = 1 },
-    lines = { bank = 504, firstEntry = 2, lineCount = 4 },
+    title = { bank = 413, entry = 0 },
+    intro = { bank = 413, entry = 2 },
+    outro = { bank = 413, entry = 3 },
+    episodeBase = { bank = 413, entryBase = 4 },
   },
   ["radio.buena"] = {
-    intro = { bank = 411, entry = 1 },
-    introContinue = { bank = 411, entry = 2 },
-    message4 = { bank = 411, entry = 3 },
+    title = { bank = 411, entry = 0 },
+    intro = { bank = 411, entry = 2 },
+    outro = { bank = 411, entry = 3 },
     tokenBank = 66,
     tokenBase = 40,
     replyBank = 411,
@@ -412,33 +444,33 @@ PokegearSources.broadcastMessages = {
     replyWithoutCard = 5,
   },
   ["radio.trainer-profiles"] = {
-    title = { bank = 505, entry = 1 },
-    lines = { bank = 505, firstEntry = 2, lineCount = 4 },
+    title = { bank = 420, entry = 0 },
+    intro = { bank = 420, entry = 2 },
+    outro = { bank = 420, entry = 3 },
+    episodeBase = { bank = 420, entryBase = 4 },
   },
   ["radio.town-people"] = {
-    title = { bank = 506, entry = 1 },
-    lines = { bank = 506, firstEntry = 2, lineCount = 4 },
+    title = { bank = 415, entry = 0 },
+    intro = { bank = 415, entry = 2 },
+    outro = { bank = 415, entry = 3 },
+    episodeBase = { bank = 415, entryBase = 4 },
   },
   ["radio.poke-flute"] = {
-    title = { bank = 507, entry = 1 },
-    lines = { bank = 507, firstEntry = 2, lineCount = 2 },
+    title = { bank = 417, entry = 0 },
   },
   ["radio.unown"] = {
-    title = { bank = 508, entry = 1 },
-    lines = { bank = 508, firstEntry = 2, lineCount = 2 },
+    title = { bank = 410, entry = 0 },
   },
   ["radio.rocket"] = {
-    title = { bank = 509, entry = 1 },
-    lines = { bank = 509, firstEntry = 2, lineCount = 2 },
-    takeoverLines = { bank = 509, firstEntry = 4, lineCount = 2 },
+    title = { bank = 418, entry = 0 },
+    line = { bank = 418, entry = 2 },
   },
   ["radio.mahogany"] = {
-    title = { bank = 510, entry = 1 },
-    lines = { bank = 510, firstEntry = 2, lineCount = 2 },
+    title = { bank = 409, entry = 0 },
   },
   ["radio.commercial"] = {
-    title = { bank = 511, entry = 1 },
-    lines = { bank = 511, firstEntry = 2, lineCount = 2 },
+    title = { bank = 412, entry = 0 },
+    lineBase = { bank = 412, entryBase = 2 },
   },
 }
 

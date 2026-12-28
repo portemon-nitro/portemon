@@ -74,6 +74,9 @@ local VAR_ROAMER_RAIKOU_STATUS = assert(FieldScriptSymbols.variablesByName.VAR_R
 local VAR_ROAMER_LATIAS_STATUS = assert(FieldScriptSymbols.variablesByName.VAR_ROAMER_LATIAS_STATUS)
 -- The room's frame table starts its scene while this source word is 0; holding
 -- it off lets a scenario publish the save the player carried into the League.
+-- The word is a retail temp variable, zeroed by the fresh-entry temp clear,
+-- so the hold is applied after boot construction (bootHofEnding), before the
+-- first tick can claim the frame scene.
 local VAR_HOF_FRAME_ENTRY = assert(FieldScriptSymbols.variablesByName.VAR_TEMP_x4001)
 
 -- Source roamer status words: 1 marks a captured roamer the ending leaves
@@ -113,9 +116,6 @@ local function harnessAt(options)
     if options.cleared then
       worldState:setFlag(FLAG_GAME_CLEAR)
     end
-    if options.holdFrameScene then
-      worldState:setVar(VAR_HOF_FRAME_ENTRY, 1)
-    end
     for variable, value in pairs(options.variables or {}) do
       worldState:setVar(variable, value)
     end
@@ -129,6 +129,7 @@ local function harnessAt(options)
     game.worldState = worldState
     return game
   end
+  harness.holdFrameScene = options.holdFrameScene == true
   return harness
 end
 
@@ -168,6 +169,12 @@ local function bootHofEnding(harness)
       end,
     },
   })
+  if harness.holdFrameScene then
+    -- Fresh-entry temp clearing already ran during boot construction;
+    -- raise the frame-entry word now, before the first tick, to hold
+    -- the room's scene until the scenario releases it.
+    game:setWorldState({ variable = VAR_HOF_FRAME_ENTRY, value = 1 })
+  end
   return bootEnding(game, routes), routes
 end
 

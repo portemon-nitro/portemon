@@ -190,8 +190,10 @@ local function stripTerminal(tokens)
 end
 
 -- Expands one sentence to its display fragment stream through the same
--- template and word resolver, ignoring selection locks. Buffering stops
--- at the first null field; embedded word terminators never concatenate.
+-- template and word resolver, ignoring selection locks. Word buffering
+-- stops at the first null field (matching the source expansion), but
+-- template literals around and after the empty substitution still
+-- print; embedded word terminators never concatenate.
 ---@param message table<string, unknown>
 ---@return table<integer, table<string, unknown>> detached fragment tokens
 function EasyChatCatalog:expandMessage(message)
@@ -203,16 +205,18 @@ function EasyChatCatalog:expandMessage(message)
   local words = assert(message.words, "sentence expansion requires its words")
   local out = {}
   local slot = 1
+  local stopped = false
   for _, token in ipairs(template.tokens) do
     if token.kind == "substitution" then
       local wordId = words[slot]
-      if wordId == nil or wordId == EasyChatCatalog.NULL_WORD then
-        break
-      end
-      for _, fragment in ipairs(stripTerminal(self:wordTokens(wordId))) do
-        out[#out + 1] = fragment
-      end
       slot = slot + 1
+      if stopped or wordId == nil or wordId == EasyChatCatalog.NULL_WORD then
+        stopped = true
+      else
+        for _, fragment in ipairs(stripTerminal(self:wordTokens(wordId))) do
+          out[#out + 1] = fragment
+        end
+      end
     else
       if token.kind ~= "eos" then
         out[#out + 1] = token

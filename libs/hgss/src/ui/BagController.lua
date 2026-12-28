@@ -653,13 +653,15 @@ function BagController:_logicalSlotCount()
 end
 
 -- Builds the ephemeral browse graph over the current pocket, item count,
--- tab order, and remembered cell. Grid adjacency is absolute: same-row
--- siblings sideways, two cells vertically, and the horizontal page edges
--- turn the page (BagApp nav table: LEFT from the left column presses
--- PREV_PAGE, RIGHT from the right column presses NEXT_PAGE, wrapping
--- around the pocket) instead of sliding the window by a row. The top
--- row goes up to the active-pocket tab on every page (BAG_NAV_UP to
--- CURRENT_POCKET), and the last logical row goes down to Cancel.
+-- tab order, and remembered cell. Grid adjacency is page-local: same-row
+-- siblings sideways, two cells vertically inside the page, and the
+-- horizontal page edges turn the page (BagApp nav table: LEFT from the
+-- left column presses PREV_PAGE, RIGHT from the right column presses
+-- NEXT_PAGE, wrapping around the pocket) instead of sliding the window
+-- by a row. The top row goes up to the active-pocket tab on every page
+-- (BAG_NAV_UP to CURRENT_POCKET), the bottom-left slot goes down to
+-- that tab, and the bottom-right slot goes down to Cancel, on every
+-- page alike: vertical edges never turn the page.
 -- Tabs wrap through the pocket order and travel vertically back to the
 -- remembered cell, as does Cancel upward.
 ---@return table<string, table<string, string[]>>
@@ -687,7 +689,14 @@ function BagController:_browseGraph()
       right = { slotNode(nextStart + slotInPage) }
     end
     local up = slotInPage >= 2 and { slotNode(absolute - 2) } or { tabNode(pocket) }
-    local down = absolute + 2 < slotCount and { slotNode(absolute + 2) } or { CANCEL_NODE }
+    local down
+    if slotInPage == 4 then
+      down = { tabNode(pocket) }
+    elseif slotInPage == 5 then
+      down = { CANCEL_NODE }
+    else
+      down = { slotNode(absolute + 2) }
+    end
     graph[id] = { up = up, down = down, left = left, right = right }
   end
   local order = BagSave.POCKET_ORDER
@@ -815,11 +824,21 @@ function BagController:_move(direction)
   local before = parseSlot(self._focusNode)
   local target = FocusGraph.move(self:_browseGraph(), self._focusNode, direction)
   assert(type(target) == "string", "bag browse nodes are string ids")
-  self:_applyFocusNode(target)
   local after = parseSlot(target)
   if before ~= nil and after ~= nil and pageStart(before) ~= pageStart(after) then
+    -- A horizontal page edge presses the page arrow first (retail
+    -- BagApp_PressButton flashes PREV_PAGE/NEXT_PAGE behind
+    -- WaitButtonAnim): the flash latches now and the wrapped focus
+    -- lands only once it settles.
+    if self._feedback ~= nil then
+      return
+    end
     self:_play(EFFECT.select)
+    local kind = direction == "left" and "pagePrevious" or "pageNext"
+    self:_startFeedback(kind, { kind = "focusSlot", absolute = after })
+    return
   end
+  self:_applyFocusNode(target)
 end
 
 -- The focused absolute cell while plain browsing, or nil on tabs/Cancel.
@@ -1041,6 +1060,18 @@ function BagController:_runContinuation(continuation)
   local kind = assert(continuation.kind, "continuations carry their kind")
   if kind == "toBrowsing" then
     self:_toBrowsing()
+    return
+  end
+  if kind == "changePage" then
+    local page = continuation.page
+    assert(type(page) == "number" and page % 1 == 0, "page continuations carry their turn")
+    self:_turnPage(page)
+    return
+  end
+  if kind == "focusSlot" then
+    local absolute = continuation.absolute
+    assert(type(absolute) == "number" and absolute % 1 == 0, "focus continuations carry their slot")
+    self:_applyFocusNode(slotNode(absolute))
     return
   end
   self:_refresh()
@@ -1774,6 +1805,8 @@ function BagController:_moveTargetStep(direction)
   else
     return
   end
+  -- The move target is an absolute item index, not a browse cursor:
+  -- vertical steps cross page boundaries as the window follows.
   self:_setMoveTarget(self._moveTarget + delta)
 end
 
@@ -2089,11 +2122,26 @@ function BagController:_info()
   end
 end
 
--- Turns one whole page inside the pocket and voices the turn once,
--- wrapping around the pocket exactly like BagApp_State_ChangePage.
--- Browse focus keeps its slot within the page.
+-- Presses one page arrow: the turn voices once and latches behind
+-- the generated arrow flash, turning only once it settles, exactly
+-- like BagApp_PressButton flashing PREV_PAGE/NEXT_PAGE ahead of
+-- BagApp_State_ChangePage. A latched flash owns the tick, so a
+-- second press waits instead of stacking turns.
 ---@param page integer -1 for previous, 1 for next
 function BagController:_page(page)
+  if self:_count() <= 6 or self._feedback ~= nil then
+    return
+  end
+  self:_play(EFFECT.select)
+  self:_startFeedback(page > 0 and "pageNext" or "pagePrevious", { kind = "changePage", page = page })
+end
+
+-- Turns one whole page inside the pocket, wrapping around the
+-- pocket exactly like BagApp_State_ChangePage. Browse focus keeps
+-- its slot within the page. The select cue already voiced at the
+-- press, so the turn itself stays silent.
+---@param page integer -1 for previous, 1 for next
+function BagController:_turnPage(page)
   local count = self:_count()
   if count <= 6 then
     return
@@ -2112,7 +2160,6 @@ function BagController:_page(page)
     return
   end
   cursor:setScroll(pocket, start)
-  self:_play(EFFECT.select)
   local focused = parseSlot(self._focusNode)
   local offset = focused ~= nil and focused % 6 or 0
   self:_applyFocusNode(slotNode(start + offset))

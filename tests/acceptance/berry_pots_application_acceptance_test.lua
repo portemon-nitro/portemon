@@ -258,6 +258,27 @@ function T.tests.the_route_36_gift_grants_the_planter_and_berries()
       end
     end
     Assert.isTrue(finished, "the gift script finishes")
+    -- The won static battle must also retire the tree: the map's on-load
+    -- script converts the engaging flag into the hide flag and deletes the
+    -- actor as the field restores, before the gift script resumes.
+    Assert.isTrue(
+      game.runtime.scripts.worldState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_HIDE_ROUTE_36_SUDOWOODO),
+      "the won Sudowoodo battle sets its hide flag as the field restores"
+    )
+    Assert.isNil(
+      game:actor("map:" .. tostring(game:snapshot().mapId) .. ":object:4"),
+      "the Sudowoodo tree leaves the field after the won battle"
+    )
+    -- The north-facing post-battle scene plays out: the player steps back
+    -- south from the tree tile, and after the gifts the girl runs west
+    -- off the route and hides.
+    local afterPlayer = game:snapshot().player
+    Assert.equal(afterPlayer.fieldX, player.fieldX, "the player keeps their column through the scene")
+    Assert.equal(afterPlayer.fieldZ, player.fieldZ + 1, "the player steps south after the battle")
+    Assert.isNil(
+      game:actor("map:" .. tostring(game:snapshot().mapId) .. ":object:5"),
+      "the girl runs west and hides after the gifts"
+    )
     Assert.equal(bag:quantity(PLANTER), 1, "the gift leaves exactly one planter")
     Assert.equal(bag:quantity("ORAN_BERRY"), 3, "the gift leaves three Oran berries")
     Assert.equal(bag:quantity("PECHA_BERRY"), 3, "the gift leaves three Pecha berries")

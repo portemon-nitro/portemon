@@ -425,7 +425,8 @@ end
 ---@param view table<string, unknown>
 ---@param sentence table<string, unknown> projected sentence facts
 ---@param oy number native sentence plane offset
-function EasyChatRenderer:_drawSlotCursors(graphics, view, sentence, oy)
+---@param forceInactive boolean? draw the deactivated sequence (live prompt)
+function EasyChatRenderer:_drawSlotCursors(graphics, view, sentence, oy, forceInactive)
   if sentence.cursorVisible ~= true then
     return
   end
@@ -433,7 +434,7 @@ function EasyChatRenderer:_drawSlotCursors(graphics, view, sentence, oy)
   if layout == nil then
     return
   end
-  local active = sentence.cursorActive ~= false
+  local active = forceInactive ~= true and sentence.cursorActive ~= false
   local slots = layout.slots or {}
   if #slots == 0 then
     local cursor = layout.emptyCursor or { x = 128, y = 24 }
@@ -477,8 +478,11 @@ function EasyChatRenderer:_drawSubSlotCursor(graphics, view, sentence, oy)
   end
   local slots = layout.slots or {}
   if #slots == 0 then
+    -- The SUB counterpart always rides the static word-slot inactive
+    -- sequence; only the MAIN sentence cursor owns the sentence
+    -- sequences, and deactivation never retargets the SUB sprite.
     local cursor = layout.emptyCursor or { x = 128, y = 24 }
-    self:_drawSequenceFrame(graphics, "sentenceCursorInactive", 0, cursor.x, cursor.y + oy)
+    self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y + oy)
     return
   end
   local entry = slots[view.slot or 1]
@@ -487,6 +491,20 @@ function EasyChatRenderer:_drawSubSlotCursor(graphics, view, sentence, oy)
   end
   local cursor = assert(entry.cursor, "sentence slots carry their cursor anchor")
   self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y + oy)
+end
+
+-- Source center alignment truncates to integer pixels and clamps at
+-- the box edge when the text is wider than the box.
+---@param start number box start on the axis
+---@param size number box size on the axis
+---@param width number content size on the axis
+---@return number integer start of the centered content
+local function centeredStart(start, size, width)
+  local offset = math.floor((size - width) / 2)
+  if offset < 0 then
+    offset = 0
+  end
+  return start + offset
 end
 
 ---@param text table<string, unknown>
@@ -498,7 +516,7 @@ local function drawCenteredLine(text, tokens, box, triple)
     return
   end
   local width = text:lineWidth(tokens)
-  drawTriple(text, tokens, box.x + (box.width - width) / 2, box.y, triple)
+  drawTriple(text, tokens, centeredStart(box.x, box.width, width), box.y, triple)
 end
 
 -- Draws one tab label inside its 72x32 sprite text box: every line
@@ -520,11 +538,11 @@ function EasyChatRenderer:_drawTabLabel(tokens, box, triple)
       lines[#lines][#lines[#lines] + 1] = token
     end
   end
-  local top = box.y + (box.height - #lines * TAB_LINE_HEIGHT) / 2
+  local top = centeredStart(box.y, box.height, #lines * TAB_LINE_HEIGHT)
   for index, line in ipairs(lines) do
     if #line > 0 then
       local width = text:lineWidth(line)
-      drawTriple(text, line, box.x + (box.width - width) / 2, top + (index - 1) * TAB_LINE_HEIGHT, triple)
+      drawTriple(text, line, centeredStart(box.x, box.width, width), top + (index - 1) * TAB_LINE_HEIGHT, triple)
     end
   end
 end
@@ -663,7 +681,7 @@ function EasyChatRenderer:_drawGroupLabels(graphics, menu, interface, colors, dr
     local label = (empty and emptyTokens) or entry.labelTokens or {}
     local triple = empty and colors.categoryDisabled or colors.categoryEnabled
     local width = #label > 0 and self._text0:lineWidth(label) or 0
-    drawTriple(self._text0, label, rect.x + (72 - width) / 2, rect.y, triple)
+    drawTriple(self._text0, label, centeredStart(rect.x, 72, width), rect.y, triple)
   end
 end
 
@@ -860,8 +878,9 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   assert(mask == "none" or mask == "browse" or mask == "closing", "editor drawing names its sentence window mask")
   -- The prompt kind selects the chrome treatment: an incomplete notice
   -- changes the message only and keeps every persistent control; a live
-  -- Yes/No choice clears the main buttons, hides the menu cursors and
-  -- the slider, and draws the prompt over the preserved background.
+  -- Yes/No choice clears the main buttons, deactivates the MAIN slot
+  -- cursor in place, and draws the prompt over the preserved
+  -- background (SUB cursor and template slider stay visible).
   local prompt = view.prompt
   local choiceActive = prompt ~= nil and (prompt.kind == "answer" or prompt.kind == "quit")
   local noticeActive = prompt ~= nil and prompt.kind == "incomplete"
@@ -932,8 +951,11 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   else
     drawSentenceAt(-mainOffsetY)
   end
-  if sentence.cursorVisible == true and not choiceActive then
-    self:_drawSlotCursors(graphics, view, sentence, -mainOffsetY)
+  if sentence.cursorVisible == true then
+    -- A live choice deactivates the MAIN cursor (inactive sequence)
+    -- without hiding it, exactly like the source sentence-view
+    -- deactivation on the confirm/quit commands.
+    self:_drawSlotCursors(graphics, view, sentence, -mainOffsetY, choiceActive)
   end
   -- Exactly one instruction draw per frame: the ordinary text, the
   -- incomplete notice tokens, or the live choice tokens. The prompt
@@ -953,6 +975,19 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
     else
       assert(noticeActive, "non-choice prompts are incomplete notices")
       messageTokens = promptTokens
+    end
+  end
+  -- The template slider rides its own visibility: opening a choice
+  -- never hides it (the source prompt path touches only the message,
+  -- the main buttons, and the MAIN cursor sequence).
+  local function drawTemplateSlider()
+    self:_drawSequenceFrame(graphics, "templateArrowLeft", 0, TEMPLATE_ARROW_LEFT.x, TEMPLATE_ARROW_LEFT.y)
+    self:_drawSequenceFrame(graphics, "templateArrowRight", 0, TEMPLATE_ARROW_RIGHT.x, TEMPLATE_ARROW_RIGHT.y)
+    self:_drawSequenceFrame(graphics, "sliderBar", 0, SLIDER_BAR.x, SLIDER_BAR.y)
+    local template = view.template
+    if type(template) == "table" and type(template.bank) == "number" and type(template.number) == "number" then
+      local thumbX = (template.bank * 20 + template.number) * 2 + 28
+      self:_drawSequenceFrame(graphics, "sliderThumb", 0, thumbX, 64)
     end
   end
   -- A live choice owns the prompt surface: no button rows paint below
@@ -983,14 +1018,11 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
       end
     end
     if sentence.sliderVisible == true and chromeCursorVisible then
-      self:_drawSequenceFrame(graphics, "templateArrowLeft", 0, TEMPLATE_ARROW_LEFT.x, TEMPLATE_ARROW_LEFT.y)
-      self:_drawSequenceFrame(graphics, "templateArrowRight", 0, TEMPLATE_ARROW_RIGHT.x, TEMPLATE_ARROW_RIGHT.y)
-      self:_drawSequenceFrame(graphics, "sliderBar", 0, SLIDER_BAR.x, SLIDER_BAR.y)
-      local template = view.template
-      if type(template) == "table" and type(template.bank) == "number" and type(template.number) == "number" then
-        local thumbX = (template.bank * 20 + template.number) * 2 + 28
-        self:_drawSequenceFrame(graphics, "sliderThumb", 0, thumbX, 64)
-      end
+      drawTemplateSlider()
+    end
+  elseif choiceActive then
+    if sentence.sliderVisible == true and chrome.cursorVisible ~= false then
+      drawTemplateSlider()
     end
   elseif not choiceActive then
     -- Browser list affordance: source DrawListButton copies the list art,
@@ -1076,9 +1108,7 @@ function EasyChatRenderer:drawPair(graphics, status, plan)
       end
       self:_drawPlane(graphics, variant, "informationSentence", SUB_SCROLL.x, subOy)
       self:_drawSentenceStrip(graphics, view, catalog, colors, SUB_SCROLL.x, subOy, subWords)
-      local prompt = view.prompt
-      local choiceActive = prompt ~= nil and (prompt.kind == "answer" or prompt.kind == "quit")
-      if type(sentence) == "table" and not choiceActive then
+      if type(sentence) == "table" then
         self:_drawSubSlotCursor(graphics, view, sentence, subOy)
       end
     end)

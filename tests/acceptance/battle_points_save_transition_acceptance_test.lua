@@ -127,6 +127,8 @@ local function previousEnvelope(captured)
   legacy.battlePoints = nil
   -- The Berry Pots bucket arrives with v24, after this envelope.
   legacy.berryPots = nil
+  -- The Battle Frontier record bucket arrives with v25, after this envelope.
+  legacy.battleFrontier = nil
   -- The previous envelope also predates the walking-friendship counter.
   legacy.fieldFriendship = nil
   -- The previous envelope predates the saved coin balance too, so the
@@ -250,7 +252,7 @@ function T.tests.the_previous_envelope_gains_an_empty_wallet_and_keeps_its_owner
     end
     Assert.deepEqual(
       added,
-      { "battlePoints", "berryPots", "fieldFriendship", "pokeathlon", "safari" },
+      { "battleFrontier", "battlePoints", "berryPots", "fieldFriendship", "pokeathlon", "safari" },
       "the migration adds the Battle Point owner and the later owners, nothing else"
     )
     Assert.isTrue(current.hallOfFame and current.daycare, "the migrated envelope keeps its existing owners")

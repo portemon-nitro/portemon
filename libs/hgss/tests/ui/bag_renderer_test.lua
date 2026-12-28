@@ -327,6 +327,14 @@ local function manifest()
           normal = { image = "bag/quantity-cancel.png", width = 64, height = 24 },
           selected = { image = "bag/quantity-cancel-selected.png", width = 64, height = 24 },
         },
+        pagePrevious = {
+          normal = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          selected = { image = "bag/page-arrow-previous-selected.png", width = 16, height = 16 },
+        },
+        pageNext = {
+          normal = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          selected = { image = "bag/page-arrow-next-selected.png", width = 16, height = 16 },
+        },
       },
       moveTransition = {
         unchanged = {
@@ -499,6 +507,10 @@ local function seedCache()
   paths[#paths + 1] = "bag/quantity-confirm-selected.png"
   paths[#paths + 1] = "bag/quantity-cancel.png"
   paths[#paths + 1] = "bag/quantity-cancel-selected.png"
+  paths[#paths + 1] = "bag/page-arrow-previous"
+  paths[#paths + 1] = "bag/page-arrow-next"
+  paths[#paths + 1] = "bag/page-arrow-previous-selected.png"
+  paths[#paths + 1] = "bag/page-arrow-next-selected.png"
   paths[#paths + 1] = "bag/move-unchanged-0.png"
   paths[#paths + 1] = "bag/move-changed-0.png"
   paths[#paths + 1] = "bag/move-cursor-original.png"
@@ -1111,6 +1123,65 @@ function T.page_arrows_draw_only_when_the_pocket_spans_pages()
   Assert.isTrue(
     staticDrawnAt(graphics, previous.center.x + previousOffset.x, previous.center.y + previousOffset.y),
     "the previous arrow draws at its manifest center"
+  )
+  draw:release()
+end
+
+-- A latched page turn flashes the pressed arrow with its selected
+-- palette visual while the other arrow keeps its normal art.
+function T.page_arrow_feedback_draws_the_pressed_arrow_selected()
+  local graphics = FakeGraphics({ imageSizes = IMAGE_SIZES })
+  local manifested = manifest()
+  local draw = BagRenderer.new({
+    cacheFs = seedCache(),
+    manifest = manifested,
+    promptManifest = promptManifest(),
+    text = text(),
+    graphics = graphics,
+    heroRenderer = heroSpy(nil),
+    imagePool = SharedImagePoolFake.new(),
+  })
+  local function clearDraws()
+    for key in pairs(graphics.draws) do
+      graphics.draws[key] = nil
+    end
+  end
+  admitted(
+    draw,
+    status({ page = { current = 1, count = 2 }, feedback = { kind = "pageNext" } }),
+    plan(true),
+    { icons = icons() }
+  )
+  Assert.isTrue(
+    wasDrawn(graphics, draw._images["feedback:pageNext:selected"]),
+    "the latched next turn draws the next arrow selected"
+  )
+  Assert.isFalse(
+    wasDrawn(graphics, draw._images["pageArrowNext"]),
+    "the latched next turn replaces the normal next arrow"
+  )
+  Assert.isTrue(
+    wasDrawn(graphics, draw._images["pageArrowPrevious"]),
+    "the previous arrow keeps its normal art during the next flash"
+  )
+  clearDraws()
+  admitted(
+    draw,
+    status({ page = { current = 2, count = 2 }, feedback = { kind = "pagePrevious" } }),
+    plan(true),
+    { icons = icons() }
+  )
+  Assert.isTrue(
+    wasDrawn(graphics, draw._images["feedback:pagePrevious:selected"]),
+    "the latched previous turn draws the previous arrow selected"
+  )
+  Assert.isFalse(
+    wasDrawn(graphics, draw._images["pageArrowPrevious"]),
+    "the latched previous turn replaces the normal previous arrow"
+  )
+  Assert.isTrue(
+    wasDrawn(graphics, draw._images["pageArrowNext"]),
+    "the next arrow keeps its normal art during the previous flash"
   )
   draw:release()
 end

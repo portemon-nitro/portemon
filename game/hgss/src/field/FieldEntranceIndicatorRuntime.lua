@@ -31,6 +31,7 @@ function M.load(cacheFs)
     "script_move_effects",
     "violet_gym_car",
     "azalea_gym_spinarak",
+    "ecruteak_gym_candle",
     "blackthorn_gym_platform_wide",
     "blackthorn_gym_platform_narrow",
   }) do

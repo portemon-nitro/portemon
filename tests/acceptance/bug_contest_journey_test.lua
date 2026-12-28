@@ -260,6 +260,12 @@ local function talkToGuard(game, label, choice, predicate)
           { fieldX = position.fieldX, fieldZ = position.fieldZ - 1, facing = "south" },
         }
         for _, approach in ipairs(approaches) do
+          -- A previous candidate's script may still own the field
+          -- between phases; press through it to a fully settled
+          -- field before routing, or every approach reads blocked.
+          driveUntil(game, label .. " settles before approach", choice, function(current)
+            return fieldReady(game, current) and current.foregroundScript == nil
+          end)
           local approached, approachErr = pcall(function()
             game:moveTo({ fieldX = approach.fieldX, fieldZ = approach.fieldZ })
           end)
@@ -301,8 +307,13 @@ local function talkToGuard(game, label, choice, predicate)
               end
               -- A settled non-guard dialogue ends this candidate, as
               -- does a long quiet stretch with no script at all (the
-              -- faced actor wandered off the approach tile).
-              return fieldReady(game, current) and ((sawScript and not sawGuard) or polls > 240)
+              -- faced actor wandered off the approach tile). Settled
+              -- requires the candidate script to have ended: a
+              -- transient ready moment between its movements must not
+              -- abandon it at its dialogue, trapping the player.
+              return fieldReady(game, current)
+                and current.foregroundScript == nil
+                and ((sawScript and not sawGuard) or polls > 240)
             end)
             local seenNames = {}
             for name in pairs(foregrounds) do
@@ -431,7 +442,9 @@ local function activateRetire(game, choice, label)
     if snapshot.fieldLocked or snapshot.dialogue.modal or game:contextChoiceStatus() ~= nil then
       seenScript = true
     end
-    return seenScript and fieldReady(game, snapshot)
+    -- Settled means the retire/judging script has ended, not merely
+    -- a transient ready moment between its phases.
+    return seenScript and fieldReady(game, snapshot) and snapshot.foregroundScript == nil
   end)
 end
 
@@ -750,6 +763,24 @@ local function gateJourney(options)
     Assert.isTrue(game.runtime.eventState:isFlagSet(FLAGS.FLAG_UNK_996), "registration raises the live-hunt flag")
     Assert.equal(game.runtime.eventState:getVar(VARS.VAR_UNK_4118), 1, "registration marks the live phase")
     Assert.isNil(game.runtime:captureGameSave(), "no save captures during custody")
+
+    -- The contest header and the ordinary park header share one matrix:
+    -- walking the hunt must never admit the ordinary header's actors
+    -- over the contest field, where they would draw with no collision
+    -- or interaction on this map.
+    game:move(options.gateMapId == 102 and "north" or "west")
+    game:move(options.gateMapId == 102 and "north" or "west")
+    game:move(options.gateMapId == 102 and "north" or "west")
+    for _ = 1, 240 do
+      game:step()
+    end
+    Assert.isFalse(game.runtime.actors:holdsMap(96), "the ordinary park header never holds actors over the contest field")
+    for _, record in ipairs(game.runtime.actors:drawRecords(0)) do
+      Assert.isTrue(
+        record.actorId:sub(1, 7) ~= "map:96:",
+        "no ordinary-park actor draws over the contest field: " .. record.actorId
+      )
+    end
 
     StartMenuFacts.grant(game, {
       "FLAG_GOT_POKEDEX",

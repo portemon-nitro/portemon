@@ -953,16 +953,14 @@ function PartyScreenController:_messagePageCount()
   return pages(assert(self._message, "paging needs a message"))
 end
 
--- Shows a question's message, opening its yes/no prompt over the last
--- printer page: earlier pages wait for acknowledgement first.
+-- Shows a question's message without opening its yes/no prompt:
+-- every page, the last included, waits for acknowledgement, and
+-- acknowledging the last page opens the prompt over it.
 ---@param text { templateKey: string, displayName: string?, itemNames: string[]?, quantities: integer[]?, moveNames: string[]? }
 ---@param question { kind: "give" }|{ kind: "answer", returnState: string }
 function PartyScreenController:_askMessage(text, question)
   self:_showMessage(text, "browse")
   self._messageQuestion = question
-  if self:_messagePageCount() == 1 then
-    self:_openMessageQuestion()
-  end
 end
 
 function PartyScreenController:_openMessageQuestion()
@@ -1860,11 +1858,13 @@ function PartyScreenController:_acknowledgeMessage()
     -- continue sound (render_text.c TextPrinter_Continue).
     self._messagePage = self._messagePage + 1
     self:_requestSelectSound()
-    if self._messagePage == self:_messagePageCount() and self._messageQuestion ~= nil then
-      self:_openMessageQuestion()
-    else
-      self:_transition("message")
-    end
+    self:_transition("message")
+    return
+  end
+  if self._messageQuestion ~= nil then
+    -- Acknowledging the last page opens the question over it; the
+    -- message never advances to the prompt on its own.
+    self:_openMessageQuestion()
     return
   end
   local origin = self._origin

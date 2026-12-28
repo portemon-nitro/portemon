@@ -76,6 +76,7 @@ local RESULT_VAR = assert(FieldScriptSymbols.variablesByName.VAR_SPECIAL_RESULT)
 local OUTCOME_VAR = assert(FieldScriptSymbols.variablesByName.VAR_TEMP_x4002)
 local RED_SCALE_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_GOT_RED_SCALE)
 local CAUGHT_GYARADOS_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_CAUGHT_RED_GYARADOS)
+local HIDE_GYARADOS_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_HIDE_LAKE_OF_RAGE_RED_GYARADOS)
 
 -- The two source variables the driven script writes after its battle, seeded
 -- before the launch so "not published yet" is distinguishable from the source's
@@ -346,6 +347,12 @@ local function runLakeLeg(label, lead, choose, prepare, expected)
       game.runtime.scripts.worldState:isFlagSet(RED_SCALE_FLAG),
       expected.scale,
       "the authored reward branch follows the committed word after the " .. label
+    )
+    -- Every restoring outcome retires the static through the map's on-load
+    -- script as the field restores, before the suspended script resumes.
+    Assert.isTrue(
+      game.runtime.scripts.worldState:isFlagSet(HIDE_GYARADOS_FLAG),
+      "the settled " .. label .. " retires the static through its map load script"
     )
     Assert.equal(game:renderAttempts(), 0, "the encounter acceptance stops before GPU rendering")
   end, debug.traceback)

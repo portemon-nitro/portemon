@@ -3156,12 +3156,16 @@ return {
       },
     },
     [414] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_BattleTowerClaimRecordMilestone",
       widths = {
         [1] = 2,
       },
     },
     [415] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_BattleTowerGetRecordMilestone",
       widths = {
         [1] = 2,
@@ -4062,10 +4066,14 @@ return {
       },
     },
     [520] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetFlagUnk975",
       widths = {},
     },
     [521] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_ClearFlagUnk975",
       widths = {},
     },
@@ -4851,6 +4859,7 @@ return {
       widths = {},
     },
     [622] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetObjectFacing",
       widths = {
         [1] = 2,
@@ -6291,6 +6300,8 @@ return {
       },
     },
     [804] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetPokegearMapUnlockLevel",
       widths = {
         [1] = 1,

@@ -461,6 +461,10 @@ function T.bag_pairs_share_scale_with_no_gap(scope)
     interactive = {
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
+      pageArrows = {
+        previous = { hitRect = { x = 0, y = 168, width = 40, height = 24 } },
+        next = { hitRect = { x = 40, y = 168, width = 40, height = 24 } },
+      },
       cancel = { rect = { x = 192, y = 168, width = 64, height = 24 } },
       overlays = {
         descriptionFallback = {

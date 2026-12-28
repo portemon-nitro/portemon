@@ -708,13 +708,15 @@ end
 local function focusField(game, host, field)
   -- Password prompts open the two-word editor: word fields, then
   -- CONFIRM, then CANCEL. The screen only projects a fresh view after
-  -- its first stepped tick, so wait for the public tick clock before
-  -- trusting any focus read; the entry focus is read back every step,
-  -- so the walk approaches from either side instead of assuming a start.
+  -- its first stepped tick, and input edges during the five-tick entry
+  -- fade are dropped, so wait for the public tick clock to pass the
+  -- fade before trusting any focus read; the entry focus is read back
+  -- every step, so the walk approaches from either side instead of
+  -- assuming a start.
   local order = { field1 = 1, field2 = 2, confirm = 3, cancel = 4 }
   local target = assert(order[field], "the password editor focuses a known entry")
   for _ = 1, 120 do
-    if (hostStatus(game, host).view.time or 0) > 0 then
+    if (hostStatus(game, host).view.time or 0) >= 6 then
       break
     end
     game:step()

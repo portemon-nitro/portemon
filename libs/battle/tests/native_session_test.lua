@@ -10932,6 +10932,45 @@ function T.disable_names_its_move_at_application_and_refusal()
   session:dispose()
 end
 
+-- Encore names the move it just forced on its own application, so the
+-- encored battler reads as encored rather than merely repeating itself.
+function T.encore_names_its_forced_move_at_application()
+  local striker = singleMoveCombatant(1, 11, "EEVEE", "TACKLE")
+  local defender = singleMoveCombatant(2, 23, "CHIKORITA", "ENCORE")
+  local moveFacts = {
+    ENCORE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 951,
+      effect = 0,
+    },
+    TACKLE = strikeFacts(0, "normal", 1),
+    STRUGGLE = struggleFacts(),
+  }
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+    { species = "CHIKORITA", types = { "grass" } },
+  })
+  local session = projectionDuel(striker, defender, moveFacts, species, NATIVE_SEED)
+  local turn1 = playOpeningTurn(session)
+  local appliedMove = nil
+  local appliedTarget = nil
+  for _, event in ipairs(turn1) do
+    local presentation = event.presentation
+    local operation = type(presentation) == "table" and presentation.operation or nil
+    if type(operation) == "table" and operation.kind == "encore-applied" then
+      appliedMove = operation.move
+      appliedTarget = operation.subject.combatant
+    end
+  end
+  Assert.equal(appliedTarget, 1, "the application names the encored battler")
+  Assert.equal(appliedMove, "TACKLE", "the application names the forced move")
+  session:dispose()
+end
+
 -- A confusion self-hit spends health through the whole session timing
 -- pass: the committed capture and the tick's event-time checkpoint agree
 -- on the post-hit health, so presentation drains to the damaged value

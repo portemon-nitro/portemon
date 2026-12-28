@@ -22,6 +22,7 @@ local KINDS = {
   "pokemon_center_heal",
   "violet_gym_car",
   "azalea_gym_spinarak",
+  "ecruteak_gym_candle",
   "blackthorn_gym_platform_wide",
   "blackthorn_gym_platform_narrow",
   "hall_of_fame_machine",

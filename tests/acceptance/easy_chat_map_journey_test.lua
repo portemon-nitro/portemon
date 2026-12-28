@@ -165,7 +165,12 @@ end
 ---@return table status
 local function waitReady(getStatus, send)
   return waitFor("becomes ready for input", getStatus, send, function(status)
-    return status.preparing == false and status.uiInput == "easy-chat"
+    -- Ready also means the five-tick entry fade has elapsed: input
+    -- edges during the fade are dropped by the editor.
+    return status.preparing == false
+      and status.uiInput == "easy-chat"
+      and status.view ~= nil
+      and (status.view.time or 0) >= 6
   end, READY_BUDGET)
 end
 
@@ -626,12 +631,9 @@ function T.tests.production_map_annotation_opens_returns_and_saves_through_the_s
 
     -- Confirming an empty word slot hands a real editor child to the
     -- shell: the child answers with the editor input key while the map
-    -- underneath stays parked. The first key after the touch-first
-    -- marking entry only reveals the key cursor.
+    -- underneath stays parked. The buttons entry moves immediately:
+    -- one step right reaches the first word slot.
     send({ { type = "navigate", direction = "right" } })
-    for _ = 1, 3 do
-      send({ { type = "navigate", direction = "right" } })
-    end
     send({ { type = "confirm" } })
     game:advanceUntil("the shell owns the word editor child", function()
       return shellStatus().easyChat
@@ -671,7 +673,7 @@ function T.tests.production_map_annotation_opens_returns_and_saves_through_the_s
 
     -- Cancelling a second slot writes nothing and returns the same way.
     for _ = 1, 2 do
-      send({ { type = "navigate", direction = "left" } })
+      send({ { type = "navigate", direction = "right" } })
     end
     send({ { type = "confirm" } })
     game:advanceUntil("the shell owns the second word editor child", function()

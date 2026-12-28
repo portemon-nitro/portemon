@@ -121,11 +121,11 @@ end
 local function settledCapture(game, label)
   local lastError = nil
   for _ = 1, 480 do
-    local ok, record = pcall(game.runtime.captureGameSave, game.runtime)
+    local ok, record, reason = pcall(game.runtime.captureGameSave, game.runtime)
     if ok and record ~= nil then
       return record
     end
-    lastError = ok and "capture returned no record" or tostring(record)
+    lastError = ok and ("capture refused: " .. tostring(reason)) or tostring(record)
     game:step()
   end
   error("the settled field never accepted its save: " .. label .. "; last failure: " .. tostring(lastError), 0)
@@ -167,9 +167,6 @@ local function harnessWith(options)
     if options.hallOfFame ~= nil then
       game.hallOfFame = options.hallOfFame
     end
-    if options.holdHofScene then
-      worldState:setVar(assert(FieldScriptSymbols.variablesByName.VAR_TEMP_x4001), 1)
-    end
     return game
   end
   return harness
@@ -196,6 +193,34 @@ local function pressAction(game)
   game.runtime:pressAction()
   game:step()
   game.runtime:releaseAction()
+end
+
+-- Booting inside the Hall of Fame room plays the ceremony entry scene
+-- (scr_seq.0825.script_000: the walk to the machine and its messages).
+-- Map-temp variables clear on warp entry exactly like retail
+-- (FieldSystem_InitMapOnEnter), so no preset variable can hold the
+-- scene; drive through it with ordinary dialogue presses instead.
+local function driveThroughHallOfFameCeremony(game)
+  -- The ceremony ends in the game-clear ending (registration scene,
+  -- save-status sequence, credit roll, and The End gate), whose later
+  -- phases accept A/START/touch: pressing action every tick advances
+  -- dialogue and registration alike and is harmless while the scripted
+  -- movement plays under the input lock.
+  for _ = 1, 30000 do
+    local snapshot = game:snapshot()
+    local gameClear = game.runtime.gameClear
+    if
+      snapshot.transition.phase == "idle"
+      and snapshot.mapEntryStage == nil
+      and not snapshot.fieldLocked
+      and not snapshot.dialogue.modal
+      and (gameClear == nil or not gameClear:isActive())
+    then
+      return
+    end
+    pressAction(game)
+  end
+  error("the Hall of Fame ceremony never settled", 0)
 end
 
 local function pressCancel(game)
@@ -534,16 +559,20 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     fieldX = 6,
     fieldZ = 22,
     facing = "north",
-    holdHofScene = true,
   }), nil, HOF_ROOM)
   local loaded
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
-    game:waitForFieldReady(480)
+    driveThroughHallOfFameCeremony(game)
     local store = assert(game.runtime.saveStore, "the field runtime owns its save store")
     local captured = settledCapture(game, "the inherited envelope")
     local saveId = assert(captured.saveId, "a captured save names its identity")
-    Assert.isTrue(store:publishFirst(captured), "the journey publishes its first save")
+    -- The ceremony's game-clear ending already published this journey's
+    -- save; only a journey that never reached the ending needs the
+    -- explicit first publish.
+    if store:load(saveId) == nil then
+      Assert.isTrue(store:publishFirst(captured), "the journey publishes its first save")
+    end
 
     -- Rewrite the published payload as the envelope this slice inherits: every
     -- bucket is one the journey really captured, only the envelope and the two
@@ -577,6 +606,15 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     -- wallet.
     legacy.daycare = nil
     legacy.battlePoints = nil
+    -- The Battle Frontier record bucket arrives with v25, after this
+    -- envelope.
+    legacy.battleFrontier = nil
+    -- A resumed load retains map-temp variables (the warp reset is
+    -- suppressed), so the inherited envelope carries the ceremony hold
+    -- the fresh boot could not: VAR_TEMP_x4001 = 1 keeps the Hall of
+    -- Fame entry scene from replaying around the migrated save's saved
+    -- position.
+    legacy.world.variables[assert(FieldScriptSymbols.variablesByName.VAR_TEMP_x4001)] = 1
     -- The earlier release never wrote a walking-friendship counter either.
     legacy.fieldFriendship = nil
     local payloadDirectory = game.saveNamespace .. "/global/games"
@@ -604,6 +642,7 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
   })
   local resumedOk, resumedErr = xpcall(function()
     resumed:waitForFieldEntry()
+    driveThroughHallOfFameCeremony(resumed)
     local restored = settledCapture(resumed, "the migrated journey")
     Assert.equal(restored.schema, GameSave.SCHEMA, "loading an inherited save republishes the current envelope")
     Assert.equal(

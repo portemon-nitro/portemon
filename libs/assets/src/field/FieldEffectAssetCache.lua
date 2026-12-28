@@ -1099,6 +1099,7 @@ local FIELD_EFFECT_INVENTORY = {
   { key = "apricorn_regrowth", entryKind = "animated_model", validator = validTrainerRevealDefinition },
   { key = "violet_gym_car", entryKind = "animated_model", validator = validMechanismPropDefinition },
   { key = "azalea_gym_spinarak", entryKind = "animated_model", validator = validMechanismPropDefinition },
+  { key = "ecruteak_gym_candle", entryKind = "animated_model", validator = validMechanismPropDefinition },
   { key = "blackthorn_gym_platform_wide", entryKind = "model", validator = validStaticMechanismPropDefinition },
   { key = "blackthorn_gym_platform_narrow", entryKind = "model", validator = validStaticMechanismPropDefinition },
   { key = "rocket_trap_electric", entryKind = "animated_model", validator = validMechanismPropDefinition },

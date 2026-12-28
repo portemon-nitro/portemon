@@ -197,6 +197,9 @@ function T.tests.information_pane_pointer_never_activates_controls()
   local screen = openScreen(controller, lease)
   screen:updateFixed({})
   Assert.isFalse(screen:status().preparing, "the editor admits input once ready")
+  for _ = 1, 5 do
+    screen:updateFixed({})
+  end
   controller._calls.batches = {}
   -- Host (128,96) sits on the information pane at (0,0); the session
   -- consumes it with no leaf event and no capture.
@@ -421,7 +424,10 @@ function T.tests.production_bundle_opens_steps_and_releases_balanced()
   Assert.equal(screen:status().view.level, "composition", "the editor opens in composition")
   -- Host (128,216) sits on the controls pane at (0,192): the session
   -- inverts it once to the native word slot and the real controller
-  -- opens the browser.
+  -- opens the browser. The entry fade gates the first editor ticks.
+  for _ = 1, 6 do
+    screen:updateFixed({})
+  end
   screen:updateFixed({ { type = "pointer_down", x = 128, y = 216, pointerId = 3 } })
   for _ = 1, 30 do
     if screen:status().view.level == "categories" then
@@ -597,6 +603,37 @@ function T.tests.host_surfaces_cleanup_failures_to_the_owning_task()
     "the close detail propagates with the cause: " .. tostring(err)
   )
   Assert.isFalse(host:isActive(), "the failed step still detaches the child")
+end
+
+-- Input edges arriving during the five-tick entry fade are dropped,
+-- matching the source sub-handler gate: the controller only sees
+-- input once the fade completes.
+function T.tests.entry_fade_drops_input_until_it_completes()
+  local controller = scriptedController()
+  local port = {}
+  function port.drawPair() end
+  local lease = scriptedLease({ "ready" }, port)
+  local screen = openScreen(controller, lease)
+  screen:updateFixed({})
+  Assert.isFalse(screen:status().preparing, "the screen leaves preparing once ready")
+  controller._calls.batches = {}
+  for _ = 1, 5 do
+    screen:updateFixed({ { type = "pointer_down", x = 128, y = 288, pointerId = 7 } })
+  end
+  for _, batch in ipairs(controller._calls.batches) do
+    Assert.equal(#batch, 0, "no input reaches the controller during the entry fade")
+  end
+  screen:updateFixed({ { type = "pointer_down", x = 128, y = 288, pointerId = 7 } })
+  local delivered = false
+  for _, batch in ipairs(controller._calls.batches) do
+    for _, event in ipairs(batch) do
+      if type(event) == "table" and event.type == "touch" then
+        delivered = true
+      end
+    end
+  end
+  Assert.isTrue(delivered, "input reaches the controller after the entry fade")
+  screen:dispose()
 end
 
 return T

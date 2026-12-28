@@ -4533,6 +4533,65 @@ function T.doubles_recipient_flashes_without_a_gauge_fill()
   Assert.equal(sounds.countEffect("SEQ_SE_DP_EXPMAX"), 1, "the doubles flash plays its full-bar sound")
 end
 
+-- Announcement-ahead grouping keys action-less events (faint, exp) by
+-- their global sequence in their own namespace: on the opening turn
+-- the faint's small sequence numerically equals a later action's
+-- per-turn ordinal, and sharing one key space would merge the faint
+-- into that earlier action's block, playing the knockout before the
+-- hit that caused it and delaying its experience behind later hits.
+function T.opening_turn_faint_and_experience_follow_the_knockout_hit()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function doubles(view)
+    local partner = copy(view.own[1])
+    partner.combatant = 2
+    partner.participant = 2
+    partner.name = "PARTNER"
+    view.own[2] = partner
+    local second = copy(view.foes[1])
+    second.combatant = 4
+    second.participant = 4
+    view.foes[2] = second
+    return view
+  end
+  timeline:reset(doubles(openingView()))
+  local after = doubles(openingView())
+  after.foes[1].hp = 0
+  after.own[1].experience = 8090
+  local function sequenced(record, sequence, actionId)
+    record.sequence = sequence
+    record.actionId = actionId
+    return record
+  end
+  local events = {
+    sequenced(event("struck", { user = 4, target = 2, damage = 5 }, { [1] = 52, [2] = 47, [3] = 57, [4] = 57 }), 1, 2),
+    sequenced(event("struck", { user = 3, target = 1, damage = 5 }, { [1] = 47, [2] = 47, [3] = 57, [4] = 57 }), 2, 4),
+    sequenced(event("struck", { user = 1, target = 3, damage = 57 }, { [1] = 47, [2] = 47, [3] = 0, [4] = 57 }), 3, 1),
+    sequenced(event("faint", { combatant = 3 }, { [1] = 47, [2] = 47, [4] = 57 }), 4, nil),
+    sequenced(event("exp", experiencePayload(1, false), { [1] = 47, [2] = 47, [4] = 57 }), 5, nil),
+  }
+  timeline:present(packet(1, events, after))
+  local entries = transcript(timeline, sounds, 3000)
+  local function messageIndex(fragment)
+    for index, entry in ipairs(entries) do
+      if entry:find(fragment, 1, true) ~= nil then
+        return index
+      end
+    end
+    return nil
+  end
+  local hit = assert(messageIndex("LEAD used Tackle!"), "the knockout hit is announced")
+  local faint = assert(messageIndex("fainted!"), "the knockout is announced")
+  local gained = assert(messageIndex("gained 90 Exp. Points!"), "the experience is announced")
+  Assert.isTrue(hit < faint, "the knockout hit plays before the faint it caused")
+  Assert.isTrue(faint < gained, "the experience follows the faint it rewards")
+end
+
 -- STATE_GET_EXP_START declares a wild victory from the live foe health
 -- at that recipient's turn: an earlier knockout's reward in the same
 -- turn keeps the battle music while the partner foe still stands.
@@ -6903,6 +6962,215 @@ function T.transient_foe_send_out_uses_its_arrival_record_for_every_cue()
   end
   Assert.isTrue(sawArrival, "the transient foe is visibly revealed")
   Assert.equal(sounds.countCry("CASTFORM", true), 1, "the transient foe cries once")
+end
+
+-- A passed confusion check narrates and animates before the move it
+-- gates, whatever action identities the kernel stamped: the gate shares
+-- the move's group, and the split-identity shape (announcement, gate,
+-- strike) reorders the gate ahead of the announcement.
+function T.confused_gate_precedes_the_move_it_gates()
+  local function gateEvent(sequence, actionId)
+    return {
+      sequence = sequence,
+      kind = "status-gate",
+      cause = { kind = "status-gate", combatant = 1 },
+      audience = "public",
+      actionId = actionId,
+      actors = { { combatant = 1, activation = 1 } },
+      targets = { { combatant = 1, activation = 1 } },
+      payload = { combatant = 1, key = "confusion", outcome = "passed" },
+      presentation = {
+        operation = {
+          kind = "status-gate",
+          subject = { combatant = 1, activation = 1 },
+          source = { kind = "system", key = "status-gate" },
+          condition = "confusion",
+          outcome = "passed",
+        },
+      },
+      after = { hp = { [1] = 52, [3] = 57 }, combatants = { [1] = checkpoint(1, 52), [3] = checkpoint(3, 57) } },
+    }
+  end
+  local function usedEvent(sequence, actionId)
+    return {
+      sequence = sequence,
+      kind = "move-used",
+      cause = { kind = "move", key = "TACKLE" },
+      audience = "public",
+      actionId = actionId,
+      actors = { { combatant = 1, activation = 1 } },
+      targets = { { combatant = 3, activation = 3 } },
+      move = { selected = "TACKLE", executed = "TACKLE", phase = "direct" },
+      payload = { user = 1 },
+      presentation = {
+        execution = {
+          selectedMove = "TACKLE",
+          executedMove = "TACKLE",
+          moment = "use",
+          branch = "default",
+          attacker = { combatant = 1, activation = 1 },
+          defender = { combatant = 3, activation = 3 },
+          targets = { { combatant = 3, activation = 3 } },
+          damage = 0,
+          power = 35,
+          friendship = 70,
+          hitOrdinal = 1,
+          hitCount = 1,
+          hitCycle = 1,
+        },
+      },
+      after = { hp = { [1] = 52, [3] = 57 }, combatants = { [1] = checkpoint(1, 52), [3] = checkpoint(3, 57) } },
+    }
+  end
+  local function struckEvent(sequence, actionId)
+    return {
+      sequence = sequence,
+      kind = "struck",
+      cause = { kind = "move", key = "TACKLE" },
+      audience = "public",
+      actionId = actionId,
+      actors = { { combatant = 1, activation = 1 } },
+      targets = { { combatant = 3, activation = 3 } },
+      move = { selected = "TACKLE", executed = "TACKLE", phase = "direct" },
+      payload = { target = 3, hitIndex = 1, damage = 10, calculated = 10 },
+      presentation = {
+        execution = {
+          selectedMove = "TACKLE",
+          executedMove = "TACKLE",
+          moment = "use",
+          branch = "default",
+          attacker = { combatant = 1, activation = 1 },
+          defender = { combatant = 3, activation = 3 },
+          targets = { { combatant = 3, activation = 3 } },
+          damage = -10,
+          power = 35,
+          friendship = 70,
+          hitOrdinal = 1,
+          hitCount = 1,
+          hitCycle = 1,
+        },
+      },
+      after = { hp = { [1] = 52, [3] = 47 }, combatants = { [1] = checkpoint(1, 52), [3] = checkpoint(3, 47) } },
+    }
+  end
+  local shapes = {
+    {
+      name = "shared action identity",
+      events = function()
+        return { gateEvent(1, 7), usedEvent(2, 7), struckEvent(3, 7) }
+      end,
+    },
+    {
+      name = "split action identities",
+      events = function()
+        return { usedEvent(1, 2), gateEvent(2, nil), struckEvent(3, 1) }
+      end,
+    },
+  }
+  for _, shape in ipairs(shapes) do
+    local messageKeys = {}
+    local started = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      effects = {
+        start = function(cue)
+          started[#started + 1] = cue.effectKey
+          return { phase = "complete" }
+        end,
+        status = function(handle)
+          return handle.phase
+        end,
+        cancel = function(handle)
+          handle.phase = "cancelled"
+          return true
+        end,
+      },
+      messageText = function(_, key, substitutions)
+        messageKeys[#messageKeys + 1] = key
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    Assert.isTrue(timeline:present(packet(1, shape.events(), openingView())), shape.name .. " packet accepted")
+    for _ = 1, 3000 do
+      advance(timeline, TICK)
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.isTrue(timeline:settled(), shape.name .. " packet drains")
+    local gateAt, useAt = nil, nil
+    for index, key in ipairs(messageKeys) do
+      if key == "battle/narration/status-gate/confused/own" and gateAt == nil then
+        gateAt = index
+      end
+      if key == "battle/move-use/TACKLE/own" and useAt == nil then
+        useAt = index
+      end
+    end
+    Assert.notNil(gateAt, shape.name .. " narrates the confused gate")
+    Assert.notNil(useAt, shape.name .. " narrates the move")
+    Assert.isTrue(
+      gateAt < useAt,
+      shape.name .. " gate line precedes the move announcement: " .. table.concat(messageKeys, ",")
+    )
+    local confusedAt, tackleAt = nil, nil
+    for index, key in ipairs(started) do
+      if key == "BATTLE_ANIMATION_CONFUSED" and confusedAt == nil then
+        confusedAt = index
+      end
+      if key == "TACKLE" and tackleAt == nil then
+        tackleAt = index
+      end
+    end
+    Assert.notNil(confusedAt, shape.name .. " plays the confused animation: " .. table.concat(started, ","))
+    Assert.notNil(tackleAt, shape.name .. " plays the move animation: " .. table.concat(started, ","))
+    Assert.isTrue(confusedAt < tackleAt, shape.name .. " confused animation precedes the move animation")
+  end
+end
+
+-- The recalculated max HP from a level-up lands on its own cue boundary,
+-- never at packet admission: admitting the turn packet leaves the shown
+-- ceiling untouched until the level-up cues drain.
+function T.level_up_max_hp_lands_on_its_cue_not_at_admission()
+  local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+  timeline:reset(openingView())
+  local statsBefore =
+    { hp = 45, maxHp = 52, attack = 30, defense = 25, specialAttack = 30, specialDefense = 25, speed = 20 }
+  local statsAfter =
+    { hp = 58, maxHp = 58, attack = 32, defense = 26, specialAttack = 31, specialDefense = 27, speed = 22 }
+  local events = {
+    event("exp", {
+      combatant = 1,
+      gained = 1261,
+      experienceBefore = 8000,
+      experienceAfter = 9261,
+      expSegments = { { level = 20, startExp = 8000, targetExp = 9261, fromPixels = 0, toPixels = 96 } },
+      levelUps = { { level = 21, statsBefore = statsBefore, statsAfter = statsAfter } },
+    }, { [1] = 52 }),
+    event("stats", { combatant = 1, maxHpBefore = 52, maxHpAfter = 58 }, { [1] = 52 }),
+  }
+  events[1].sequence = 1
+  events[2].sequence = 2
+  Assert.isTrue(timeline:present(packet(1, events, openingView())), "the award packet is accepted")
+  Assert.equal(battler(timeline:battlers(), 1).maxHp, 52, "admission leaves the shown ceiling at its pre-level value")
+  for _ = 1, 3000 do
+    advance(timeline, TICK)
+    if timeline:levelUpStats() ~= nil then
+      timeline:ack()
+    elseif timeline:messageActive() then
+      timeline:ack()
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the award packet drains")
+  Assert.equal(battler(timeline:battlers(), 1).maxHp, 58, "the drained ceiling is the recalculated maximum")
+  Assert.equal(battler(timeline:battlers(), 1).level, 21, "the drained level is the new level")
 end
 
 return { tests = T }

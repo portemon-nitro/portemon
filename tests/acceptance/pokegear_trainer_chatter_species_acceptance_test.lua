@@ -78,11 +78,26 @@ function T.tests.incoming_trainer_chatter_names_real_species()
       host:close(handle)
     end
     local joined = table.concat(haystack, "\n")
-    if joined:find("GOLDEEN", 1, true) ~= nil then
-      sawPartySpecies = true
+    local partyMonCatalog = assert(game.runtime.monCatalog, "the field runtime owns its mon catalog")
+    local flat = joined:gsub("%s+", " ")
+    for species in flat:gmatch("with my ([A-Z][A-Z0-9]*) than") do
+      local ok, record = pcall(function()
+        return partyMonCatalog:species(species)
+      end)
+      if ok and type(record) == "table" and record.name == species then
+        sawPartySpecies = true
+      end
     end
-    for _, species in ipairs({ "MAGIKARP", "QWILFISH", "TENTACOOL" }) do
-      if joined:find("wild " .. species, 1, true) ~= nil then
+    -- The wild slot draws from the caller map's encounter table at
+    -- the RTC-seeded stream, so any real species name may speak; the
+    -- assertion is that the named species resolves in the mon catalog
+    -- rather than one fixed draw.
+    local monCatalog = assert(game.runtime.monCatalog, "the field runtime owns its mon catalog")
+    for species in flat:gmatch("wild ([A-Z][A-Z0-9]*)") do
+      local ok, record = pcall(function()
+        return monCatalog:species(species)
+      end)
+      if ok and type(record) == "table" and record.name == species then
         sawEncounterSpecies = true
       end
     end

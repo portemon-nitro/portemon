@@ -314,6 +314,61 @@ function T.door_at_finish_state_does_not_depend_on_handle_identity()
   Assert.isTrue(fresh:isFinished(), "a freshly resolved handle sees the finished role")
 end
 
+-- The scene loader starts ambient looping clips on building instances,
+-- including the door clip's own kind. Opening the door must take over that
+-- kind (as SceneProp:play does) instead of faulting on the ambient
+-- attachment: the Ecruteak gym door faulted ANIM_STATE_SAME_KIND_IN_USE
+-- here and looped its walk-out script forever.
+function T.door_open_takes_over_an_ambient_attachment_of_the_open_kind()
+  local props, instances = doorScene()
+  local instance = instances[1]
+  instance:play("DoorOpen", { loopMode = "loop" })
+  local door = assert(props:doorAt(doorMap(), 4, 14))
+  door:open()
+  Assert.equal(#instance.animationState:attachments("joint"), 1, "the open replaces the ambient attachment")
+  for _ = 1, 8 do
+    instance:updateFixed()
+  end
+  Assert.isTrue(door:isFinished(), "the taken-over open reaches its terminal")
+end
+
+-- Rebinding retained presentation instances into a fresh semantic owner
+-- (a warp restage) must reset finished door plays: the door presents
+-- closed again instead of carrying the previous map's finished open.
+function T.attach_instances_resets_finished_door_plays()
+  local props, instances = doorScene()
+  local instance = instances[1]
+  local door = assert(props:doorAt(doorMap(), 4, 14))
+  door:open()
+  for _ = 1, 8 do
+    instance:updateFixed()
+  end
+  Assert.isTrue(door:isFinished(), "the open finished before the rebind")
+  props:attachInstances({ [1] = instance })
+  Assert.equal(#instance.animationState:attachments("joint"), 0, "the rebind clears the finished door play")
+  Assert.isNil(door:isFinished(), "the rebound door presents closed again")
+  door:open()
+  Assert.isFalse(door:isFinished(), "the rebound door replays its open from the start")
+end
+
+-- Playing a role whose clip already finished on this instance adopts that
+-- finished play instead of stopping and replaying it from frame zero:
+-- a door opened by the transition choreography and opened again by the
+-- destination script stays open with no closed flash.
+function T.door_open_adopts_an_already_finished_open()
+  local props, instances = doorScene()
+  local instance = instances[1]
+  local door = assert(props:doorAt(doorMap(), 4, 14))
+  door:open()
+  for _ = 1, 8 do
+    instance:updateFixed()
+  end
+  Assert.isTrue(door:isFinished())
+  door:open()
+  Assert.isTrue(door:isFinished(), "the second open adopts the finished play instead of replaying")
+  Assert.equal(#instance.animationState:attachments("joint"), 1, "one attachment remains")
+end
+
 function T.assembly_raises_when_two_semantic_owners_claim_the_same_door_tile()
   local wx, wz = tileCenterWorld(4, 14)
   throwsCode("MAP_PROP_AMBIGUOUS_DOOR", function()

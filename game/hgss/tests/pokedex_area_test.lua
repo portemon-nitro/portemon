@@ -388,6 +388,39 @@ function T.area_content_swaps_publish_a_new_resource_generation()
     end
   end
   Assert.isTrue(rebuilt, "the fixture reaches the refresh midpoint")
+  -- The settle back to rest resets the marker bank to its first palette:
+  -- that choice swap is a content change like the midpoint, so it must
+  -- publish its own generation before the next draw can pair it with the
+  -- midpoint bundle.
+  local settled = false
+  for _ = 1, 40 do
+    local beforeTick = controller:view()
+    local beforeSignature = {}
+    for _, intent in ipairs(assert(beforeTick.objects, "the area carries marker intents")) do
+      if intent.subject == "marker" then
+        beforeSignature[#beforeSignature + 1] = intent.choice
+      end
+    end
+    tick(controller)
+    local view = controller:view()
+    local currentSignature = {}
+    for _, intent in ipairs(assert(view.objects, "the area carries marker intents")) do
+      if intent.subject == "marker" then
+        currentSignature[#currentSignature + 1] = intent.choice
+      end
+    end
+    if table.concat(currentSignature, ",") ~= table.concat(beforeSignature, ",") then
+      Assert.isTrue(
+        view.key ~= beforeTick.key,
+        "the refresh settle publishes its replacement resource generation"
+      )
+    end
+    if view.area.phase == "rest" then
+      settled = true
+      break
+    end
+  end
+  Assert.isTrue(settled, "the fixture reaches the refresh settle")
   controller:dispose()
 end
 

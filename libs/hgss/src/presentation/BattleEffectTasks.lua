@@ -2022,7 +2022,9 @@ BattleBlendTransition.__index = BattleBlendTransition
 -- compiled picture sets and the frozen occurrence topology. The
 -- all-positions set names every live battler; every other set keeps the
 -- producer's attacker/target partition. Unknown sets fail instead of
--- guessing a picture from an unaddressed slot.
+-- guessing a picture from an unaddressed slot. A transition naming only
+-- doubles-gated pair sets resolves empty in singles, mirroring the
+-- native zero-count collection; every other empty resolution fails.
 ---@param pictureSets table<integer, string> compiled picture sets behind the transition
 ---@param context table<string, unknown> occurrence-bound playback context
 ---@param kind string task kind under construction
@@ -2031,6 +2033,32 @@ local function backgroundActivations(pictureSets, context, kind)
   local topology = type(context) == "table" and context.topology or nil
   local attacker = type(topology) == "table" and topology.attacker or nil
   local defender = RoleResolve.defenderRecord(context)
+  -- An empty resolution is the native doubles gate only when every
+  -- named set is a pair set whose base battler itself resolved; a
+  -- pair set without its base is a broken topology, not a gate.
+  -- BattleAnimUtil_CollectPicsByFlags gates the partner role bits on
+  -- IsDoubleBattle, so pair sets legitimately collect zero pictures
+  -- in singles. (The role table stays function-local: this chunk is
+  -- at Lua's 200-local limit.)
+  local pairBaseRole = {
+    ["active-battler-pair-when-enabled"] = "attacker",
+    ["attacker-related-position-when-paired"] = "attacker",
+    ["opposing-battler-pair-when-enabled"] = "defender",
+    ["target-related-position-when-paired"] = "defender",
+  }
+  local pairOnly = #pictureSets >= 1
+  for _, set in ipairs(pictureSets) do
+    local baseRole = pairBaseRole[set]
+    if baseRole == nil then
+      pairOnly = false
+      break
+    end
+    local base = baseRole == "attacker" and attacker or defender
+    if RoleResolve.activationOf(base) == nil then
+      pairOnly = false
+      break
+    end
+  end
   local activations = {}
   local seen = {}
   local function add(record)
@@ -2089,7 +2117,7 @@ local function backgroundActivations(pictureSets, context, kind)
       error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures a known battler set, not " .. tostring(set), 0)
     end
   end
-  if #activations < 1 then
+  if #activations < 1 and not pairOnly then
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures at least one occurrence battler", 0)
   end
   return activations
@@ -6883,6 +6911,37 @@ function BattleSlidingBgTask.publishBlend(self)
   self._blendApplied = true
 end
 
+-- The retail BG2 tilemap is a 512x512 plane (gBattleBgTemplates);
+-- the staged screen loads into its top-left and the rest stays a
+-- cleared tilemap buffer. Padding the installed screen to the plane
+-- size with zero entries reproduces that geometry: scroll offsets
+-- past the screen file show cleared rows, never wrapped file rows.
+local SLIDING_BG_PLANE_TILES = 512 / 8
+
+---@param screen table<string, unknown> staged screen payload behind the stripe
+---@return table<string, unknown> screen padded to the full BG2 plane
+local function slidingBgPlaneMap(screen)
+  local fileCols = math.floor(screen.width --[[@as number]] / 8)
+  local fileRows = math.floor(screen.height --[[@as number]] / 8)
+  local planeCols = math.max(fileCols, SLIDING_BG_PLANE_TILES)
+  local planeRows = math.max(fileRows, SLIDING_BG_PLANE_TILES)
+  if planeCols == fileCols and planeRows == fileRows then
+    return screen
+  end
+  local sourceEntries = screen.entries --[[@as table<integer, unknown>]]
+  local entries = {}
+  for row = 0, planeRows - 1 do
+    for col = 0, planeCols - 1 do
+      local entry = nil
+      if row < fileRows and col < fileCols then
+        entry = sourceEntries[row * fileCols + col + 1]
+      end
+      entries[#entries + 1] = entry or { tile = 0, flipH = false, flipV = false, palette = 0 }
+    end
+  end
+  return { width = planeCols * 8, height = planeRows * 8, entries = entries }
+end
+
 ---@param self BattleSlidingBgTask run under advancement
 function BattleSlidingBgTask.publishScroll(self)
   if self._stripeOwned then
@@ -6926,12 +6985,17 @@ local function newSlidingBgTask(kind, args, context, services)
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " slides behind its occurrence attacker", 0)
   end
   local attackerIsPlayer = backgroundSideIsPlayer(attacker.sideType, kind, "attacker")
+  local fixedBlend = kind == "battle-background-sprite-slide-transition"
+  local contestMode = type(context) == "table" and context.contestMode == 1
   local x, y, dx, dy = initialX, initialY, stepX, stepY
   if parameters.pairedPositionTransformEnabled == true and not attackerIsPlayer then
     x, y, dx, dy = -x, -y, -dx, -dy
     y = y - 84
   else
     y = y + 84
+  end
+  if fixedBlend and contestMode then
+    dx = -dx
   end
   -- Stage the selected screen like the background load: contest rows
   -- win first, then the flipped screen behind an enemy attacker.
@@ -6940,7 +7004,7 @@ local function newSlidingBgTask(kind, args, context, services)
   if args.resourceKeys ~= nil then
     local resourceKeys = args.resourceKeys
     local screenSlot = "screenDefault"
-    if type(context) == "table" and context.contestMode == 1 then
+    if contestMode then
       screenSlot = "screenContextFlag"
     elseif not attackerIsPlayer then
       screenSlot = "screenBattlerClassFour"
@@ -6983,7 +7047,7 @@ local function newSlidingBgTask(kind, args, context, services)
     _character = character,
     _palette = palette,
     _screen = screen,
-    _fixedBlend = kind == "battle-background-sprite-slide-transition",
+    _fixedBlend = fixedBlend,
     _targetEva = blendCoefficient,
     _x = x,
     _y = y,
@@ -6992,7 +7056,7 @@ local function newSlidingBgTask(kind, args, context, services)
     _slowdownInterval = slowdownInterval,
     _slowdownTimer = 0,
     _curEva = 0,
-    _curEvb = 31,
+    _curEvb = fixedBlend and 16 or 31,
     _offscreen = false,
     _phase = "init",
     _stripeOwned = false,
@@ -7008,7 +7072,13 @@ end
 function BattleSlidingBgTask.stepBlendIn(self)
   local done = 0
   local targetEva = self._fixedBlend and 16 or self._targetEva
-  if self._curEva < targetEva - 2 then
+  if self._fixedBlend then
+    if self._curEva < 16 then
+      self._curEva = self._curEva + 2
+    else
+      done = done + 1
+    end
+  elseif self._curEva < targetEva - 2 then
     self._curEva = self._curEva + 2
   else
     done = done + 1
@@ -7069,7 +7139,7 @@ function BattleSlidingBgTask:stepSourceTick(tick)
         self._scene.installStripeLayer(self._scene, {
           characters = self._character.tiles,
           colorMode = "4bpp",
-          map = self._screen,
+          map = slidingBgPlaneMap(self._screen),
           palette = self._palette,
         })
         self._stripeOwned = true

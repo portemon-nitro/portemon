@@ -322,6 +322,43 @@ end
 function MapProps:attachInstances(byPlacement)
   for placementIndex, instance in pairs(byPlacement) do
     self.instances[placementIndex] = instance
+    -- A retained presentation instance can carry a finished door play
+    -- from this MapProps' predecessor (a warp restage rebinds the same
+    -- instances under fresh door entries). The new semantic owner starts
+    -- from the closed door: detach finished door-role plays and drop any
+    -- entry handle that referenced them. Unfinished plays (ambient loops
+    -- included) are left alone.
+    local cleared = {}
+    for _, category in ipairs(ANIMATION_CATEGORIES) do
+      for _, attachment in ipairs(instance.animationState:attachments(category)) do
+        local isDoorRole = false
+        for _, semantic in ipairs(attachment.clip.semanticNames or {}) do
+          if semantic == AnimationClip.ROLES.DOOR_OPEN or semantic == AnimationClip.ROLES.DOOR_CLOSE then
+            isDoorRole = true
+          end
+        end
+        if isDoorRole and attachment.player ~= nil and attachment.player:isComplete() then
+          instance:stop(attachment)
+          cleared[attachment] = true
+        end
+      end
+    end
+    if next(cleared) ~= nil then
+      for _, entry in pairs(self.doorIndex) do
+        if entry.animation ~= nil and cleared[entry.animation] then
+          entry.animation = nil
+        end
+      end
+      for _, collection in ipairs({ self.foreignDoorEntries, self.doorPlacementEntries }) do
+        if collection ~= nil then
+          for _, entry in pairs(collection) do
+            if entry.animation ~= nil and cleared[entry.animation] then
+              entry.animation = nil
+            end
+          end
+        end
+      end
+    end
   end
 end
 
@@ -470,15 +507,38 @@ end
 -- retained play handle first, then plays fresh from frame 0. The retained
 -- handle is the LIVE attachment instance:play returned (or the semantic-only
 -- timer when no instance backs this door), so isFinished reads it directly
--- and replays always restart.
+-- and replays always restart. The scene loader also starts ambient looping
+-- clips on building instances, so any other attachment of the played clip's
+-- kind is stopped first (the SceneProp:play takeover) or the attach would
+-- fault ANIM_STATE_SAME_KIND_IN_USE on the ambient attachment.
 function MapDoor:_play(role)
   if self.instance then
     local definition = self.instance.definition
-    if not definition:animation(role) then
+    local clip = definition:animation(role)
+    if not clip then
       raiseUnknown(definition, role)
+    end
+    -- A finished play of this same clip already presents the requested
+    -- end state (the transition choreography opened this door; the
+    -- destination script opens it again): adopt it instead of stopping
+    -- it and replaying from frame zero, which flashes the door shut.
+    for _, category in ipairs(ANIMATION_CATEGORIES) do
+      for _, attachment in ipairs(self.instance.animationState:attachments(category)) do
+        if attachment.clip.id == clip.id and attachment.player ~= nil and attachment.player:isComplete() then
+          self.entry.animation = attachment
+          return
+        end
+      end
     end
     if self.entry.animation then
       self.instance:stop(self.entry.animation)
+    end
+    for _, category in ipairs(ANIMATION_CATEGORIES) do
+      for _, attachment in ipairs(self.instance.animationState:attachments(category)) do
+        if attachment.clip.kind == clip.kind then
+          self.instance:stop(attachment)
+        end
+      end
     end
     self.entry.animation = self.instance:play(role, { loopMode = "once" })
     return

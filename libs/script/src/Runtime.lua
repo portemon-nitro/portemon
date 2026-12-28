@@ -892,7 +892,9 @@ do
   end
 
   local function handleUnionPartnerLanguage(node, run)
-    local outcome = easyChatFor(run):unionPartnerLanguage(node.mode)
+    local trigger = run.instance and run.instance.trigger
+    local objectId = type(trigger) == "table" and trigger.selfActor or nil
+    local outcome = easyChatFor(run):unionPartnerLanguage(node.mode, objectId)
     if outcome == nil then
       return Runtime.OUTCOME_CONTINUE
     end

@@ -503,8 +503,10 @@ function StoryEffectRenderer:drawItems(status)
   return items
 end
 
--- Claim one candle prop. It stands on its trainer object with no clip of its
--- own: the source loads the candle's model without starting an animation.
+-- Claim one candle prop. The source area loader registers the candle model's
+-- anim-list record as an ambient loop for the whole visit (the same
+-- registration that runs the Violet car's loop), so its light pattern
+-- flickers from the claim until the model is released.
 ---@param index integer one-based source candle index
 ---@return table<string, unknown> handle
 function StoryEffectRenderer:newCandle(index)
@@ -513,6 +515,7 @@ function StoryEffectRenderer:newCandle(index)
   assert(self.candles[index] == nil, "candle " .. index .. " already owns a model")
   local resource = ensureRole(self, "candle")
   local instance = newInstance(self, "candle")
+  instance:play(resource.clip.name, { loopMode = "loop" })
   self.candles[index] = { instance = instance, resource = resource }
   local renderer = self
   local handle = {}

@@ -227,7 +227,7 @@ local function returnedWords(state, result)
   if state.kind == 1 then
     return result.words[1], result.words[2]
   end
-  if type(state.kind) == "number" and state.kind >= 2 and state.kind <= 5 then
+  if type(state.kind) == "number" and state.kind % 1 == 0 and state.kind >= 2 and state.kind <= 5 then
     return result.message.words[1], nil
   end
   return result.words[1], nil
@@ -247,7 +247,7 @@ local function publishEdit(state, ctx, result)
   serviceFor(ctx):commitWrapper(state.kind, result)
   local word1, word2 = returnedWords(state, result)
   RuntimeValues.writeRef(node.word1, word1, run)
-  if node.word2 ~= nil then
+  if node.word2 ~= nil and word2 ~= nil then
     RuntimeValues.writeRef(node.word2, word2, run)
   end
 end
@@ -343,6 +343,7 @@ local function validShape(state)
       and key ~= "fadeLease"
       and key ~= "completed"
       and key ~= "cancelled"
+      and key ~= "greetingResult"
     then
       return false
     end
@@ -377,6 +378,10 @@ function EasyChatTask.poll(state, ctx)
     return { complete = false, state = state }
   end
   if state.op == "greeting" then
+    -- Cache the terminal result before the restore/fade phases so a
+    -- cancellation inside that window can still publish the sentence
+    -- the player already accepted.
+    state.greetingResult = result
     if state.phase == "open" then
       beginRestore(state, ctx)
       return { complete = false, state = state }
@@ -389,13 +394,18 @@ function EasyChatTask.poll(state, ctx)
     if not screen:fadeDone() then
       return { complete = false, state = state }
     end
-    screen:clearIfCurrent(state.fadeLease)
-    state.fadeLease = nil
+    if state.fadeLease ~= nil then
+      screen:clearIfCurrent(state.fadeLease)
+      state.fadeLease = nil
+    end
+    -- Publish before closing, like the edit path: the accepted
+    -- greeting and its result survive a disposal failure instead of
+    -- being discarded with the handle.
+    publishGreeting(state, ctx, result)
     local closeFailure = host:close(handle)
     if closeFailure ~= nil then
       error(closeFailure, 0)
     end
-    publishGreeting(state, ctx, result)
     state.phase = "done"
     state.completed = true
     return { complete = true, state = state }
@@ -413,6 +423,13 @@ function EasyChatTask.cancel(state, reason, ctx)
     return
   end
   local services = ctx.services or {}
+  -- An already-accepted greeting (terminal result cached before the
+  -- restore/fade window) publishes before cleanup, so aborting the
+  -- script cannot silently discard the player's accepted sentence.
+  if state.op == "greeting" and state.greetingResult ~= nil and type(services.easyChatService) == "table" then
+    publishGreeting(state, ctx, state.greetingResult)
+    state.greetingResult = nil
+  end
   if type(services.easyChatScriptHost) == "table" then
     (services.easyChatScriptHost --[[@as table]]):cancel(reason)
   end

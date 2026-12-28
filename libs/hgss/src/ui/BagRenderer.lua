@@ -279,6 +279,11 @@ local function buildPathMap(manifest, moveIcons)
     "feedback:quantityCancel:selected",
     assert(feedback.quantityCancel.selected, "feedback carries its quantity cancel flash")
   )
+  add(
+    "feedback:pagePrevious:selected",
+    assert(feedback.pagePrevious.selected, "feedback carries its previous page arrow flash")
+  )
+  add("feedback:pageNext:selected", assert(feedback.pageNext.selected, "feedback carries its next page arrow flash"))
   local moveCursor = assert(interactive.moveCursor, "the bag manifest carries its move target cursor")
   add("moveCursor:original", assert(moveCursor.original, "the move cursor carries its original target"))
   add("moveCursor:candidate", assert(moveCursor.candidate, "the move cursor carries its candidate target"))
@@ -744,6 +749,8 @@ local function collectEntries(paths, presentation)
   add("feedback:quantityConfirm:selected")
   add("feedback:quantityCancel:normal")
   add("feedback:quantityCancel:selected")
+  add("feedback:pagePrevious:selected")
+  add("feedback:pageNext:selected")
   add("quantityIncrement")
   add("quantityIncrementPressed")
   add("quantityDecrement")
@@ -1757,15 +1764,20 @@ function BagRenderer:_drawInteractive(presentation, icons, content, palettes)
   -- action menu and modal overlays hide them like their source sprites.
   if page.count > 1 and (layers.page or state == "move_select") then
     local pageArrows = assert(interactive.pageArrows, "the bag manifest must carry its page arrows")
+    local arrowFeedback = type(presentation.feedback) == "table" and presentation.feedback.kind or nil
     drawVisual(
       graphics,
-      assert(self._visuals.pageArrowPrevious, "the previous page arrow visual is enrolled"),
+      arrowFeedback == "pagePrevious"
+          and assert(self._visuals["feedback:pagePrevious:selected"], "the previous page arrow flash is enrolled")
+        or assert(self._visuals.pageArrowPrevious, "the previous page arrow visual is enrolled"),
       pageArrows.previous.center.x,
       pageArrows.previous.center.y
     )
     drawVisual(
       graphics,
-      assert(self._visuals.pageArrowNext, "the next page arrow visual is enrolled"),
+      arrowFeedback == "pageNext"
+          and assert(self._visuals["feedback:pageNext:selected"], "the next page arrow flash is enrolled")
+        or assert(self._visuals.pageArrowNext, "the next page arrow visual is enrolled"),
       pageArrows.next.center.x,
       pageArrows.next.center.y
     )

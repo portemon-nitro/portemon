@@ -67,21 +67,33 @@ function DerivedAssetProvisioner.new(options)
     active.service:request(active.epoch, selector)
     return active.service:observe(active.epoch, selector)
   end
-  local function assertion(kind, extra, label)
+  -- Emergency path for a semantic acquisition that prefetch did not cover:
+  -- promote to required and block this thread, pumping the transport, until
+  -- the controller answers. The caller freezes (the last presented frame
+  -- stays up) rather than failing merely because the artifact is pending;
+  -- only a controller failure, a refused request, or a controller that
+  -- never answers raises.
+  local function blockingEnsure(kind, extra, label)
     local active = guard()
     local selector = { requestKind = kind, urgency = "required" }
     for key, value in pairs(extra) do
       selector[key] = value
     end
-    active.service:request(active.epoch, selector)
-    local ready, failure = active.service:observe(active.epoch, selector)
-    if ready then
-      return true
+    for _ = 1, EMERGENCY_WAIT_ROUNDS do
+      if active.service:request(active.epoch, selector) == nil then
+        error(label .. " is not ready", 0)
+      end
+      local ready, failure = active.service:observe(active.epoch, selector)
+      if ready then
+        return true
+      end
+      if failure ~= nil then
+        error(failure, 0)
+      end
+      active.service:update()
+      love.timer.sleep(0.001)
     end
-    if failure ~= nil then
-      error(failure, 0)
-    end
-    error(label .. " is not ready", 0)
+    error(label .. " stalled: the controller never answered", 0)
   end
   self.host = {
     -- The selected epoch's installed generated view, read through the same
@@ -105,34 +117,15 @@ function DerivedAssetProvisioner.new(options)
     end,
     ensureField = function(mapId)
       assert(type(mapId) == "number" and mapId % 1 == 0 and mapId >= 0, "field readiness requires its map")
-      return assertion("field", { mapId = mapId }, "field " .. tostring(mapId))
+      return blockingEnsure("field", { mapId = mapId }, "field " .. tostring(mapId))
     end,
     requestLogicalField = function(mapId, urgency)
       assert(type(mapId) == "number" and mapId % 1 == 0 and mapId >= 0, "logical field request requires its map")
       return ask("logical-field", urgency, { mapId = mapId })
     end,
-    -- Emergency path for a semantic acquisition that prefetch did not
-    -- cover: promote to required and block this thread, pumping the
-    -- transport, until the controller answers.
     ensureLogicalField = function(mapId)
       assert(type(mapId) == "number" and mapId % 1 == 0 and mapId >= 0, "logical field readiness requires its map")
-      local active = guard()
-      local selector = { requestKind = "logical-field", urgency = "required", mapId = mapId }
-      for _ = 1, EMERGENCY_WAIT_ROUNDS do
-        if active.service:request(active.epoch, selector) == nil then
-          error("logical field " .. tostring(mapId) .. " is not ready", 0)
-        end
-        local ready, failure = active.service:observe(active.epoch, selector)
-        if ready then
-          return true
-        end
-        if failure ~= nil then
-          error(failure, 0)
-        end
-        active.service:update()
-        love.timer.sleep(0.001)
-      end
-      error("logical field " .. tostring(mapId) .. " stalled: the controller never answered", 0)
+      return blockingEnsure("logical-field", { mapId = mapId }, "logical field " .. tostring(mapId))
     end,
     requestCell = function(descriptor, urgency)
       assert(type(descriptor) == "table", "cell request requires its descriptor")
@@ -145,7 +138,7 @@ function DerivedAssetProvisioner.new(options)
     end,
     ensureCell = function(descriptor)
       assert(type(descriptor) == "table", "cell readiness requires its descriptor")
-      return assertion("cell", {
+      return blockingEnsure("cell", {
         matrixMemberId = descriptor.matrixMemberId,
         index = descriptor.index,
       }, "cell " .. tostring(descriptor.matrixMemberId) .. ":" .. tostring(descriptor.index))

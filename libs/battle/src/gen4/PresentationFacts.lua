@@ -855,6 +855,11 @@ local function checkOperation(value, path)
       error("semantic disable applications name their disabled move at " .. path)
     end
     out.move = record.move
+  elseif kind == "encore-applied" then
+    if type(record.move) ~= "string" or record.move == "" then
+      error("semantic encore applications name their forced move at " .. path)
+    end
+    out.move = record.move
   elseif kind == "stage-changed" then
     local stat = record.stat
     if

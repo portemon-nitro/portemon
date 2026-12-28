@@ -2875,7 +2875,16 @@ local function translateExp(self, event, packet)
           lanes = { { cues = effectLane, active = nil }, { cues = flashLane, active = nil } },
         })
       end
-      enqueue(self, { kind = "level-refresh", combatant = target, level = levelUp.level, gauge = gauge })
+      local statsAfter = assert(levelUp.statsAfter, "level-up windows carry recalculated stats") --[[@as table<string, unknown>]]
+      local maxHpAfterLevel = statsAfter.maxHp or statsAfter.hp
+      assert(type(maxHpAfterLevel) == "number", "level-up snapshots carry their recalculated maximum")
+      enqueue(self, {
+        kind = "level-refresh",
+        combatant = target,
+        level = levelUp.level,
+        gauge = gauge,
+        maxHp = maxHpAfterLevel,
+      })
       local nextLevel = levelUp.level --[[@as integer]]
       -- msg_0197_00003 voices SEQ_ME_LVUP and waits on it inside the
       -- printer, then ends in \r: the task waits only for the printer,
@@ -2897,9 +2906,16 @@ end
 local function translateStats(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
   local target = payload.combatant --[[@as integer]]
-  local shown = self:_shown(target)
-  if shown ~= nil and type(payload.maxHpAfter) == "number" then
-    shown.maxHp = payload.maxHpAfter
+  -- The recalculated ceiling lands on its own cue boundary, never at
+  -- packet admission: the whole turn translates up front, so writing
+  -- the shown record here would raise max HP before the move that
+  -- earned the level-up even plays.
+  if type(payload.maxHpAfter) == "number" then
+    enqueue(self, {
+      kind = "level-refresh",
+      combatant = target,
+      maxHp = payload.maxHpAfter,
+    })
   end
 end
 
@@ -6214,6 +6230,23 @@ local function translateOther(self, event, packet, narrated)
         true
       )
     end
+    -- The Encore application line (subscript_0073_EncoreStart) names
+    -- the encored battler behind the drained visual.
+    if type(operation) == "table" and operation.kind == "encore-applied" then
+      local subject = (operation.subject --[[@as table<string, unknown>]]).combatant
+      assert(type(subject) == "number", "encore applications name their battler")
+      subject = subject --[[@as integer]]
+      assert(type(operation.move) == "string", "encore applications name their forced move")
+      local address = self._addressing[subject] or "own"
+      local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+      enqueueMessage(
+        self,
+        messageText(self, "battle/narration/encored/" .. side, { combatName(self, subject) }),
+        false,
+        30,
+        true
+      )
+    end
     return
   end
   if kind == "transformed" then
@@ -6464,11 +6497,17 @@ function BattleTimeline:present(packet, sourceMessages)
   local groups = {} ---@type table<integer, table<integer, table<string, unknown>>>
   local groupIndex = {} ---@type table<string, integer>
   for _, event in ipairs(fresh) do
+    -- Action-less events (faint, exp) key by sequence in their own
+    -- namespace: per-turn action ordinals and global sequences are
+    -- both small integers early in a battle, and one shared key space
+    -- would merge a faint into an earlier action's block.
     local action = event.actionId
-    if type(action) ~= "number" and type(action) ~= "string" then
-      action = event.sequence
+    local groupKey
+    if type(action) == "number" or type(action) == "string" then
+      groupKey = launch .. "\0action\0" .. tostring(action)
+    else
+      groupKey = launch .. "\0sequence\0" .. tostring(event.sequence)
     end
-    local groupKey = launch .. "\0" .. tostring(action)
     local slot = groupIndex[groupKey]
     if slot == nil then
       groups[#groups + 1] = {}
@@ -6477,8 +6516,91 @@ function BattleTimeline:present(packet, sourceMessages)
     end
     groups[slot][#groups[slot] + 1] = event
   end
-  fresh = {}
+  -- Pre-move gates (status-gate checks and confusion snap-outs) play
+  -- before the move they gate, never after its announcement: retail runs
+  -- CheckAttackerStatus before the attack message. Kernel emission can
+  -- place the announcement first (move-used) and the gate second with
+  -- the strike third, under separate action identities, so a lone gate
+  -- group moves ahead of its own combatant's announcement group.
+  local function gateCombatantOf(event)
+    local payload = event.payload --[[@as table<string, unknown>?]]
+    if type(payload) ~= "table" then
+      return nil
+    end
+    if event.kind == "status-gate" then
+      return type(payload.combatant) == "number" and payload.combatant or nil
+    end
+    if event.kind == "expire" and payload.key == "confusion" then
+      return type(payload.combatant) == "number" and payload.combatant or nil
+    end
+    return nil
+  end
+  local function actorCombatantOf(event)
+    local payload = event.payload --[[@as table<string, unknown>?]]
+    if type(payload) == "table" then
+      if type(payload.user) == "number" then
+        return payload.user
+      end
+      if type(payload.combatant) == "number" then
+        return payload.combatant
+      end
+    end
+    local cause = event.cause --[[@as table<string, unknown>?]]
+    if type(cause) == "table" and type(cause.combatant) == "number" then
+      return cause.combatant
+    end
+    local actors = event.actors --[[@as table<integer, table<string, unknown>>?]]
+    if type(actors) == "table" and type(actors[1]) == "table" then
+      return actors[1].combatant
+    end
+    return nil
+  end
+  local TERMINAL_KINDS = { struck = true, missed = true, immune = true, ["move-failed"] = true, faint = true }
+  local orderedGroups = {} ---@type table<integer, table<integer, table<string, unknown>>>
   for _, group in ipairs(groups) do
+    local gateCombatant = nil
+    local allGates = #group > 0
+    for _, event in ipairs(group) do
+      local gate = gateCombatantOf(event)
+      if gate == nil or (gateCombatant ~= nil and gate ~= gateCombatant) then
+        allGates = false
+        break
+      end
+      gateCombatant = gate
+    end
+    local insertAt = #orderedGroups + 1
+    if allGates and gateCombatant ~= nil then
+      for back = #orderedGroups, 1, -1 do
+        local prior = orderedGroups[back]
+        local blocked = false
+        local announcement = false
+        for _, event in ipairs(prior) do
+          if TERMINAL_KINDS[event.kind] == true and actorCombatantOf(event) == gateCombatant then
+            blocked = true
+            break
+          end
+          if event.kind == "move-used" and actorCombatantOf(event) == gateCombatant then
+            announcement = true
+          end
+        end
+        if blocked then
+          break
+        end
+        if announcement then
+          insertAt = back
+          break
+        end
+      end
+    end
+    table.insert(orderedGroups, insertAt, group)
+  end
+  fresh = {}
+  for _, group in ipairs(orderedGroups) do
+    for _, event in ipairs(group) do
+      if gateCombatantOf(event) ~= nil then
+        fresh[#fresh + 1] = event
+      end
+    end
     for _, event in ipairs(group) do
       if event.kind == "move-used" then
         fresh[#fresh + 1] = event
@@ -6490,7 +6612,7 @@ function BattleTimeline:present(packet, sourceMessages)
       end
     end
     for _, event in ipairs(group) do
-      if event.kind ~= "move-used" and event.kind ~= "item" then
+      if event.kind ~= "move-used" and event.kind ~= "item" and gateCombatantOf(event) == nil then
         fresh[#fresh + 1] = event
       end
     end
@@ -9918,8 +10040,15 @@ do
   function ExperienceCues.levelRefresh(self, cue)
     local shown = self:_shown(cue.combatant --[[@as integer]])
     if shown ~= nil then
-      shown.level = cue.level
-      shown.expGaugeFull = cue.gauge == true or nil
+      if type(cue.level) == "number" then
+        shown.level = cue.level
+      end
+      if type(cue.maxHp) == "number" then
+        shown.maxHp = cue.maxHp
+      end
+      if cue.gauge ~= nil then
+        shown.expGaugeFull = cue.gauge == true or nil
+      end
     end
     return true
   end

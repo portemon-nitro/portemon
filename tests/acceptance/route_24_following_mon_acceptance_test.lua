@@ -1,13 +1,14 @@
 -- Production-composed contract for Route 24's Rocket cutscene program shape:
 -- the follower movement mode switches to the transition mode through the
 -- real script-command dispatch, a fast scripted player walk carries the
--- follower at the remembered fast pace, the follower wait observes real
--- settlement, and the mode restores to ordinary free following. Real
--- ROM-derived Route 24 map data, the real field runtime, and the real mon
--- service stay in the path; only host boundaries (audio, saves, clock) are
--- faked by the harness. The partner is stacked on the tile the probe step
--- vacates so command replay and previous-tile steering observably diverge;
--- the cutscene script bytes themselves are pinned at the ROM layer.
+-- follower mirrored at the player step's own fast pace, the follower wait
+-- observes real settlement, and the mode restores to ordinary free
+-- following. Real ROM-derived Route 24 map data, the real field runtime,
+-- and the real mon service stay in the path; only host boundaries (audio,
+-- saves, clock) are faked by the harness. The partner is stacked on the
+-- tile the probe step vacates so mirroring and previous-tile steering
+-- observably diverge; the cutscene script bytes themselves are pinned at
+-- the ROM layer.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
@@ -92,7 +93,7 @@ local function driveScriptedWalk(game, partnerId, direction, speed)
   return vacated, { fieldX = followerBefore.fieldX, fieldZ = followerBefore.fieldZ }
 end
 
-function T.tests.transition_mode_replays_the_follower_command_through_the_fast_cutscene_program()
+function T.tests.transition_mode_mirrors_the_player_step_through_the_fast_cutscene_program()
   local game = AcceptanceHarness.new():boot({
     versionId = AcceptanceHarness.defaultVersion(),
     map = MAP,
@@ -109,9 +110,8 @@ function T.tests.transition_mode_replays_the_follower_command_through_the_fast_c
     local id = assert(game.runtime.actors:partnerId(), "the gifted lead must install one partner actor")
     Assert.isNil(game.runtime.errorText, "field runtime faulted while installing the follower")
 
-    -- Seed a remembered east/fast follower command with two real scripted
-    -- walks at the cutscene's own fast pace: east trails south, then west
-    -- trails east.
+    -- Seed follower geometry with two real scripted walks at the
+    -- cutscene's own fast pace: east trails south, then west trails east.
     local vacatedEast = driveScriptedWalk(game, id, "east", "fast")
     do
       local snap = game:snapshot()
@@ -137,8 +137,8 @@ function T.tests.transition_mode_replays_the_follower_command_through_the_fast_c
     )
 
     -- Stack the partner on the tile the probe step vacates: previous-tile
-    -- steering would hold still there, while command replay steps east at
-    -- the remembered fast pace.
+    -- steering would hold still there, while mirroring steps north with
+    -- the player at the player step's fast pace.
     local stacked = game:snapshot().player
     game.runtime.actors:setPosition(id, { fieldX = stacked.fieldX, fieldZ = stacked.fieldZ })
     do
@@ -155,28 +155,28 @@ function T.tests.transition_mode_replays_the_follower_command_through_the_fast_c
       Assert.isNil(game.runtime.errorText, "field runtime faulted on the transition step")
       Assert.isFalse(
         game.runtime.followingMon:isMovementSettled(),
-        "the follower replays its remembered command while the player step is still in flight"
+        "the follower mirrors the player step while it is still in flight"
       )
       local actor = assert(game.runtime.actors:getById(id), "the partner survives the transition step start")
-      Assert.equal(actor.pose, "walk", "the replay walks while the player step is in flight")
-      Assert.equal(actor.facing, "east", "the replay faces the remembered direction, not the vacated tile")
-      local motion = assert(actor:scriptedMotionState(), "the replay has an active presentation")
-      Assert.equal(motion.speed, "fast", "the replay keeps the remembered fast pace")
+      Assert.equal(actor.pose, "walk", "the mirror walks while the player step is in flight")
+      Assert.equal(actor.facing, "north", "the mirror faces the player step direction, not the vacated tile")
+      local motion = assert(actor:scriptedMotionState(), "the mirror has an active presentation")
+      Assert.equal(motion.speed, "fast", "the mirror keeps the player step fast pace")
     end)
     Assert.isNil(game.runtime.errorText, "field runtime faulted on the transition step")
     game:advanceUntil("fast transition step resolves", function(snapshot)
       return snapshot.player.motion == "idle"
     end, 120)
-    game:advanceUntil("replay settles", function()
+    game:advanceUntil("mirror settles", function()
       return game.runtime.followingMon:isMovementSettled()
     end, 180)
-    Assert.isNil(game.runtime.errorText, "field runtime faulted while settling the replay")
+    Assert.isNil(game.runtime.errorText, "field runtime faulted while settling the mirror")
     do
       local snap = game:snapshot()
-      local partner = assert(snap.actors[id], "the partner survives the replay")
-      Assert.equal(partner.fieldX, stacked.fieldX + 1, "the replay steps east instead of holding the vacated tile")
-      Assert.equal(partner.fieldZ, stacked.fieldZ, "the replay holds its row while stepping east")
-      Assert.equal(partner.facing, "east", "the replay keeps the remembered facing after settling")
+      local partner = assert(snap.actors[id], "the partner survives the mirror")
+      Assert.equal(partner.fieldX, stacked.fieldX, "the mirror holds its column")
+      Assert.equal(partner.fieldZ, stacked.fieldZ - 1, "the mirror steps north instead of holding the vacated tile")
+      Assert.equal(partner.facing, "north", "the mirror keeps the player facing after settling")
     end
 
     -- The cutscene close restores ordinary free following with no

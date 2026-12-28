@@ -24,6 +24,28 @@ local T = {
       "map:80",
       "map-data:80",
       "message-bank:614",
+      "map:78",
+      "map-data:78",
+      "message-bank:612",
+      -- Ecruteak City's committed coverage window reaches these neighbours.
+      "map:7",
+      "map-data:7",
+      "map:39",
+      "map-data:39",
+      "map:40",
+      "map-data:40",
+      "map:41",
+      "map-data:41",
+      "map:42",
+      "map-data:42",
+      "map:44",
+      "map-data:44",
+      "map:73",
+      "map-data:73",
+      "map:113",
+      "map-data:113",
+      "map:77",
+      "map-data:77",
       "map:139",
       "map-data:139",
       "message-bank:574",
@@ -44,6 +66,10 @@ local ECRUTEAK_MEDIUM_TRAINER = { fieldX = 11, fieldZ = 19 }
 local ECRUTEAK_APPROACH = { fieldX = 11, fieldZ = 20 }
 local ECRUTEAK_PUSH_ENTRY = { fieldX = 12, fieldZ = 19 }
 local ECRUTEAK_PUSH_LANDING = { fieldX = 16, fieldZ = 49 }
+local ECRUTEAK_CITY_MAP = "MAP_ECRUTEAK"
+local ECRUTEAK_ENTRY_SCENE_SCRIPT = "vanilla.hgss.scr_seq.0922.script_004"
+local ECRUTEAK_CITY_EXIT_SCRIPT = "vanilla.hgss.scr_seq.0920.script_012"
+local ECRUTEAK_CITY_EXIT_LANDING = { fieldX = 376, fieldZ = 184 }
 
 local CIANWOOD_MAP = "MAP_CIANWOOD_GYM"
 local CIANWOOD_INIT_SCRIPT = "vanilla.hgss.scr_seq.0877.script_001"
@@ -421,6 +447,90 @@ function T.tests.ecruteak_gym_state_survives_continue_and_reinitializes_on_a_com
     Assert.equal(actorCount(game), actorsBefore, "the re-entered gym publishes no duplicate map object")
     assertEcruteakEnvironment(game)
   end, { fieldX = 12, fieldZ = 20 })
+end
+
+-- The gym's one-time entry scene escorts the player out of the gym and
+-- hands the walk-out to the city map's own frame script, which resets the
+-- gate variable. The whole hand-off must complete exactly once: no script
+-- error, the gate cleared, and no prop-animation slot left loaded.
+function T.tests.ecruteak_gym_entry_scene_exits_through_the_city_door(context)
+  withGame({
+    -- A finalized location is local to its map's compiled origin
+    -- (352, 128) for Ecruteak City, so the door-front tile is local.
+    map = ECRUTEAK_CITY_MAP,
+    spawn = { fieldX = 24, fieldZ = 57 },
+  }, context, function(game)
+    Assert.isTrue(
+      game.runtime.monService:giveMon({ species = "CHIKORITA", level = 5, form = 0 }),
+      "the setup gift enters the party"
+    )
+    game:advanceUntil("the gifted lead installs as the partner", function()
+      return game.runtime.actors:partnerId() ~= nil
+    end, 480)
+    -- Enter the gym through its city door; with the entry-scene gate unset
+    -- the gym's own scene then escorts the player back out.
+    for _ = 1, 480 do
+      if game:snapshot().mapSymbol == ECRUTEAK_MAP then
+        break
+      end
+      game:move("north")
+      game:step()
+    end
+    Assert.equal(game:snapshot().mapSymbol, ECRUTEAK_MAP, "the city door warp enters the gym")
+    local exitEndedBefore = endedCount(game, ECRUTEAK_CITY_EXIT_SCRIPT)
+    -- The player entered by holding north and keeps holding it through the
+    -- ejection scene and the city walk-out.
+    game.runtime:press("north")
+    for _ = 1, 3000 do
+      local snapshot = game:snapshot()
+      if
+        snapshot.mapSymbol == ECRUTEAK_CITY_MAP
+        and endedCount(game, ECRUTEAK_CITY_EXIT_SCRIPT) > exitEndedBefore
+        and not snapshot.fieldLocked
+      then
+        break
+      end
+      if snapshot.dialogue.modal then
+        game:pressAction()
+      else
+        game:step()
+      end
+    end
+    game.runtime:release("north")
+    local snapshot = game:snapshot()
+    Assert.equal(snapshot.mapSymbol, ECRUTEAK_CITY_MAP, "the entry scene leaves the player in Ecruteak City")
+    Assert.equal(
+      #game:recordsForScript(ECRUTEAK_ENTRY_SCENE_SCRIPT, "script.error"),
+      0,
+      "the gym entry scene completes: " .. failureText(game, ECRUTEAK_ENTRY_SCENE_SCRIPT)
+    )
+    Assert.equal(
+      #game:recordsForScript(ECRUTEAK_CITY_EXIT_SCRIPT, "script.error"),
+      0,
+      "the city door walk-out completes: " .. failureText(game, ECRUTEAK_CITY_EXIT_SCRIPT)
+    )
+    Assert.equal(
+      endedCount(game, ECRUTEAK_CITY_EXIT_SCRIPT) - exitEndedBefore,
+      1,
+      "the city door walk-out runs exactly once"
+    )
+    Assert.equal(
+      game.runtime.scripts.worldState:getVar(ECRUTEAK_ENTRY_SCENE_VAR),
+      0,
+      "the city walk-out clears the entry-scene gate variable"
+    )
+    Assert.equal(
+      snapshot.player.fieldX,
+      ECRUTEAK_CITY_EXIT_LANDING.fieldX,
+      "the walk-out lands on the door column, got " .. tostring(snapshot.player.fieldX)
+    )
+    Assert.equal(
+      snapshot.player.fieldZ,
+      ECRUTEAK_CITY_EXIT_LANDING.fieldZ,
+      "the walk-out steps clear of the door, got " .. tostring(snapshot.player.fieldZ)
+    )
+    Assert.isNil(next(assert(game.runtime.propAnimations.slots)), "the walk-out unloads its prop animation slot")
+  end)
 end
 
 return T

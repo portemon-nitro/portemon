@@ -914,8 +914,8 @@ function T.dark_cave_flash_renders_the_retail_aperture_over_weather_11(scope, co
     fieldEffect = "flash_darkness",
   })
   local compositorOwner = setmetatable({}, FieldPresentationResources)
-  local renderer = compositorOwner:prepareFlashFogRenderer()
-  scope:own({ release = function() compositorOwner:releaseFlashFogRenderer() end })
+  local renderer = compositorOwner:prepareExactFogRenderer()
+  scope:own({ release = function() compositorOwner:releaseExactFogRenderer() end })
   Assert.equal(renderer.gxRenderer.translucencyMode, "exact", "Flash selects exact field fog composition")
   local target = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true, dpiscale = 1 }))
   local viewport = FieldViewport.new(256, 192, { mode = "strict" })

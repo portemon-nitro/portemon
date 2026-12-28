@@ -180,6 +180,7 @@ local function fieldReady(game, snapshot)
     and not snapshot.dialogue.modal
     and snapshot.transition.phase == "idle"
     and snapshot.mapEntryStage == nil
+    and snapshot.foregroundScript == nil
 end
 
 local function enterZone(game)
@@ -306,13 +307,16 @@ local function retire(game, choice, activation)
   -- The retire script is admitted on the next tick, so a bare
   -- readiness predicate would settle vacuously before it starts;
   -- require the script to be observed (locked, in dialogue, or at
-  -- its choice) before readiness counts as settled.
+  -- its choice) before readiness counts as settled. The scripted
+  -- warp can also expose a transient ready moment after the landing
+  -- while the exit script still owns the walk to the counter, so
+  -- settled additionally requires no foreground script.
   local seenRetireScript = false
   return driveUntil(game, "the retire script settles", choice, function(snapshot)
     if snapshot.fieldLocked or snapshot.dialogue.modal or game:contextChoiceStatus() ~= nil then
       seenRetireScript = true
     end
-    return seenRetireScript and fieldReady(game, snapshot)
+    return seenRetireScript and fieldReady(game, snapshot) and snapshot.foregroundScript == nil
   end)
 end
 

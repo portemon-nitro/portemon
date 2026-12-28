@@ -89,7 +89,7 @@ local function checkEligibility(eligibility, label)
     return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no eligibility record", { label = label })
   end
   local kind = eligibility.kind
-  if kind == "always" or kind == "gameClear" then
+  if kind == "always" or kind == "gameClear" or kind == "never" then
     return nil
   end
   if kind == "seen" then
@@ -205,6 +205,35 @@ local function checkTemplates(data)
     local tokenErr = checkTokens(template.tokens, "template bank " .. bank .. " number " .. number)
     if tokenErr then
       return tokenErr
+    end
+    local substitutions = 0
+    for _, token in ipairs(template.tokens) do
+      if token.kind == "substitution" then
+        substitutions = substitutions + 1
+      end
+    end
+    if substitutions ~= template.wordCount then
+      return fail(
+        EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+        "template bank "
+          .. bank
+          .. " number "
+          .. number
+          .. " carries "
+          .. substitutions
+          .. " substitutions for "
+          .. template.wordCount
+          .. " slots",
+        {}
+      )
+    end
+    local last = template.tokens[#template.tokens]
+    if last == nil or last.kind ~= "eos" then
+      return fail(
+        EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+        "template bank " .. bank .. " number " .. number .. " lacks its terminator",
+        {}
+      )
     end
   end
   return nil
@@ -353,6 +382,19 @@ local function checkGridCells(data)
         )
       end
     end
+    if cell.char < 0 or cell.char > 0xFFFF then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "grid cell " .. index .. " carries an out-of-range char", {})
+    end
+    for _, field in ipairs({ "up", "down", "left", "right", "belowBack", "aboveBack" }) do
+      local neighbour = cell[field]
+      if neighbour ~= 254 and (neighbour < 0 or neighbour > 26) then
+        return fail(
+          EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+          "grid cell " .. index .. " carries an out-of-range " .. field .. " neighbour",
+          {}
+        )
+      end
+    end
   end
   return nil
 end
@@ -372,11 +414,20 @@ local function checkConsumers(data, words)
       { count = #primoWords }
     )
   end
+  local primoSeen = {}
   for _, wordId in ipairs(primoWords) do
     local refErr = checkWordRef(wordId, words, "password word")
     if refErr then
       return refErr
     end
+    if primoSeen[wordId] == true then
+      return fail(
+        EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+        "password word " .. wordId .. " appears twice",
+        { word = wordId }
+      )
+    end
+    primoSeen[wordId] = true
   end
   local avatars = data.unionAvatars
   if type(avatars) ~= "table" then
@@ -405,7 +456,13 @@ local function checkConsumers(data, words)
   end
   for row = 1, 16 do
     local record = avatars.rows[row]
-    if type(record) ~= "table" or not isInteger(record.spriteId) or not isInteger(record.classId) then
+    if
+      type(record) ~= "table"
+      or not isInteger(record.spriteId)
+      or not isInteger(record.classId)
+      or record.spriteId < 0
+      or record.classId < 0
+    then
       return fail(
         EasyChatAssetSchema.ERROR.SHAPE_INVALID,
         "avatar attribute row " .. row .. " carries no sprite and class identities",

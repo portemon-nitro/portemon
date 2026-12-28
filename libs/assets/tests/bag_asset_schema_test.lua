@@ -647,6 +647,14 @@ local function validFocusManifest()
       normal = visualRef("assets/generated/bag/quantity-cancel.g4im"),
       selected = visualRef("assets/generated/bag/quantity-cancel-selected.g4im"),
     },
+    pagePrevious = {
+      normal = visualRef("assets/generated/bag/page-arrow-previous.g4im"),
+      selected = visualRef("assets/generated/bag/page-arrow-previous-selected.g4im"),
+    },
+    pageNext = {
+      normal = visualRef("assets/generated/bag/page-arrow-next.g4im"),
+      selected = visualRef("assets/generated/bag/page-arrow-next-selected.g4im"),
+    },
   }
   local function moveClip(name, total)
     return {

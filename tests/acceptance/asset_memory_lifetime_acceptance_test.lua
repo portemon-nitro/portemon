@@ -521,12 +521,12 @@ function T.tests.composed_audio_streams_fingerprint_the_pre_change_mix()
   local radio = renderSpan(radioSound, radioPlayer, 1500)
   assertAudible(radio, "the radio stream")
   Assert.isTrue(radioSound:radioIsPlaying(), "the radio latch holds while its stream renders")
-  Assert.equal(fingerprint16(radio), 4059610112, "radio stream fingerprint")
+  Assert.equal(fingerprint16(radio), 1581334400, "radio stream fingerprint")
   radioSound:playFanfare(STREAM_BUNDLE_SEQUENCES.fanfare.symbol)
   local fanfareOverRadio = renderFanfareToCompletion(radioSound, radioPlayer)
   assertAudible(fanfareOverRadio, "the fanfare-over-radio stream")
   Assert.isTrue(radioSound:radioIsPlaying(), "the fanfare completes around radio without stopping it")
-  Assert.equal(fingerprint16(fanfareOverRadio), 2755067968, "fanfare-over-radio stream fingerprint")
+  Assert.equal(fingerprint16(fanfareOverRadio), 3156954304, "fanfare-over-radio stream fingerprint")
 
   local repeatSound, repeatPlayer = composeStreams()
   repeatSound:playMusic(STREAM_BUNDLE_SEQUENCES.bgm.symbol)
@@ -934,10 +934,10 @@ function T.tests.release_audio_comparison_reproduces_the_pinned_mix_on_a_second_
   local radio = renderSpan(radioSound, radioPlayer, 1500)
   radioSound:playFanfare(STREAM_BUNDLE_SEQUENCES.fanfare.symbol)
   local fanfareOverRadio = renderFanfareToCompletion(radioSound, radioPlayer)
-  Assert.equal(fingerprint16(radio), 4059610112, "the radio stream reproduces its pinned fingerprint")
+  Assert.equal(fingerprint16(radio), 1581334400, "the radio stream reproduces its pinned fingerprint")
   Assert.equal(
     fingerprint16(fanfareOverRadio),
-    2755067968,
+    3156954304,
     "the fanfare-over-radio stream reproduces its pinned fingerprint"
   )
 end

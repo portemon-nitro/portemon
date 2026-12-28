@@ -449,7 +449,12 @@ function T.tests.empty_sentence_cursor_draws_only_on_phase()
     calls[index] = nil
   end
   renderer:_drawSubSlotCursor(graphics, view, sentence, 0)
-  Assert.equal(#callsFor(calls, "sentenceCursorInactive"), 1, "the SUB empty cursor draws its static frame")
+  Assert.equal(
+    #callsFor(calls, "wordSlotCursorInactive"),
+    1,
+    "the SUB empty cursor draws the static word-slot inactive frame"
+  )
+  Assert.equal(#callsFor(calls, "sentenceCursorInactive"), 0, "the SUB cursor never uses the sentence inactive sequence")
   renderer:dispose()
 end
 

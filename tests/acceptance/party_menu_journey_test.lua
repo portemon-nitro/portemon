@@ -280,9 +280,28 @@ local function chooseBagAction(flow, id)
       status = drive(flow, { { type = "confirm" } })
       -- Confirming latches behind the action feedback before the semantic
       -- transition runs; settle the latch before callers read the next page.
-      return driveUntil(flow, "the settled action transition", 30, function(current)
-        return current.page ~= "bag_browse" or current.child == nil
-      end)
+      -- A machine Use first parks in the Bag's confirmation sequence
+      -- (boot message, teach prompt): the lines print character by
+      -- character, so answer each message and the preselected-Yes
+      -- prompt as it appears until the confirmed intent leaves the
+      -- Bag page; every other action settles straight into its
+      -- transition.
+      for _ = 1, 300 do
+        local current = flowStatus(flow)
+        if current.page ~= "bag_browse" or current.child == nil then
+          return current
+        end
+        local currentChild = current.child
+        if
+          currentChild.state == "machine_use"
+          and (currentChild.yesNoPrompt ~= nil or currentChild.lowerMessage ~= nil)
+        then
+          drive(flow, { { type = "confirm" } })
+        else
+          drive(flow, {})
+        end
+      end
+      error("the flow never reaches the settled action transition", 0)
     end
     local node = assert(child.actionNode, "the action menu exposes its node")
     local queue = { { node = node, path = {} } }
@@ -776,9 +795,9 @@ local function driveThroughEvolution(game, flow, cancelScene)
         if status.child.message.templateKey == "learnMove" then
           events = { { type = "cancel" } }
         else
-          -- The stop-teaching question: select Yes, then accept it.
+          -- The stop-teaching question preselects Yes: accept it directly.
           confirmTick = confirmTick + 1
-          events = { confirmTick % 2 == 1 and { type = "navigate", direction = "up" } or { type = "confirm" } }
+          events = { { type = "confirm" } }
         end
       end
     elseif status.page == "bag_browse" and sawScene then
@@ -870,7 +889,6 @@ function T.tests.production_rare_candy_replacement_unlocks_the_move_gated_evolut
     useOnLead(game, flow, "RARE_CANDY")
     local sawScene = false
     local learnedMove = false
-    local selectedLearn = false
     for _ = 1, 7000 do
       local status = flowStatus(flow)
       local events = {}
@@ -888,12 +906,8 @@ function T.tests.production_rare_candy_replacement_unlocks_the_move_gated_evolut
           end
           events = { { type = "confirm" } }
         elseif status.child.state == "confirm" and status.child.message.templateKey == "learnMove" then
-          if selectedLearn then
-            events = { { type = "confirm" } }
-          else
-            selectedLearn = true
-            events = { { type = "navigate", direction = "up" } }
-          end
+          -- The learn question preselects Yes: accept it directly.
+          events = { { type = "confirm" } }
         elseif status.child.state == "confirm" then
           events = { { type = "confirm" } }
         end
@@ -1067,12 +1081,12 @@ function T.tests.production_held_take_keeps_its_transfer(context)
     choosePartyMenu(flow, "take")
     -- Answer the confirmation while the composition asks one: a direct
     -- Take settles without it, so only answer a visibly open prompt.
+    -- The prompt preselects Yes, so a bare confirm accepts it.
     for _ = 1, 10 do
       local leaf = flowChild(flowStatus(flow))
       if leaf.prompt == nil and leaf.state ~= "confirm" then
         break
       end
-      drive(flow, { { type = "navigate", direction = "up" } })
       drive(flow, { { type = "confirm" } })
     end
     for _ = 1, 15 do
@@ -1339,7 +1353,7 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     Assert.equal(flowStatus(flow).page, "party_item_target", "the question precedes the move picker")
     drive(flow, { { type = "cancel" } })
     openQuestion(flow, "stopTeach")
-    drive(flow, { { type = "navigate", direction = "up" } })
+    -- The stop question preselects Yes: accept it directly.
     drive(flow, { { type = "confirm" } })
     awaitMessage(flow, "didNotLearn")
     Assert.deepEqual(currentMoves(), before, "declining keeps every move")
@@ -1354,7 +1368,7 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     flow = openTeachingTarget(game, itemKey)
     choosePartySlot(flow, 0)
     openQuestion(flow, "learnMove")
-    drive(flow, { { type = "navigate", direction = "up" } })
+    -- The learn question preselects Yes: accept it directly.
     drive(flow, { { type = "confirm" } })
     awaitMessage(flow, "forgetMove")
     acknowledgeMessage(flow)
@@ -1368,7 +1382,7 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     openQuestion(flow, "stopTeach")
     Assert.deepEqual(currentMoves(), before, "backing out publishes nothing")
     Assert.equal(bag:quantity(itemKey), 3, "backing out consumes nothing")
-    drive(flow, { { type = "navigate", direction = "up" } })
+    -- The stop question preselects Yes: accept it directly.
     drive(flow, { { type = "confirm" } })
     awaitMessage(flow, "didNotLearn")
     acknowledgeMessage(flow)
@@ -1381,7 +1395,7 @@ function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
     flow = openTeachingTarget(game, itemKey)
     choosePartySlot(flow, 0)
     openQuestion(flow, "learnMove")
-    drive(flow, { { type = "navigate", direction = "up" } })
+    -- The learn question preselects Yes: accept it directly.
     drive(flow, { { type = "confirm" } })
     awaitMessage(flow, "forgetMove")
     acknowledgeMessage(flow)

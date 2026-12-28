@@ -302,6 +302,10 @@ local function prepareLease(owner, lease, projection)
   local rawImages = candidate.images
 
   local prepared = {}
+  -- Prepared records carry no origin of their own: the surface adds
+  -- the sampled frame's signed origin to the retail sprite anchor,
+  -- and PreparedMenuVisual applies this record's (zero) offset
+  -- there, so the origin lands exactly once.
   local function prepareRecord(record)
     if prepared[record.image] ~= nil then
       return
@@ -310,8 +314,8 @@ local function prepareLease(owner, lease, projection)
       image = record.image,
       width = assert(record.width, "planter visuals carry their width"),
       height = assert(record.height, "planter visuals carry their height"),
-      offsetX = record.offsetX or 0,
-      offsetY = record.offsetY or 0,
+      offsetX = 0,
+      offsetY = 0,
     })
     prepared[record.image] = PreparedMenuVisual.prepare(rawImages, visual)
   end

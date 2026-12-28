@@ -143,6 +143,8 @@ local function earlierEnvelope(captured, schema)
   legacy.daycare = nil
   -- The Berry Pots bucket arrives with v24, after this envelope.
   legacy.berryPots = nil
+  -- The Battle Frontier record bucket arrives with v25, after this envelope.
+  legacy.battleFrontier = nil
   -- The wallet arrives with v18 and the saved coin balance with v19; every
   -- earlier envelope predates both.
   legacy.battlePoints = nil
