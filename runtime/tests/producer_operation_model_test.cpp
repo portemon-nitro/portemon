@@ -1340,6 +1340,40 @@ void field_cell_building_instances_follow_placement_order_and_mark_terminals() {
     }
 }
 
+void indoor_scenes_gather_the_buildings_of_the_maps_other_cells() {
+    namespace detail = producer::operation_detail;
+    const auto building = [](std::uint32_t index, std::string key, double x) {
+        std::vector<double> transform(16U, 0.0);
+        transform[0] = 2.0;
+        transform[12] = x;
+        transform[13] = 1.0;
+        transform[14] = 5.0;
+        transform[15] = 1.0;
+        return producer::FieldCellBuildingInstance{index, std::move(key), std::move(transform),
+                                                   std::nullopt};
+    };
+    const std::vector<producer::FieldCellBuildingInstance> central{building(0, "hall", 3.0),
+                                                                   building(1, "lamp", 4.0)};
+    std::vector<producer::FieldCellBuildingInstance> second{building(0, "candle", 6.0)};
+    second[0].semantic_role = "pc_terminal";
+    const std::vector<producer::FieldCellBuildingInstance> foreign{building(0, "tree", 1.0)};
+    const std::vector<detail::SceneCellBuildings> cells{
+        {80U, central, {}}, {81U, foreign, {32.0, 0.0, 0.0}}, {80U, second, {0.0, -0.5, 32.0}}};
+
+    const auto scene = detail::map_scene_buildings(80U, false, cells);
+    PORTEMON_CHECK(scene.size() == 3U);
+    if (scene.size() == 3U) {
+        PORTEMON_CHECK(scene[0] == central[0] && scene[1] == central[1]);
+        PORTEMON_CHECK(scene[2].placement_index == 2U && scene[2].model_key == "candle");
+        PORTEMON_CHECK(scene[2].semantic_role == std::optional<std::string>("pc_terminal"));
+        PORTEMON_CHECK(scene[2].transform[0] == 2.0 && scene[2].transform[12] == 6.0 &&
+                       scene[2].transform[13] == 0.5 && scene[2].transform[14] == 37.0 &&
+                       scene[2].transform[15] == 1.0);
+    }
+    // Outdoor cells are streamed with their own buildings.
+    PORTEMON_CHECK(detail::map_scene_buildings(80U, true, cells) == central);
+}
+
 void map_edge_colors_are_keyed_from_zero_by_the_light_pattern() {
     const auto colors = [](std::uint32_t light_type_raw) {
         std::vector<std::pair<std::int64_t, double>> out;
@@ -1526,6 +1560,7 @@ void producer_operation_model_tests() {
     building_transform_places_scale_on_the_diagonal();
     texture_swap_pack_uses_base_palette_range_shifted_by_replacement();
     field_cell_building_instances_follow_placement_order_and_mark_terminals();
+    indoor_scenes_gather_the_buildings_of_the_maps_other_cells();
     map_edge_colors_are_keyed_from_zero_by_the_light_pattern();
     pattern_animation_compiles_to_runtime_clip_shape();
     srt_animation_compiles_to_runtime_clip_shape();

@@ -1581,6 +1581,26 @@ field_cell_building_instances(std::span<const map::BuildingPlacement> placements
     return instances;
 }
 
+std::vector<FieldCellBuildingInstance>
+map_scene_buildings(std::uint32_t map_id, bool outdoor, std::span<const SceneCellBuildings> cells) {
+    std::vector<FieldCellBuildingInstance> scene(cells.front().buildings.begin(),
+                                                 cells.front().buildings.end());
+    if (outdoor)
+        return scene;
+    for (const SceneCellBuildings& cell : cells.subspan(1)) {
+        if (cell.map_id != map_id)
+            continue;
+        for (const FieldCellBuildingInstance& building : cell.buildings) {
+            FieldCellBuildingInstance placed = building;
+            placed.placement_index = static_cast<std::uint32_t>(scene.size());
+            for (std::size_t axis = 0; axis < cell.offset_tiles.size(); ++axis)
+                placed.transform[12U + axis] += cell.offset_tiles[axis];
+            scene.push_back(std::move(placed));
+        }
+    }
+    return scene;
+}
+
 TextureSwapPack synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
                                             const nitro::g3d::TexturePack& base_pack,
                                             const nitro::g3d::PaletteRecord& base_palette) {
@@ -2636,9 +2656,12 @@ static Result<MapAreaLighting> decode_map_area_lighting(const MapOperation& map_
                                                             std::move(second_dungeon_records)});
 }
 
-std::tuple<std::vector<LiteralValue>, std::vector<LiteralValue>,
-           std::vector<LiteralValue>> static assemble_map_central_values(const FieldCellResult&
-                                                                             central_cell) {
+std::tuple<
+    std::vector<LiteralValue>, std::vector<LiteralValue>,
+    std::vector<
+        LiteralValue>> static assemble_map_central_values(const FieldCellResult& central_cell,
+                                                          std::span<const FieldCellBuildingInstance>
+                                                              buildings) {
     const FieldCellResult* central = &central_cell;
     std::vector<LiteralValue> batch_values;
     batch_values.reserve(central->batches.size());
@@ -2649,16 +2672,22 @@ std::tuple<std::vector<LiteralValue>, std::vector<LiteralValue>,
     for (const FieldCellMaterial& material : central->materials)
         material_values.push_back(literal_field_cell_material(material));
     std::vector<LiteralValue> building_values;
-    building_values.reserve(central->building_instances.size());
-    for (const FieldCellBuildingInstance& building : central->building_instances)
+    building_values.reserve(buildings.size());
+    for (const FieldCellBuildingInstance& building : buildings)
         building_values.push_back(building_instance_literal(building));
     return {std::move(batch_values), std::move(material_values), std::move(building_values)};
+}
+
+std::array<double, 3> static neighbor_offset_tiles(const map::SceneCell& placement,
+                                                   const FieldCellResult& central) {
+    return {static_cast<double>(placement.offset_x * 32),
+            static_cast<double>(placement.descriptor.altitude) / 2.0 - central.origin.y,
+            static_cast<double>(placement.offset_z * 32)};
 }
 
 std::vector<LiteralValue> static assemble_map_neighbor_values(
     std::span<const map::SceneCell> cells, const FieldCellResult& central_cell,
     std::span<const FieldCellResult* const> cell_results) {
-    const FieldCellResult* central = &central_cell;
     const auto find_cell =
         [&cell_results](const SourceCellDescriptor& descriptor) -> const FieldCellResult* {
         const auto found = std::find_if(
@@ -2680,14 +2709,13 @@ std::vector<LiteralValue> static assemble_map_neighbor_values(
         materials.reserve(cell->materials.size());
         for (const FieldCellMaterial& material : cell->materials)
             materials.push_back(literal_field_cell_material(material));
+        const auto offset = neighbor_offset_tiles(placement, central_cell);
         neighbor_values.push_back(literal_record(
             {{"mapHeaderId", literal_number(placement.descriptor.map_header_id)},
              {"landDataMemberId", literal_number(placement.descriptor.land_data_member_id)},
-             {"offsetTilesX", literal_number(static_cast<double>(placement.offset_x * 32))},
-             {"offsetTilesY",
-              literal_number(static_cast<double>(placement.descriptor.altitude) / 2.0 -
-                             central->origin.y)},
-             {"offsetTilesZ", literal_number(static_cast<double>(placement.offset_z * 32))},
+             {"offsetTilesX", literal_number(offset[0])},
+             {"offsetTilesY", literal_number(offset[1])},
+             {"offsetTilesZ", literal_number(offset[2])},
              {"batches", literal_array(std::move(batches))},
              {"materials", literal_array(std::move(materials))},
              {"collision", literal_record({{"file", literal_string(cell->collision.file)}})},
@@ -2907,7 +2935,19 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     if (!area_result)
         return Result<PreparedArtifact>::failure(area_result.error());
     auto area_section = std::move(area_result).value();
-    auto [batch_values, material_values, building_values] = assemble_map_central_values(*central);
+    std::vector<SceneCellBuildings> building_cells;
+    building_cells.reserve(topology.value().cells.size());
+    building_cells.push_back({selected->map_id, central->building_instances, {}});
+    for (std::size_t i = 1; i < topology.value().cells.size(); ++i) {
+        const map::SceneCell& placement = topology.value().cells[i];
+        building_cells.push_back({placement.descriptor.map_header_id,
+                                  find_cell(placement.descriptor)->building_instances,
+                                  neighbor_offset_tiles(placement, *central)});
+    }
+    const std::vector<FieldCellBuildingInstance> buildings = map_scene_buildings(
+        selected->map_id, area_section.area.area_type_raw == 1U, building_cells);
+    auto [batch_values, material_values, building_values] =
+        assemble_map_central_values(*central, buildings);
 
     auto neighbor_values =
         assemble_map_neighbor_values(topology.value().cells, *central, cell_results);

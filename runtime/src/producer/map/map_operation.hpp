@@ -5,6 +5,7 @@
 #include "runtime/src/producer/map/terrain.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 
+#include <array>
 #include <map>
 #include <span>
 #include <string>
@@ -40,6 +41,21 @@ field_cell_building_instances(std::span<const map::BuildingPlacement> placements
                               std::span<const std::uint32_t> loaded_members,
                               const std::map<std::uint32_t, std::string>& model_key_of,
                               std::span<const std::uint32_t> terminal_members);
+
+// One cell of a map's neighbourhood as its scene sees it: the map that owns
+// the cell, its placed buildings, and its tile offset from the central cell.
+struct SceneCellBuildings final {
+    std::uint32_t map_id;
+    std::span<const FieldCellBuildingInstance> buildings;
+    std::array<double, 3> offset_tiles;
+};
+
+// The buildings a map's scene places, central cell first. An indoor scene
+// also carries the buildings of the map's other cells, moved to their cell
+// and numbered on from the central ones. An outdoor scene carries only the
+// central cell's, because the field streams every other cell with its own.
+[[nodiscard]] std::vector<FieldCellBuildingInstance>
+map_scene_buildings(std::uint32_t map_id, bool outdoor, std::span<const SceneCellBuildings> cells);
 
 [[nodiscard]] Result<Operation> decode_field_cell_index(const InputValue& sources,
                                                         const InputValue& parameters,
