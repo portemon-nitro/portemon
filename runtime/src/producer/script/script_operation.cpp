@@ -395,6 +395,8 @@ void build_summary_closures(const SourceInventory* inventory, SummaryAccumulatio
         }
         std::vector<LiteralValue> audio;
         std::vector<LiteralValue> assets;
+        audio.reserve(member_audio_set.size());
+        assets.reserve(member_asset_set.size());
         for (const std::string& sequence : member_audio_set)
             audio.push_back(literal_string(sequence));
         for (const std::string& asset : member_asset_set)
