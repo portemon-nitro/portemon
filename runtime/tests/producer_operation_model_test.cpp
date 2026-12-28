@@ -1321,14 +1321,16 @@ void field_cell_building_instances_follow_placement_order_and_mark_terminals() {
         {1, 33, {3, 0, 4}, {0, 0, 0}, {1, 1, 1}},
         {2, 12, {5, 0, 6}, {0, 0, 0}, {1, 1, 1}},
     }};
-    const std::map<std::uint32_t, std::string> keys{{12, "k12"}, {33, "k33"}, {58, "k58"}};
+    // Member 33 is not loaded by the area, so its placement draws the dummy box (member 0).
+    const std::map<std::uint32_t, std::string> keys{{0, "k0"}, {12, "k12"}, {58, "k58"}};
+    const std::array<std::uint32_t, 2> loaded{12, 58};
     const std::array<std::uint32_t, 1> terminals{33};
-    const auto instances =
-        producer::operation_detail::field_cell_building_instances(placements, keys, terminals);
+    const auto instances = producer::operation_detail::field_cell_building_instances(
+        placements, loaded, keys, terminals);
     PORTEMON_CHECK(instances.size() == 3U);
     if (instances.size() == 3U) {
         PORTEMON_CHECK(instances[0].placement_index == 0U && instances[0].model_key == "k58");
-        PORTEMON_CHECK(instances[1].placement_index == 1U && instances[1].model_key == "k33");
+        PORTEMON_CHECK(instances[1].placement_index == 1U && instances[1].model_key == "k0");
         PORTEMON_CHECK(instances[2].placement_index == 2U && instances[2].model_key == "k12");
         PORTEMON_CHECK(!instances[0].semantic_role);
         PORTEMON_CHECK(instances[1].semantic_role == std::optional<std::string>("pc_terminal"));

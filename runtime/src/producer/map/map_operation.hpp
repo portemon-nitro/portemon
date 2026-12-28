@@ -28,10 +28,16 @@ synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
 // keyed 0..7 by the polygon id group.
 [[nodiscard]] LiteralValue map_edge_colors(std::uint32_t light_type_raw);
 
+// The member whose model draws a placement: the placed member when the
+// area loads it, otherwise the dummy box (member 0).
+[[nodiscard]] std::uint32_t placed_building_member(std::uint32_t member_id,
+                                                   std::span<const std::uint32_t> loaded_members);
+
 // One instance per land-data placement, in placement order; every placed
-// member must have a compiled model key.
+// member's drawing model must have a compiled model key.
 [[nodiscard]] std::vector<FieldCellBuildingInstance>
 field_cell_building_instances(std::span<const map::BuildingPlacement> placements,
+                              std::span<const std::uint32_t> loaded_members,
                               const std::map<std::uint32_t, std::string>& model_key_of,
                               std::span<const std::uint32_t> terminal_members);
 

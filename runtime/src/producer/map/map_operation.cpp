@@ -1553,8 +1553,17 @@ LiteralValue map_edge_colors(std::uint32_t light_type_raw) {
     return literal_numeric_record(std::move(records));
 }
 
+std::uint32_t placed_building_member(std::uint32_t member_id,
+                                     std::span<const std::uint32_t> loaded_members) {
+    return std::find(loaded_members.begin(), loaded_members.end(), member_id) !=
+                   loaded_members.end()
+               ? member_id
+               : 0U;
+}
+
 std::vector<FieldCellBuildingInstance>
 field_cell_building_instances(std::span<const map::BuildingPlacement> placements,
+                              std::span<const std::uint32_t> loaded_members,
                               const std::map<std::uint32_t, std::string>& model_key_of,
                               std::span<const std::uint32_t> terminal_members) {
     std::vector<FieldCellBuildingInstance> instances;
@@ -1565,7 +1574,7 @@ field_cell_building_instances(std::span<const map::BuildingPlacement> placements
                                         placement.model_member_id) != terminal_members.end();
         instances.push_back(FieldCellBuildingInstance{
             placement.index,
-            model_key_of.at(placement.model_member_id),
+            model_key_of.at(placed_building_member(placement.model_member_id, loaded_members)),
             {transform.begin(), transform.end()},
             terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
     }
@@ -1611,11 +1620,38 @@ struct BuiltBuildingModel final {
     std::map<std::string, std::string> texture_banks;
 };
 
-Result<BuiltBuildingModel> compile_static_building_model(
-    const FieldCellOperation& operation, const FieldCellSource& source_cell,
-    const map::BuildingPlacement& placement, const rom::SourceOwner& source,
-    const std::shared_ptr<storage::ByteAccounting>& accounting) {
-    const std::uint32_t member_id = placement.model_member_id;
+// The member ids the area's build config instantiates; any other placed model draws the
+// dummy box.
+Result<std::vector<std::uint32_t>>
+read_loaded_building_members(const FieldCellOperation& operation,
+                             const FieldCellSource& source_cell, const rom::SourceOwner& source,
+                             const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    auto config_member = rom::read_narc_member(
+        source, operation.source_paths[2], source_cell.area.building_texture_pack_id, accounting);
+    if (!config_member)
+        return Result<std::vector<std::uint32_t>>::failure(config_member.error());
+    const auto config_bytes = config_member.value()->bytes();
+    const codec::Reader config(config_bytes);
+    const auto count = config.u16le(0);
+    if (!count || count.value() > (config_bytes.size() - 2U) / 2U)
+        return Result<std::vector<std::uint32_t>>::failure(
+            Error{ErrorCode::invalid_input, "area build config is malformed"});
+    std::vector<std::uint32_t> members;
+    members.reserve(count.value());
+    for (std::uint32_t index = 0; index < count.value(); ++index) {
+        const auto configured = config.u16le(2U + index * 2U);
+        if (!configured)
+            return Result<std::vector<std::uint32_t>>::failure(configured.error());
+        members.push_back(configured.value());
+    }
+    return Result<std::vector<std::uint32_t>>::success(std::move(members));
+}
+
+Result<BuiltBuildingModel>
+compile_static_building_model(const FieldCellOperation& operation,
+                              const FieldCellSource& source_cell, std::uint32_t member_id,
+                              const rom::SourceOwner& source,
+                              const std::shared_ptr<storage::ByteAccounting>& accounting) {
     const model::BuildingArchives archives{"",
                                            "",
                                            "",
@@ -1631,28 +1667,6 @@ Result<BuiltBuildingModel> compile_static_building_model(
                                            {},
                                            {},
                                            false};
-    // HGSS instantiates only the props the area's build config lists;
-    // a placement of any other model draws model 0, the dummy box,
-    // bound to its own embedded TEX0 (dummy substitution, never an
-    // error). The placement keeps its own member id for cell binding.
-    auto config_member = rom::read_narc_member(
-        source, archives.area_build_config, source_cell.area.building_texture_pack_id, accounting);
-    if (!config_member)
-        return Result<BuiltBuildingModel>::failure(config_member.error());
-    const auto config_bytes = config_member.value()->bytes();
-    const codec::Reader config(config_bytes);
-    const auto count = config.u16le(0);
-    if (!count || count.value() > (config_bytes.size() - 2U) / 2U)
-        return Result<BuiltBuildingModel>::failure(
-            Error{ErrorCode::invalid_input, "area build config is malformed"});
-    bool loaded = false;
-    for (std::uint32_t index = 0; index < count.value(); ++index) {
-        const auto configured = config.u16le(2U + index * 2U);
-        if (!configured)
-            return Result<BuiltBuildingModel>::failure(configured.error());
-        loaded |= configured.value() == member_id;
-    }
-    const std::uint32_t effective_member_id = loaded ? member_id : 0U;
     std::vector<model::BuildingExtraClipBinding> extra_bindings;
     extra_bindings.reserve(operation.extra_clip_bindings.size());
     for (const FieldCellExtraClipBinding& binding : operation.extra_clip_bindings) {
@@ -1661,8 +1675,8 @@ Result<BuiltBuildingModel> compile_static_building_model(
             binding.per_record_index, binding.first_clip_only, binding.interior_only});
     }
     auto compiled = model::compile_building_model(
-        source, archives, source_cell.area, &source_cell.land, effective_member_id, std::nullopt,
-        false, operation.model_directory, operation.model_suffix, operation.texture_bank_directory,
+        source, archives, source_cell.area, &source_cell.land, member_id, std::nullopt, false,
+        operation.model_directory, operation.model_suffix, operation.texture_bank_directory,
         operation.texture_bank_suffix, accounting, extra_bindings);
     if (!compiled)
         return Result<BuiltBuildingModel>::failure(compiled.error());
@@ -2273,20 +2287,35 @@ static Result<std::monostate> apply_field_cell_texture_swaps(
     return Result<std::monostate>::success();
 }
 
-Result<std::map<std::uint32_t, BuiltBuildingModel>> static compile_field_cell_buildings(
+struct FieldCellBuildings final {
+    // Compiled models by the member that draws them (the dummy box is member 0).
+    std::map<std::uint32_t, BuiltBuildingModel> models;
+    std::vector<std::uint32_t> loaded_members;
+};
+
+Result<FieldCellBuildings> static compile_field_cell_buildings(
     const FieldCellOperation& field_cell_operation, const FieldCellSource& source_cell,
     const OperationExecutionContext& context) {
     const bool is_variant = source_cell.descriptor.area_type.has_value();
-    std::map<std::uint32_t, BuiltBuildingModel> building_models;
+    FieldCellBuildings buildings;
+    if (!is_variant && !source_cell.land.buildings.empty()) {
+        auto loaded = read_loaded_building_members(field_cell_operation, source_cell,
+                                                   context.source_owner, context.accounting);
+        if (!loaded)
+            return Result<FieldCellBuildings>::failure(loaded.error());
+        buildings.loaded_members = std::move(loaded).value();
+    }
     for (const map::BuildingPlacement& placement :
          is_variant ? std::vector<map::BuildingPlacement>{} : source_cell.land.buildings) {
-        if (building_models.contains(placement.model_member_id))
+        const std::uint32_t member_id =
+            placed_building_member(placement.model_member_id, buildings.loaded_members);
+        if (buildings.models.contains(member_id))
             continue;
-        auto building = compile_static_building_model(field_cell_operation, source_cell, placement,
+        auto building = compile_static_building_model(field_cell_operation, source_cell, member_id,
                                                       context.source_owner, context.accounting);
         if (!building)
-            return Result<std::map<std::uint32_t, BuiltBuildingModel>>::failure(building.error());
-        building_models.emplace(placement.model_member_id, std::move(building).value());
+            return Result<FieldCellBuildings>::failure(building.error());
+        buildings.models.emplace(member_id, std::move(building).value());
     }
     // Starter-lab parity: when this cell's map is
     // the catalogued starter-lab map and its building member is not placed
@@ -2294,7 +2323,7 @@ Result<std::map<std::uint32_t, BuiltBuildingModel>> static compile_field_cell_bu
     // scene can reference it as a runtime prop. It joins model_key_of and
     // the emitted banks, but gains no building instance (no placement).
     if (field_cell_operation.starter_lab &&
-        !building_models.contains(field_cell_operation.starter_lab->model_member_id)) {
+        !buildings.models.contains(field_cell_operation.starter_lab->model_member_id)) {
         const auto& starter = *field_cell_operation.starter_lab;
         const auto catalog_record = std::find_if(
             field_cell_operation.map_catalog.begin(), field_cell_operation.map_catalog.end(),
@@ -2303,18 +2332,15 @@ Result<std::map<std::uint32_t, BuiltBuildingModel>> static compile_field_cell_bu
             });
         if (catalog_record != field_cell_operation.map_catalog.end() &&
             catalog_record->symbol == starter.symbol) {
-            const map::BuildingPlacement selected{
-                0, starter.model_member_id, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}};
-            auto building =
-                compile_static_building_model(field_cell_operation, source_cell, selected,
-                                              context.source_owner, context.accounting);
+            auto building = compile_static_building_model(field_cell_operation, source_cell,
+                                                          starter.model_member_id,
+                                                          context.source_owner, context.accounting);
             if (!building)
-                return Result<std::map<std::uint32_t, BuiltBuildingModel>>::failure(
-                    building.error());
-            building_models.emplace(starter.model_member_id, std::move(building).value());
+                return Result<FieldCellBuildings>::failure(building.error());
+            buildings.models.emplace(starter.model_member_id, std::move(building).value());
         }
     }
-    return Result<std::map<std::uint32_t, BuiltBuildingModel>>::success(std::move(building_models));
+    return Result<FieldCellBuildings>::success(std::move(buildings));
 }
 
 Result<FieldCellTerrainAnimations> static decode_field_cell_terrain_animations(
@@ -2367,9 +2393,8 @@ Result<FieldCellTerrainAnimations> static decode_field_cell_terrain_animations(
 
 static Result<std::monostate> assemble_field_cell_files(
     const FieldCellOperation& field_cell_operation, const FieldCellSource& source_cell,
-    model::StaticModelProjection& central_model,
-    std::map<std::uint32_t, BuiltBuildingModel>& building_models, FieldCellResult& cell,
-    std::map<std::string, std::vector<std::byte>>& generated_files) {
+    model::StaticModelProjection& central_model, FieldCellBuildings& buildings,
+    FieldCellResult& cell, std::map<std::string, std::vector<std::byte>>& generated_files) {
     const auto add_file = [&generated_files](std::string path, std::vector<std::byte> bytes) {
         const auto found = generated_files.find(path);
         if (found != generated_files.end())
@@ -2388,7 +2413,7 @@ static Result<std::monostate> assemble_field_cell_files(
         if (!add_text(path, std::move(bytes)))
             return Result<std::monostate>::failure(
                 invalid("duplicate field-cell texture bank path"));
-    for (auto& [member_id, building] : building_models) {
+    for (auto& [member_id, building] : buildings.models) {
         cell.model_key_of.emplace(member_id, building.key);
         if (!add_file(building.descriptor_path, std::move(building.descriptor_bytes)))
             return Result<std::monostate>::failure(
@@ -2404,7 +2429,7 @@ static Result<std::monostate> assemble_field_cell_files(
     }
     if (!source_cell.descriptor.area_type.has_value())
         cell.building_instances = field_cell_building_instances(
-            source_cell.land.buildings, cell.model_key_of,
+            source_cell.land.buildings, buildings.loaded_members, cell.model_key_of,
             source_cell.area.area_type_raw == 0U ? field_cell_operation.terminal_model_members
                                                  : std::vector<std::uint32_t>{});
     return Result<std::monostate>::success();
@@ -2495,7 +2520,7 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
         compile_field_cell_buildings(field_cell_operation, source_cell.value(), context);
     if (!buildings_result)
         return Result<PreparedArtifact>::failure(buildings_result.error());
-    auto building_models = std::move(buildings_result).value();
+    auto buildings = std::move(buildings_result).value();
 
     auto terrain_animations_result =
         decode_field_cell_terrain_animations(field_cell_operation, source_cell.value(), context);
@@ -2536,9 +2561,9 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                              central_model.value().position_scale},
         {}};
     std::map<std::string, std::vector<std::byte>> generated_files;
-    if (auto step = assemble_field_cell_files(field_cell_operation, source_cell.value(),
-                                              central_model.value(), building_models, cell,
-                                              generated_files);
+    if (auto step =
+            assemble_field_cell_files(field_cell_operation, source_cell.value(),
+                                      central_model.value(), buildings, cell, generated_files);
         !step)
         return Result<PreparedArtifact>::failure(step.error());
 
