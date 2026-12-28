@@ -844,9 +844,7 @@ stage_selected_sources(EffectState& state, const std::string& role, const Lit& s
         resource_key += collapsed;
         resource_key += "/";
         resource_key += identity;
-        if ((role == "battle-background" && slot == "character") ||
-            (role == "battle-animation-callback" && slot.size() == 17U &&
-             slot.rfind("stripeGraphic", 0) == 0 && slot[15] >= '0' && slot[15] <= '9'))
+        if (is_tile_plane_slot(role, slot))
             kind = "tiles";
         auto added = state.add_resource(resource_key, kind, identity, decoded.value(),
                                         state.payload_path_for(resource_key));

@@ -337,6 +337,20 @@ void battle_scene_decode_and_selector_tests() {
     }
 }
 
+// Backdrop and object-window stripe characters stay raw tile planes; every
+// other character slot is an uploaded texture.
+void battle_effect_tile_plane_slot_tests() {
+    namespace fx = producer::operation_detail::effect_detail;
+    PORTEMON_CHECK(fx::is_tile_plane_slot("battle-background", "character"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-background", "palette"));
+    PORTEMON_CHECK(fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphic0Char"));
+    PORTEMON_CHECK(fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphic9Char"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphic0Palette"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "stripeGraphicXChar"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-animation-callback", "character"));
+    PORTEMON_CHECK(!fx::is_tile_plane_slot("battle-particle", "stripeGraphic0Char"));
+}
+
 void battle_scene_effect_decode_and_selector_tests() {
     battle_effect_decode_and_selector_tests();
     battle_scene_decode_and_selector_tests();
@@ -1916,6 +1930,7 @@ void producer_operation_battle_tests() {
     battle_lowering_synthetic_tests();
     battle_catalog_resources_multi_tests();
     battle_spl_embed_decode_tests();
+    battle_effect_tile_plane_slot_tests();
     battle_screen_renders_tests();
     battle_screen_tiles_sidecar_tests();
     battle_provenance_facts_decode_tests();

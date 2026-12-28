@@ -51,6 +51,9 @@ resolve_configured_sprite(const Literal& sources, std::int64_t selector,
                                                        std::uint32_t opcode);
 [[nodiscard]] const Literal* source_input(const Literal& sources, std::uint32_t opcode);
 [[nodiscard]] bool is_source_noop(std::uint32_t opcode);
+// True for the character slots that install as raw BG3 tile planes instead of
+// uploaded textures.
+[[nodiscard]] bool is_tile_plane_slot(const std::string& role, const std::string& slot);
 [[nodiscard]] std::optional<std::string> resolve_task_kind(const Literal& sources,
                                                            std::int64_t selector);
 [[nodiscard]] std::optional<std::string> resolve_update_kind(const Literal& sources,

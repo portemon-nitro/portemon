@@ -353,6 +353,16 @@ bool is_source_noop(std::uint32_t opcode) {
            (opcode >= 37U && opcode <= 43U) || opcode == 54U;
 }
 
+bool is_tile_plane_slot(const std::string& role, const std::string& slot) {
+    if (role == "battle-background")
+        return slot == "character";
+    if (role != "battle-animation-callback" || slot.size() != 18U)
+        return false;
+    // stripeGraphic<digit>Char
+    return slot.compare(0U, 13U, "stripeGraphic") == 0 && slot[13] >= '0' && slot[13] <= '9' &&
+           slot.compare(14U, 4U, "Char") == 0;
+}
+
 std::optional<std::string> resolve_task_kind(const Literal& sources, std::int64_t selector) {
     const Literal* kinds = source_table(sources, "BAS.VISUAL_TASK_KINDS");
     return lit_string(kinds != nullptr ? lit_idx(*kinds, selector) : nullptr);
