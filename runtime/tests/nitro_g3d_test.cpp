@@ -1004,6 +1004,29 @@ void dynamic_model_material_projection_preserves_ds_registers_and_sampler_state(
     PORTEMON_CHECK(material.palette_name == "pal0");
 }
 
+void dynamic_material_with_a_texture_matrix_also_carries_the_identity_srt_state() {
+    auto bytes = mdl0_fixture();
+    constexpr std::size_t material = 20 + 48 + 168 + 126;
+    put_u16(bytes, material + 2, 0x2c + 64);
+    put_u16(bytes, material + 30, 0x140 | 0x2000);
+    for (std::uint32_t word = 0; word < 16; ++word)
+        put_u32(bytes, material + 0x2c + std::size_t{word} * 4U, 100U + word);
+    const auto materials = producer::model::compile_dynamic_materials(bytes);
+    PORTEMON_CHECK(materials && materials.value().size() == 1U);
+    if (!materials || materials.value().size() != 1U)
+        return;
+    const auto& compiled = materials.value()[0];
+    PORTEMON_CHECK(compiled.srt_matrix && (*compiled.srt_matrix)[0] == 100U &&
+                   (*compiled.srt_matrix)[15] == 115U);
+    PORTEMON_CHECK(compiled.srt.has_value());
+    if (!compiled.srt)
+        return;
+    PORTEMON_CHECK(compiled.srt->trans_s == 0.0 && compiled.srt->trans_t == 0.0 &&
+                   compiled.srt->scale_s == 4096.0 && compiled.srt->scale_t == 4096.0);
+    PORTEMON_CHECK(!compiled.srt->has_rotation && compiled.srt->trans_one &&
+                   compiled.srt->rot_one && compiled.srt->scale_one);
+}
+
 void dynamic_model_geometry_bank_uses_g4gx_draw_records() {
     auto texture_bytes = tex0_fixture();
     texture_bytes[83] |= std::byte{0x20};
@@ -2688,6 +2711,7 @@ void nitro_g3d_tests() {
     dynamic_model_projection_preserves_gx_straddle_per_sbc_draw();
     dynamic_model_projection_preserves_billboard_base_transform();
     dynamic_model_material_projection_preserves_ds_registers_and_sampler_state();
+    dynamic_material_with_a_texture_matrix_also_carries_the_identity_srt_state();
     dynamic_model_geometry_bank_uses_g4gx_draw_records();
     dynamic_model_projection_emits_model_asset_descriptor_and_owned_banks();
     model_texture_pack_reads_embedded_tex0_from_bmd0();

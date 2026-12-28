@@ -754,6 +754,9 @@ static Result<DynamicMaterial> compile_dynamic_material(const nitro::g3d::Materi
         for (std::size_t index = 0; index < matrix.size(); ++index)
             matrix[index] = material_read_u32(source.extra, index * 4U);
         material.srt_matrix = matrix;
+        // The matrix form carries the identity components alongside the matrix.
+        material.srt =
+            DynamicMaterial::Srt{0.0, 0.0, 0.0, 0.0, 4096.0, 4096.0, false, true, true, true};
     } else {
         const bool scale_absent = (source.flags & 0x002U) != 0U;
         const bool rotation_absent = (source.flags & 0x004U) != 0U;
@@ -1321,9 +1324,10 @@ Result<std::optional<FieldCellSrt>> static static_material_srt(
     // Static material SRT: the same authored texture-matrix inputs the
     // dynamic material decoder reads (scale/rotation/translation
     // presence flags over the material extra block). The explicit
-    // matrix form has no static srt record and stays absent.
+    // matrix form carries the identity components.
     if ((source_material.flags & 0x2000U) != 0U)
-        return ResultType::success(std::nullopt);
+        return ResultType::success(std::optional<FieldCellSrt>{
+            FieldCellSrt{0, 0, 4096, 4096, std::nullopt, true, true, true}});
     const bool scale_absent = (source_material.flags & 0x002U) != 0U;
     const bool rotation_absent = (source_material.flags & 0x004U) != 0U;
     const bool translation_absent = (source_material.flags & 0x008U) != 0U;
