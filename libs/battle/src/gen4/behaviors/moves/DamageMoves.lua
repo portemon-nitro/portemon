@@ -2707,7 +2707,7 @@ local function applyAfterHitItems(ctx, frame, defender, dealt, superEffective, c
           ctx:emit(
             "healed",
             causeFor(frame),
-            { target = defender, restored = healed.after - healed.before, noBlink = true }
+            { target = defender, key = "ENIGMA_BERRY", restored = healed.after - healed.before, noBlink = true }
           )
         end
       end
@@ -2735,7 +2735,7 @@ local function applyAfterHitItems(ctx, frame, defender, dealt, superEffective, c
           end
           ctx:damage(user, recoil, causeFor(frame))
           ctx:consumeHeldItem(defender)
-          ctx:emit("damaged", causeFor(frame), { target = user, amount = recoil })
+          ctx:emit("damaged", causeFor(frame), { target = user, source = defender, key = held, amount = recoil })
         end
       end
     end
@@ -3482,6 +3482,12 @@ local function stagedHit(ctx, frame, defender, power, hitIndex, targetCount, par
           amount = 1
         end
         ctx:consumeHeldItem(defender)
+        ctx:emit("resisted", causeFor(frame), {
+          target = defender,
+          user = userOf(frame),
+          key = warded,
+          move = record.executingMove,
+        })
       end
     end
   end

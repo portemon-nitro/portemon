@@ -48,6 +48,7 @@ class Writer final {
     template <class T> [[nodiscard]] bool put(const T& value) {
         if constexpr (std::same_as<T, bool>) {
             byte(value ? 1U : 0U);
+            return true;
         } else if constexpr (std::is_enum_v<T>) {
             using Underlying = std::underlying_type_t<T>;
             if constexpr (std::is_signed_v<Underlying>) {
@@ -57,18 +58,24 @@ class Writer final {
             } else {
                 varint(static_cast<std::uint64_t>(value));
             }
+            return true;
         } else if constexpr (std::unsigned_integral<T>) {
             varint(static_cast<std::uint64_t>(value));
+            return true;
         } else if constexpr (std::signed_integral<T>) {
             const auto wide = static_cast<std::int64_t>(value);
             varint((static_cast<std::uint64_t>(wide) << 1U) ^
                    static_cast<std::uint64_t>(wide >> 63));
+            return true;
         } else if constexpr (std::same_as<T, double>) {
             number(value);
+            return true;
         } else if constexpr (std::same_as<T, float>) {
             number(static_cast<double>(value));
+            return true;
         } else if constexpr (std::same_as<T, std::string>) {
             string(value);
+            return true;
         } else if constexpr (is_optional<T>) {
             byte(value ? 1U : 0U);
             return !value || put(*value);
@@ -78,6 +85,7 @@ class Writer final {
             for (const auto& item : value)
                 if (!put(item))
                     return false;
+            return true;
         } else if constexpr (is_map<T>) {
             return put_map(value);
         } else if constexpr (is_pair<T>) {
@@ -103,7 +111,6 @@ class Writer final {
             fields(visit, value);
             return ok;
         }
-        return true;
     }
 
   private:

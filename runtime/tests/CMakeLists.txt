@@ -36,7 +36,7 @@ set_target_properties(portemon_runtime_tests PROPERTIES
     CXX_EXTENSIONS NO
 )
 if(MSVC)
-  target_compile_options(portemon_runtime_tests PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict)
+  target_compile_options(portemon_runtime_tests PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict /Zc:preprocessor)
 else()
   target_compile_options(portemon_runtime_tests PRIVATE
       -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow
@@ -111,7 +111,7 @@ set_target_properties(portemon_runtime_host_tests PROPERTIES
     CXX_EXTENSIONS NO
 )
 if(MSVC)
-  target_compile_options(portemon_runtime_host_tests PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict)
+  target_compile_options(portemon_runtime_host_tests PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict /Zc:preprocessor)
 else()
   target_compile_options(portemon_runtime_host_tests PRIVATE
       -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow

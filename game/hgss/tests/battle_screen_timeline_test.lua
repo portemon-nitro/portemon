@@ -359,6 +359,91 @@ function T.residual_held_item_ticks_and_activations_name_their_item()
       expectedKey = "battle/narration/held-item/pp-restored/own",
       expectedSubstitutions = { "LEAD", "Tackle", "LEPPA_BERRY" },
     },
+    {
+      kind = "healed",
+      payload = { key = "SITRUS_BERRY", target = 1, restored = 13 },
+      expectedKey = "battle/narration/held-item/healed/own",
+      expectedSubstitutions = { "LEAD", "SITRUS_BERRY" },
+    },
+    {
+      kind = "healed",
+      payload = { key = "FIGY_BERRY", target = 3, restored = 7 },
+      expectedKey = "battle/narration/held-item/healed/wild",
+      expectedSubstitutions = { "FOE", "FIGY_BERRY" },
+    },
+    {
+      kind = "healed",
+      payload = { key = "ENIGMA_BERRY", target = 1, restored = 13 },
+      cause = { kind = "move", key = "EMBER" },
+      expectedKey = "battle/narration/held-item/healed/own",
+      expectedSubstitutions = { "LEAD", "ENIGMA_BERRY" },
+    },
+    {
+      kind = "healed",
+      payload = { key = "LEFTOVERS", target = 1, restored = 3 },
+      expectedKey = "battle/narration/held-item/gradual-heal/own",
+      expectedSubstitutions = { "LEAD", "LEFTOVERS" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "CHERI_BERRY", target = 3, cured = "paralysis" },
+      expectedKey = "battle/narration/held-item/cured-paralysis/wild",
+      expectedSubstitutions = { "FOE", "CHERI_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "PECHA_BERRY", target = 1, cured = "poison" },
+      expectedKey = "battle/narration/held-item/cured-poison/own",
+      expectedSubstitutions = { "LEAD", "PECHA_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "RAWST_BERRY", target = 1, cured = "burn" },
+      expectedKey = "battle/narration/held-item/cured-burn/own",
+      expectedSubstitutions = { "LEAD", "RAWST_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "ASPEAR_BERRY", target = 1, cured = "freeze" },
+      expectedKey = "battle/narration/held-item/thawed/own",
+      expectedSubstitutions = { "LEAD", "ASPEAR_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "CHESTO_BERRY", target = 1, cured = "sleep" },
+      expectedKey = "battle/narration/held-item/woke-up/own",
+      expectedSubstitutions = { "LEAD", "CHESTO_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "PERSIM_BERRY", target = 1, cured = "confusion" },
+      expectedKey = "battle/narration/held-item/confusion-cured/own",
+      expectedSubstitutions = { "LEAD", "PERSIM_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "LUM_BERRY", target = 1, cured = "poison" },
+      expectedKey = "battle/narration/held-item/cure-all/own",
+      expectedSubstitutions = { "LEAD", "LUM_BERRY" },
+    },
+    {
+      kind = "cured",
+      payload = { key = "LUM_BERRY", target = 1, cured = "confusion" },
+      expectedKey = "battle/narration/held-item/confusion-cured/own",
+      expectedSubstitutions = { "LEAD", "LUM_BERRY" },
+    },
+    {
+      kind = "resisted",
+      payload = { key = "OCCA_BERRY", target = 3, user = 1, move = "TACKLE" },
+      expectedKey = "battle/narration/held-item/weakened",
+      expectedSubstitutions = { "OCCA_BERRY", "Tackle" },
+    },
+    {
+      kind = "damaged",
+      payload = { key = "JABOCA_BERRY", target = 1, source = 3, amount = 5 },
+      expectedKey = "battle/narration/held-item/recoil-when-hit/own/wild",
+      expectedSubstitutions = { "LEAD", "FOE", "JABOCA_BERRY" },
+    },
   }) do
     local selected = {}
     local timeline = BattleTimeline.new({
@@ -376,7 +461,7 @@ function T.residual_held_item_ticks_and_activations_name_their_item()
     })
     timeline:reset(openingView())
     local residual = event(case.kind, case.payload, { [1] = 52, [3] = 57 })
-    residual.cause = { kind = "residual", key = case.payload.key }
+    residual.cause = case.cause or { kind = "residual", key = case.payload.key }
     residual.actors = { { combatant = case.payload.target } }
     residual.targets = { { combatant = case.payload.target } }
     Assert.isTrue(
@@ -397,6 +482,41 @@ function T.residual_held_item_ticks_and_activations_name_their_item()
       case.kind .. " names its source arguments"
     )
   end
+end
+
+function T.starf_berry_sharply_raises_with_its_item_line()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    itemName = function(item)
+      return item
+    end,
+    messageText = function(_, key, substitutions)
+      if key:sub(1, 13) == "battle/narrat" then
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+      end
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local stage = event("stage", { target = 1, stat = "attack", before = 0, after = 2 }, { [1] = 52, [3] = 57 })
+  stage.cause = { kind = "item", key = "STARF_BERRY", combatant = 1 }
+  stage.actors = { { combatant = 1 } }
+  stage.targets = { { combatant = 1 } }
+  Assert.isTrue(timeline:present(packet(1, { stage }, openingView())), "the Starf stage event is accepted")
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 1, "Starf prints one source line")
+  Assert.equal(selected[1].key, "battle/narration/trainer-stat-raised/sharp/own", "Starf selects the sharp item line")
+  Assert.deepEqual(
+    selected[1].substitutions,
+    { "STARF_BERRY", "LEAD", "battle/stat/attack" },
+    "Starf names its item, holder, and stat"
+  )
 end
 
 function T.intimidate_prevention_messages_distinguish_mist_and_protective_abilities()

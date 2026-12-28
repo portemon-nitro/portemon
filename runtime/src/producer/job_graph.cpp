@@ -10,7 +10,8 @@ namespace portemon::runtime::producer {
 std::size_t JobRefHash::operator()(const JobRef& ref) const noexcept {
     const std::size_t family = std::hash<std::string_view>{}(ref.family);
     const std::size_t selector = std::hash<std::string_view>{}(ref.selector);
-    return family ^ (selector + 0x9e3779b97f4a7c15ULL + (family << 6U) + (family >> 2U));
+    return family ^ (selector + static_cast<std::size_t>(0x9e3779b97f4a7c15ULL) + (family << 6U) +
+                     (family >> 2U));
 }
 
 JobGraph::JobGraph() : depend_begin_(1, 0) {}

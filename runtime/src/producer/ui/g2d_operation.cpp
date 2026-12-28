@@ -4906,11 +4906,12 @@ resolve_g2d_column_frames_payload(const G2dColumnFramesOperation& column_operati
             if (table_offset + 4U > image.size())
                 return Result<std::monostate>::failure(
                     invalid("G2D column frames pointer table lies outside its overlay"));
-            address = static_cast<std::uint32_t>(
-                std::to_integer<unsigned>(image[table_offset]) |
-                (std::to_integer<unsigned>(image[table_offset + 1U]) << 8U) |
-                (std::to_integer<unsigned>(image[table_offset + 2U]) << 16U) |
-                (std::to_integer<unsigned>(image[table_offset + 3U]) << 24U));
+            const std::size_t table = static_cast<std::size_t>(table_offset);
+            address =
+                static_cast<std::uint32_t>(std::to_integer<unsigned>(image[table]) |
+                                           (std::to_integer<unsigned>(image[table + 1U]) << 8U) |
+                                           (std::to_integer<unsigned>(image[table + 2U]) << 16U) |
+                                           (std::to_integer<unsigned>(image[table + 3U]) << 24U));
         }
         if (address < ram_address)
             return Result<std::monostate>::failure(

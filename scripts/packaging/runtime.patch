@@ -73,3 +73,35 @@ diff --git a/src/modules/love/love.cpp b/src/modules/love/love.cpp
 +	{ "portemon.runtime", luaopen_portemon_runtime },
 @@ -408,0 +411 @@
 +	portemon_capture_invocation_thread();
+diff --git a/src/common/Data.h b/src/common/Data.h
+--- a/src/common/Data.h
++++ b/src/common/Data.h
+@@ -34,7 +34,7 @@
+ /**
+  * This class is a simple abstraction over all objects which contain data.
+  **/
+-class Data : public Object
++class LOVE_EXPORT Data : public Object
+ {
+ public:
+ 
+diff --git a/src/common/types.h b/src/common/types.h
+--- a/src/common/types.h
++++ b/src/common/types.h
+@@ -22,6 +22,7 @@
+ #define LOVE_TYPES_H
+ 
+ #include "int.h"
++#include "config.h"
+ 
+ // STD
+ #include <bitset>
+@@ -30,7 +31,7 @@
+ namespace love
+ {
+ 
+-class Type
++class LOVE_EXPORT Type
+ {
+ public:
+ 	static const uint32 MAX_TYPES = 128;

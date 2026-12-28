@@ -11379,13 +11379,90 @@ function T.fixed_physical_damage_triggers_jaboca_recoil_and_consumption()
     STRUGGLE = struggleFacts(),
   }, species, NATIVE_SEED)
   local before = session:capture().combatants[1].hp
-  playOpeningTurn(session)
+  local events = playOpeningTurn(session)
   local after = session:capture()
   Assert.equal(after.combatants[2].mon.heldItem, "NONE", "Jaboca is consumed by fixed physical damage")
+  local recoilEvent = nil
+  for _, event in ipairs(events) do
+    if event.kind == "damaged" and event.payload.target == 1 then
+      recoilEvent = event
+    end
+  end
+  Assert.notNil(recoilEvent, "Jaboca recoil publishes its damaged event")
+  Assert.equal(
+    (recoilEvent --[[@as table<string, unknown>]]).payload.key,
+    "JABOCA_BERRY",
+    "Jaboca recoil names the spent berry"
+  )
+  Assert.equal(
+    (recoilEvent --[[@as table<string, unknown>]]).payload.source,
+    2,
+    "Jaboca recoil names the berry holder"
+  )
   local recoil = math.max(1, math.floor(before / 8))
   Assert.equal(after.combatants[1].hp, before - recoil * 2, "Rough Skin and Jaboca each apply one eighth recoil")
   Assert.equal(damageTaken(session, 2), 9, "Seismic Toss retains its level-based fixed amount")
   session:dispose()
+end
+
+function T.resist_and_enigma_berries_name_their_spend_on_a_super_effective_hit()
+  local function scenario(heldItem)
+    local attacker = singleMoveCombatant(1, 11, "EEVEE", "EMBER")
+    local defender = singleMoveCombatant(2, 23, "CHIKORITA", "SPLASH")
+    defender.mon.heldItem = heldItem
+    local species = typedSpeciesFacts({
+      { species = "EEVEE", types = { "normal" } },
+      { species = "CHIKORITA", types = { "grass" } },
+    })
+    local session = projectionDuel(attacker, defender, {
+      EMBER = {
+        power = 40,
+        accuracy = 100,
+        category = "special",
+        moveType = "fire",
+        priority = 0,
+        effectChance = 0,
+        nativeId = 940,
+        effect = 0,
+      },
+      SPLASH = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "normal",
+        priority = 0,
+        nativeId = 938,
+        effect = 0,
+      },
+      STRUGGLE = struggleFacts(),
+    }, species, NATIVE_SEED)
+    local events = playOpeningTurn(session)
+    local snapshot = session:capture()
+    session:dispose()
+    return events, snapshot
+  end
+  local resistEvents, resistSnapshot = scenario("OCCA_BERRY")
+  local resisted = nil
+  for _, event in ipairs(resistEvents) do
+    if event.kind == "resisted" then
+      resisted = event
+    end
+  end
+  Assert.notNil(resisted, "the resist berry publishes its weakened-power event")
+  Assert.equal((resisted --[[@as table<string, unknown>]]).payload.key, "OCCA_BERRY", "the event names the spent berry")
+  Assert.equal((resisted --[[@as table<string, unknown>]]).payload.target, 2, "the event names the berry holder")
+  Assert.equal((resisted --[[@as table<string, unknown>]]).payload.move, "EMBER", "the event names the weakened move")
+  Assert.equal(resistSnapshot.combatants[2].mon.heldItem, "NONE", "the resist berry is spent")
+  local enigmaEvents, enigmaSnapshot = scenario("ENIGMA_BERRY")
+  local healed = nil
+  for _, event in ipairs(enigmaEvents) do
+    if event.kind == "healed" and event.payload.target == 2 then
+      healed = event
+    end
+  end
+  Assert.notNil(healed, "Enigma publishes its heal event")
+  Assert.equal((healed --[[@as table<string, unknown>]]).payload.key, "ENIGMA_BERRY", "the heal names the eaten berry")
+  Assert.equal(enigmaSnapshot.combatants[2].mon.heldItem, "NONE", "Enigma is spent")
 end
 
 function T.fixed_damage_does_not_publish_super_effective_for_enigma()

@@ -1563,11 +1563,12 @@ Result<PreparedArtifact> execute_overlay_words(const OverlayWordsOperation& over
         if (pointer_offset + 4U > payload.size())
             return Result<PreparedArtifact>::failure(
                 invalid("overlay-words table lies outside its overlay"));
-        address = static_cast<std::uint32_t>(
-            std::to_integer<unsigned>(payload[pointer_offset]) |
-            (std::to_integer<unsigned>(payload[pointer_offset + 1U]) << 8U) |
-            (std::to_integer<unsigned>(payload[pointer_offset + 2U]) << 16U) |
-            (std::to_integer<unsigned>(payload[pointer_offset + 3U]) << 24U));
+        const std::size_t table = static_cast<std::size_t>(pointer_offset);
+        address =
+            static_cast<std::uint32_t>(std::to_integer<unsigned>(payload[table]) |
+                                       (std::to_integer<unsigned>(payload[table + 1U]) << 8U) |
+                                       (std::to_integer<unsigned>(payload[table + 2U]) << 16U) |
+                                       (std::to_integer<unsigned>(payload[table + 3U]) << 24U));
     }
     if (address < ram_address)
         return Result<PreparedArtifact>::failure(

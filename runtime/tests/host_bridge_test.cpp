@@ -326,7 +326,9 @@ bool write_text(const std::filesystem::path& path, std::string_view text) {
 }
 
 // Lua itself owns this allocation contract: the state-supplied
-// allocator must serve raw realloc/free pairs to the VM.
+// allocator must serve raw realloc/free pairs to the VM. Used only
+// where lua_newstate accepts a custom allocator (see below).
+#if !defined(__LP64__) && !defined(_WIN64)
 void* budgeting_alloc(void* user_data, void* pointer,
                       std::size_t old_size, // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
                       std::size_t new_size) {
@@ -344,6 +346,7 @@ void* budgeting_alloc(void* user_data, void* pointer,
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
     return std::realloc(pointer, new_size);
 }
+#endif
 
 bool run_chunk(lua_State* state, const char* source) {
     if (luaL_loadstring(state, source) != 0) {
@@ -362,8 +365,15 @@ bool run_chunk(lua_State* state, const char* source) {
 // bridge raises only from non-owning frames, so accounting and
 // handles survive every failure path.
 void producer_bridge_tests() {
+#if defined(__LP64__) || defined(_WIN64)
+    // LuaJIT refuses custom allocators on 64-bit targets (lua_newstate
+    // returns null there), so the budget-exhaustion check below cannot
+    // run; the remaining bridge checks use the default allocator.
+    lua_State* state = luaL_newstate();
+#else
     std::size_t countdown = 1000000;
     lua_State* state = lua_newstate(budgeting_alloc, &countdown);
+#endif
     PORTEMON_CHECK(state != nullptr);
     if (state == nullptr) {
         return;
@@ -400,11 +410,13 @@ void producer_bridge_tests() {
     // Exhaust Lua allocation growth: the next emission must fail as
     // a catchable Lua error, not tear the ticket owner down.
     PORTEMON_CHECK(run_chunk(state, "return RULES ~= nil"));
+#if !defined(__LP64__) && !defined(_WIN64)
     PORTEMON_CHECK(luaL_loadstring(state, "return RULES.ticket:status()") == 0);
     countdown = 0;
     PORTEMON_CHECK(lua_pcall(state, 0, 1, 0) != 0);
     lua_pop(state, 1);
     countdown = 1000000;
+#endif
     PORTEMON_CHECK(run_chunk(state, R"lua(
         local status = RULES.ticket:status()
         local cancel_ok = pcall(function() return RULES.ticket:cancel() end)

@@ -3015,15 +3015,25 @@ for route, messageId in pairs(BAD_DREAMS_RECORDS) do
   }
 end
 -- Held-item residual activation lines name the holder and its item,
--- varying by the holder's side class (HeldItemRaiseCritrate,
--- HeldItemRestorePP, HeldItemRestoreStatdown, PowerHerb, and
--- HeldItemAccuracyUp subscripts).
+-- varying by the holder's side class (HeldItemHeal, HeldItemCure*,
+-- HeldItemRaiseCritrate, HeldItemRestorePP, HeldItemRestoreStatdown,
+-- HeldItemGradualRestoreHP, PowerHerb, and HeldItemAccuracyUp
+-- subscripts).
 local HELD_ITEM_ACTIVATION_RECORDS = {
   pumped = { own = 597, wild = 598, foe = 599 },
+  healed = { own = 899, wild = 900, foe = 901 },
   ["pp-restored"] = { own = 902, wild = 903, foe = 904 },
   ["status-restored"] = { own = 905, wild = 906, foe = 907 },
+  ["gradual-heal"] = { own = 908, wild = 909, foe = 910 },
   charged = { own = 1251, wild = 1252, foe = 1253 },
   ["accuracy-boosted"] = { own = 1157, wild = 1158, foe = 1159 },
+  ["cured-paralysis"] = { own = 875, wild = 876, foe = 877 },
+  ["cured-poison"] = { own = 878, wild = 879, foe = 880 },
+  ["cured-burn"] = { own = 881, wild = 882, foe = 883 },
+  thawed = { own = 884, wild = 885, foe = 886 },
+  ["woke-up"] = { own = 887, wild = 888, foe = 889 },
+  ["confusion-cured"] = { own = 890, wild = 891, foe = 892 },
+  ["cure-all"] = { own = 896, wild = 897, foe = 898 },
 }
 for route, variants in pairs(HELD_ITEM_ACTIVATION_RECORDS) do
   for side, messageId in pairs(variants) do
@@ -3032,6 +3042,33 @@ for route, variants in pairs(HELD_ITEM_ACTIVATION_RECORDS) do
       messageId = messageId,
     }
   end
+end
+-- subscript_0264_SuperEffectiveBerries prints the sideless weakened-power
+-- line (msg 1131) naming the berry and the weakened move.
+BattlePresentationSources.MESSAGE_RECORDS["battle/narration/held-item/weakened"] = {
+  bank = "scriptController",
+  messageId = 1131,
+}
+-- subscript_0266_HeldItemRecoilWhenHit msg 1160-1166 names the hurt
+-- battler and the berry holder by their side classes; the wild/foe and
+-- foe/wild pairings never meet in play and reuse the unmarked-holder
+-- variants of their hurt side.
+local HELD_ITEM_RECOIL_RECORDS = {
+  ["own/own"] = 1160,
+  ["own/wild"] = 1161,
+  ["own/foe"] = 1162,
+  ["wild/own"] = 1163,
+  ["wild/wild"] = 1164,
+  ["wild/foe"] = 1163,
+  ["foe/own"] = 1165,
+  ["foe/foe"] = 1166,
+  ["foe/wild"] = 1165,
+}
+for route, messageId in pairs(HELD_ITEM_RECOIL_RECORDS) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/held-item/recoil-when-hit/" .. route] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
 end
 local STATUS_GATE_RECORDS = {
   ["asleep/own"] = 299,

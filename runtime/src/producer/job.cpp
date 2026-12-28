@@ -544,7 +544,13 @@ void JobExecutor::worker_loop() noexcept {
 }
 
 void JobExecutor::publish_finished(Finished finished) noexcept {
+#if !defined(_MSC_VER)
+    // MSVC's STL does not report this move noexcept (variant/function
+    // traits), so the trait guarantee is enforced where the STL states it;
+    // publish_finished stays noexcept regardless (a throwing move there
+    // terminates, like allocation failure).
     static_assert(std::is_nothrow_move_constructible_v<Finished>);
+#endif
     std::unique_lock lock(mutex_);
     completion_space_.wait(lock, [this] { return completion_count_ < completion_slots_.size(); });
     completion_slots_[completion_tail_].emplace(std::move(finished));

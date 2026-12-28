@@ -79,7 +79,9 @@ Result<raster::Image> render_atlas(const MemberView& member_at, std::uint32_t me
                     continue;
                 const auto& color = palette.value().colors[nibble];
                 const std::size_t destination =
-                    (static_cast<std::size_t>(base_y + y) * width + (base_x + x)) * 4U;
+                    (static_cast<std::size_t>(base_y + y) * static_cast<std::size_t>(width) +
+                     (base_x + x)) *
+                    4U;
                 image.pixels[destination] = static_cast<std::uint8_t>(color.r);
                 image.pixels[destination + 1U] = static_cast<std::uint8_t>(color.g);
                 image.pixels[destination + 2U] = static_cast<std::uint8_t>(color.b);

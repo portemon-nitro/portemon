@@ -352,6 +352,7 @@ runtime_validate_layout() {
       fi
       framework_root="$(_runtime_framework_root_of "$path")"
       if [ -n "$framework_root" ]; then
+        framework_root="$(_runtime_normalize_abs "$framework_root")"
         if ! _runtime_path_within "$framework_root" "$resolved"; then
           printf 'runtime layout framework link escapes its framework: %s\n' "$rel" >&2
           rm -f -- "$scan"; return 1
@@ -849,6 +850,8 @@ _runtime_canonical_failure() {
 # extraction under STAGE_ROOT; link targets come from TV_LIST_FILE.
 runtime_validate_tar_members() {
   local list_file="$1" tv_file="$2" stage_root="$3"
+  local stage_root_abs=""
+  stage_root_abs="$(_runtime_normalize_abs "$stage_root")"
   local entry stripped
   while IFS= read -r entry || [ -n "$entry" ]; do
     stripped="$entry"
@@ -896,7 +899,7 @@ runtime_validate_tar_members() {
           esac
         else
           resolved="$(_runtime_normalize_abs "$stage_root/$(dirname -- "$link_name")/$link_target")"
-          if ! _runtime_path_within "$stage_root" "$resolved"; then
+          if ! _runtime_path_within "$stage_root_abs" "$resolved"; then
             printf 'runtime archive link escapes the installation: %s\n' "$link_name" >&2
             return 1
           fi
@@ -953,7 +956,11 @@ _runtime_canonical_install() {
     _runtime_canonical_failure "$target" "curl is required to download the canonical runtime"
     return 1
   fi
-  if ! curl -fsSL -o "$archive_file" "$url"; then
+  local curl_archive_file="$archive_file"
+  if command -v cygpath >/dev/null 2>&1; then
+    curl_archive_file="$(cygpath -m -- "$archive_file")"
+  fi
+  if ! curl -fsSL -o "$curl_archive_file" "$url"; then
     rm -rf -- "$tmpdir"
     _runtime_lock_release "$lockdir"
     _runtime_canonical_failure "$target" "canonical runtime download failed for target $target"

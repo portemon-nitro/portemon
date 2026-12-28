@@ -1670,7 +1670,9 @@ struct OperationExecutor final {
                 return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
             }
         }
-        return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+        if constexpr (operation_executor_first_group_v<U>) {
+            return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+        }
     }
 
     template <typename T>

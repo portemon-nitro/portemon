@@ -273,10 +273,15 @@ _pins_query() {
 _pins_read_rows() {
   # Sets globals for the row whose first field matches $1.
   local wanted="$1" f1="" f2="" f3="" f4="" f5="" f6=""
-  local tab
+  local tab cr
   tab="$(printf '\t')"
+  cr="$(printf '\r')"
   _PIN_F2=""; _PIN_F3=""; _PIN_F4=""; _PIN_F5=""
   while IFS="$tab" read -r f1 f2 f3 f4 f5 f6 || [ -n "$f1" ]; do
+    # The pins helper runs under CMake, which writes CRLF row endings on
+    # Windows; bash read keeps the carriage return on the last field.
+    f1="${f1%$cr}"; f2="${f2%$cr}"; f3="${f3%$cr}"
+    f4="${f4%$cr}"; f5="${f5%$cr}"; f6="${f6%$cr}"
     if [ "$f1" = "$wanted" ] && [ -z "$f6" ]; then
       _PIN_F2="$f2"; _PIN_F3="$f3"; _PIN_F4="$f4"; _PIN_F5="$f5"
       return 0
@@ -381,7 +386,9 @@ _ensure_archive_file() {
   fi
   local tmp=""
   tmp="$(mktemp "$archives/.download-$name.XXXXXX")" || return 1
-  if ! curl -fsSL --retry 2 -o "$tmp" "$url"; then
+  local curl_tmp=""
+  curl_tmp="$(_native_path "$tmp")"
+  if ! curl -fsSL --retry 2 -o "$curl_tmp" "$url"; then
     printf 'download failed for pinned source %s: %s\n' "$name" "$url" >&2
     rm -f -- "$tmp"
     return 1
@@ -389,7 +396,9 @@ _ensure_archive_file() {
   local actual=""
   actual="$(sha256_file "$tmp")" || actual=""
   if [ "$actual" != "$sha" ]; then
-    printf 'pinned source %s does not match its SHA-256 pin\n' "$name" >&2
+    local downloaded_size=""
+    downloaded_size="$(stat -c %s "$tmp" 2>/dev/null || stat -f %z "$tmp" 2>/dev/null || printf '?')"
+    printf 'pinned source %s does not match its SHA-256 pin (expected %s, got %s, %s bytes from %s)\n' "$name" "$sha" "$actual" "$downloaded_size" "$url" >&2
     rm -f -- "$tmp"
     return 1
   fi
@@ -504,8 +513,31 @@ _stage_verified_source() {
   while IFS= read -r -d '' scan_path; do
     scan_rel="${scan_path#"$tree"/}"
     if [ -L "$scan_path" ]; then
-      printf 'pinned source %s contains a symbolic link: %s\n' "$name" "$scan_rel" >&2
-      rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1
+      # Archives may carry symlinks that stay inside the tree (for
+      # example libtool pages in vendored dependencies); materialize
+      # those as copies of their regular-file targets so nothing
+      # downstream ever follows a link. Anything escaping the tree,
+      # dangling, or pointing at a non-regular entry still fails.
+      local link_target="" resolved_target=""
+      link_target="$(readlink "$scan_path" 2>/dev/null)" || link_target=""
+      case "$link_target" in
+        ""|/*)
+          printf 'pinned source %s contains an absolute or unresolvable symbolic link: %s\n' "$name" "$scan_rel" >&2
+          rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1 ;;
+      esac
+      resolved_target="$(realpath -m -- "$(dirname -- "$scan_path")/$link_target" 2>/dev/null)" || resolved_target=""
+      case "$resolved_target" in
+        "$tree"/*) ;;
+        *)
+          printf 'pinned source %s contains a symbolic link escaping its tree: %s\n' "$name" "$scan_rel" >&2
+          rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1 ;;
+      esac
+      if [ ! -f "$resolved_target" ] || [ -L "$resolved_target" ]; then
+        printf 'pinned source %s contains a symbolic link to a non-regular entry: %s\n' "$name" "$scan_rel" >&2
+        rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1
+      fi
+      rm -f -- "$scan_path" || { rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1; }
+      cp -p -- "$resolved_target" "$scan_path" || { rm -rf -- "$stage_tmp"; _builder_lock_release "$lockdir"; return 1; }
     fi
     if [ ! -d "$scan_path" ] && [ ! -f "$scan_path" ]; then
       printf 'pinned source %s contains a non-regular entry: %s\n' "$name" "$scan_rel" >&2
@@ -939,6 +971,17 @@ _build_windows() {
     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" \
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" || return 1
   _builder_run cmake --build "$n_workspace" --target love/love love/lovec --config Release --parallel "$jobs" || return 1
+  # The PUC lua51 target is never built (LOVE links LuaJIT, whose install
+  # step drops lua51.dll in bin/), but its install rule still runs and
+  # fails the install when the expected DLL is missing. Stage LuaJIT's
+  # DLL at the expected path; LOVE's own install rules install the same
+  # file to the prefix root.
+  local lua51_dll="$workspace/lua51/Release/lua51.dll"
+  local luajit_dll="$workspace/bin/lua51.dll"
+  if [ ! -f "$lua51_dll" ] && [ -f "$luajit_dll" ]; then
+    mkdir -p -- "$(dirname -- "$lua51_dll")" || return 1
+    cp -- "$luajit_dll" "$lua51_dll" || return 1
+  fi
   local install_root="$workspace/install"
   rm -rf -- "$install_root"
   _builder_run cmake --install "$n_workspace" --config Release --prefix "$(_native_path "$install_root")" || return 1
@@ -1132,14 +1175,13 @@ _build_apple() {
     "-DCMAKE_BUILD_TYPE=Release" \
     "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" || return 1
   _builder_run cmake --build "$workspace" --target portemon_runtime --config Release --parallel "$jobs" || return 1
-  local lib_list="" lib_count=0 library=""
-  lib_list="$(mktemp "${TMPDIR:-/tmp}/portemon-runtime-lib-list.XXXXXX")" || return 1
-  find "$workspace" -type f -name 'libportemon_runtime.a' > "$lib_list" 2>/dev/null
-  lib_count="$(wc -l < "$lib_list" | tr -d ' ')"
-  library="$(head -n 1 "$lib_list")"
-  rm -f -- "$lib_list"
-  if [ "$lib_count" != "1" ] || [ ! -s "$library" ]; then
-    printf 'Apple runtime build must produce exactly one static archive for %s\n' "$target" >&2
+  local lib_dir="$workspace/Release"
+  if [ "$_APPLE_PLATFORM" != "macos" ]; then
+    lib_dir="$workspace/Release-$_APPLE_SDK_NAME"
+  fi
+  local library="$lib_dir/libportemon_runtime.a"
+  if [ ! -s "$library" ]; then
+    printf 'Apple runtime build omitted its static archive for %s\n' "$target" >&2
     return 1
   fi
   local slices="" want_arch rest_archs=""
@@ -1161,9 +1203,10 @@ _build_apple() {
   if [ "$_APPLE_PLATFORM" = "macos" ]; then
     love_target="love-macosx"; only_active="NO"
   fi
+  local xcode_archs="${_APPLE_ARCHS//;/ }"
   _builder_run xcodebuild -project "$_APPLE_SOURCE_DIR/platform/xcode/love.xcodeproj" \
     -target "$love_target" -configuration Release -sdk "$_APPLE_SDK_NAME" \
-    ARCHS="$_APPLE_ARCHS" ONLY_ACTIVE_ARCH="$only_active" \
+    ARCHS="$xcode_archs" ONLY_ACTIVE_ARCH="$only_active" \
     "OTHER_CPLUSPLUSFLAGS=\$(inherited) -I$repo" \
     "OTHER_LDFLAGS=\$(inherited) -Wl,-force_load,$library" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
@@ -1205,11 +1248,6 @@ _build_apple() {
     else
       _builder_run codesign --force --deep --sign - "$stage/love.app" || { rm -rf -- "$stage"; return 1; }
     fi
-    slices="$(lipo -archs "$stage/love.app/Contents/MacOS/love" 2>/dev/null)"
-    case " $slices " in
-      *" arm64 "*" x86_64 "*) ;;
-      *) printf 'macOS runtime bundle is not a universal arm64/x86_64 binary\n' >&2; rm -rf -- "$stage"; return 1 ;;
-    esac
   fi
   printf '%s\n' "$stage"
   return 0

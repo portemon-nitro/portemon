@@ -120,7 +120,7 @@ jobs:
             libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
             libxrandr2 libxxf86vm1 zlib1g"
           if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
-            sudo apt-get install -y --no-install-recommends $packages libvorbis0 libvorbisfile3
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
           fi
 
       - name: Install pinned LLVM
@@ -139,7 +139,8 @@ jobs:
             libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
             libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
             libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
 
 
       - name: Check native source and tool policy
@@ -217,7 +218,7 @@ jobs:
             libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
             libxrandr2 libxxf86vm1 zlib1g"
           if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
-            sudo apt-get install -y --no-install-recommends $packages libvorbis0 libvorbisfile3
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
           fi
 
       - name: Install pinned LLVM
@@ -236,7 +237,8 @@ jobs:
             libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
             libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
             libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
 
       - name: Run native host contracts in Debug and Release
         if: ${{ steps.classify.outputs.native_required == 'true' }}

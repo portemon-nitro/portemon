@@ -88,6 +88,8 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
     const std::uint64_t count = static_cast<std::uint64_t>(width.value()) * height.value();
     if (count > (64ULL * 1024ULL * 1024ULL) / 4ULL)
         return Result<Image>::failure(invalid("raster is too large"));
+    // The bound above keeps count inside size_t even on 32-bit targets.
+    const std::size_t pixel_count = static_cast<std::size_t>(count);
     if (mode.value() == 1U) {
         const std::uint64_t palette_bytes = static_cast<std::uint64_t>(colors.value()) * 4U;
         if (colors.value() == 0U || colors.value() > 256U ||
@@ -98,9 +100,10 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
         if (!made)
             return made;
         Image image = std::move(made).value();
-        for (std::uint64_t index = 0; index < count; ++index) {
+        const std::size_t palette_offset = static_cast<std::size_t>(palette_bytes);
+        for (std::size_t index = 0; index < pixel_count; ++index) {
             const std::uint8_t slot =
-                std::to_integer<std::uint8_t>(bytes[24U + palette_bytes + index]);
+                std::to_integer<std::uint8_t>(bytes[24U + palette_offset + index]);
             if (slot >= colors.value())
                 return Result<Image>::failure(invalid("raster index is invalid"));
             const std::size_t at = 24U + static_cast<std::size_t>(slot) * 4U;
@@ -117,7 +120,8 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
         if (!made)
             return made;
         Image image = std::move(made).value();
-        for (std::uint64_t index = 0; index < count * 4U; ++index)
+        const std::size_t pixel_bytes = pixel_count * 4U;
+        for (std::size_t index = 0; index < pixel_bytes; ++index)
             image.pixels[index] = std::to_integer<std::uint8_t>(bytes[24U + index]);
         return Result<Image>::success(std::move(image));
     }

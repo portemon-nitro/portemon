@@ -189,11 +189,13 @@ decode_families(const std::vector<const InputValue*>& values,
         {maximum_threads, std::max<std::size_t>(1, std::thread::hardware_concurrency()),
          values.size() / families_per_thread + 1});
     {
-        std::vector<std::jthread> helpers;
+        std::vector<std::thread> helpers;
         helpers.reserve(threads - 1);
         for (std::size_t index = 1; index < threads; ++index)
             helpers.emplace_back(work);
         work();
+        for (auto& helper : helpers)
+            helper.join();
     }
     std::vector<Family> families;
     families.reserve(values.size());

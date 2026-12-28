@@ -164,7 +164,16 @@ target_include_directories(portemon_runtime_digest PRIVATE "${PROJECT_SOURCE_DIR
 target_compile_definitions(portemon_runtime_digest PRIVATE MBEDTLS_CONFIG_FILE="digest_config.h")
 
 add_library(portemon_runtime STATIC ${PORTEMON_RUNTIME_SOURCES} ${PORTEMON_RUNTIME_IDENTITY_SOURCE})
-target_link_libraries(portemon_runtime PRIVATE ZLIB::ZLIB)
+# In the Windows megasource superbuild there is no usable ZLIB::ZLIB:
+# FindZLIB sees megasource's relative ZLIB_INCLUDE_DIR placeholder and
+# publishes a relative interface include directory, which generators
+# reject for consumers in other directories. Link megasource's static
+# zlib target there instead.
+if(TARGET zlibstatic)
+    target_link_libraries(portemon_runtime PRIVATE zlibstatic)
+else()
+    target_link_libraries(portemon_runtime PRIVATE ZLIB::ZLIB)
+endif()
 target_sources(portemon_runtime PRIVATE $<TARGET_OBJECTS:portemon_runtime_digest>)
 set_target_properties(portemon_runtime PROPERTIES
     CXX_STANDARD 20
@@ -179,16 +188,21 @@ target_include_directories(portemon_runtime SYSTEM PRIVATE
     "${PORTEMON_LOVE_SOURCE_DIR}/src/modules/data"
     "${PORTEMON_LUA_INCLUDE_DIR}"
     "${PORTEMON_JSON_INCLUDE_DIR}"
-    "${PORTEMON_MBEDTLS_SOURCE_DIR}/include"
     "${PORTEMON_MBEDTLS_SOURCE_DIR}/library"
 )
 target_include_directories(portemon_runtime PRIVATE "${PROJECT_SOURCE_DIR}")
-target_compile_definitions(portemon_runtime PRIVATE
-    MBEDTLS_CONFIG_FILE="digest_config.h"
+# codec/hash.hpp is a public header carrying mbedtls_sha256_context by
+# value, so consumers need the mbedtls headers under the same digest
+# configuration this library is compiled with.
+target_include_directories(portemon_runtime SYSTEM PUBLIC
+    "${PORTEMON_MBEDTLS_SOURCE_DIR}/include"
+)
+target_compile_definitions(portemon_runtime PUBLIC
+    MBEDTLS_CONFIG_FILE="${PROJECT_SOURCE_DIR}/digest_config.h"
 )
 
 if(MSVC)
-  target_compile_options(portemon_runtime PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict /GS)
+  target_compile_options(portemon_runtime PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /Zc:preprocessor /fp:strict /GS)
 else()
   target_compile_options(portemon_runtime PRIVATE
       -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow

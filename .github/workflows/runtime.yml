@@ -61,38 +61,6 @@ jobs:
           esac
           echo "runtime-v$VERSION will be built from $GITHUB_SHA"
 
-  # Format/tidy qualification as its own job so it cannot skip the
-  # native test steps in the linux release job.
-  linux-check:
-    needs: preflight
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-
-      - uses: KyleMayes/install-llvm-action@v2
-        with:
-          version: 20.1.8
-
-      - name: Install LÖVE Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config zlib1g-dev \
-            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
-            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
-            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
-            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
-
-      - name: Check native source and tool policy
-        run: bash scripts/runtime.sh check
-
   linux:
     needs: preflight
     runs-on: ubuntu-22.04
@@ -118,27 +86,16 @@ jobs:
             libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
             libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
             libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
 
-      - name: Run native host contracts in Debug and Release
-        run: bash scripts/runtime.sh test
-
-      - name: Run native host contracts with sanitizers
-        run: bash scripts/runtime.sh test --sanitizers
-
-      - name: Run native host contracts with ThreadSanitizer
-        run: bash scripts/runtime.sh test --thread-sanitizers
-
+      # Verification gates (host contracts, sanitizers, Lua suite) run in
+      # CI on the push commit; this job only builds and archives the
+      # verified installation for the release.
       - name: Build the Linux runtime from source
         run: |
           root="$(bash scripts/runtime.sh build --target linux-x86_64)"
           echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
-
-      - name: Run the Lua suite on the verified host
-        run: scripts/test.sh
-
-      - name: Run runner self-tests on the verified host
-        run: scripts/test.sh --self-test
 
       - name: Archive the Linux runtime
         run: |
@@ -307,6 +264,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: android-actions/setup-android@v3
         with:
           packages: 'ndk;28.2.13676358'
@@ -372,7 +334,7 @@ jobs:
           retention-days: 2
 
   release:
-    needs: [preflight, linux, linux-check, windows, apple, android]
+    needs: [preflight, linux, windows, apple, android]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:

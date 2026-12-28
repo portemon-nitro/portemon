@@ -1,7 +1,15 @@
 // Small value-based errors shared across the native runtime.
 #pragma once
 
+// backtrace() is available on glibc and Apple libc, but not on Android
+// (bionic does not declare it here) or MSVC (no <execinfo.h> at all);
+// the misuse path still prints its message and aborts without frames.
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#define PORTEMON_HAS_BACKTRACE 1
 #include <execinfo.h>
+#else
+#define PORTEMON_HAS_BACKTRACE 0
+#endif
 
 #include <cassert>
 #include <concepts>
@@ -41,9 +49,11 @@ namespace portemon::runtime {
     static constexpr char message[] = "portemon: Result accessed without a value\n";
     std::fputs(message, stderr);
     std::fflush(stderr);
+#if PORTEMON_HAS_BACKTRACE
     void* frames[48];
     const int count = backtrace(frames, 48);
     backtrace_symbols_fd(frames, count, 2);
+#endif
     std::abort();
 }
 

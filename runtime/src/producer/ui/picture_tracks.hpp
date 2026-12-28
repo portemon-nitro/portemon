@@ -7,6 +7,7 @@
 
 #include "runtime/src/error.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>

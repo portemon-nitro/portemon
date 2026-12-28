@@ -3690,6 +3690,41 @@ local function translateHealed(self, event)
       30,
       true
     )
+    return
+  end
+  local cause = event.cause --[[@as table<string, unknown>?]]
+  local itemKey = payload.key
+  if itemKey == nil and type(cause) == "table" and cause.kind == "residual" then
+    itemKey = cause.key
+  end
+  -- Eating a healing berry prints subscript_0198_HeldItemHeal
+  -- (msg_0197_00899); persistent gradual holdings print
+  -- subscript_0213_HeldItemGradualRestoreHP (msg_0197_00908). Enigma
+  -- names itself in the payload behind its after-hit heal.
+  local healKeys = {
+    ORAN_BERRY = true,
+    SITRUS_BERRY = true,
+    BERRY_JUICE = true,
+    FIGY_BERRY = true,
+    WIKI_BERRY = true,
+    MAGO_BERRY = true,
+    AGUAV_BERRY = true,
+    IAPAPA_BERRY = true,
+    ENIGMA_BERRY = true,
+  }
+  local gradualKeys = { LEFTOVERS = true, BLACK_SLUDGE = true }
+  local route = nil
+  if type(itemKey) == "string" and healKeys[itemKey] == true then
+    route = "healed"
+  elseif type(itemKey) == "string" and gradualKeys[itemKey] == true then
+    route = "gradual-heal"
+  end
+  if route ~= nil then
+    self:_heldItemActivation(
+      { payload = { target = target, key = itemKey }, cause = cause },
+      "battle/narration/held-item/" .. route,
+      false
+    )
   end
 end
 
@@ -3733,6 +3768,23 @@ local function translateStage(self, event)
   local name = combatName(self, assert(target, "stage narration names its target"))
   if type(before) == "number" and type(after) == "number" and after ~= before then
     local shown = type(payload.target) == "number" and self:_shown(payload.target --[[@as integer]]) or nil
+    if type(cause) == "table" and cause.kind == "item" and cause.key == "STARF_BERRY" then
+      -- subscript_0210_HeldItemSharplyRaiseStat prints the sharp item
+      -- line (msg_0197_00759) naming the eaten berry, unlike the
+      -- generic stage line the +1 pinch berries take.
+      enqueueMessage(
+        self,
+        messageText(
+          self,
+          "battle/narration/trainer-stat-raised/sharp/" .. side,
+          { itemName(self, "STARF_BERRY"), name, stat }
+        ),
+        false,
+        30,
+        true
+      )
+      return
+    end
     if type(cause) == "table" and cause.kind == "item" and type(cause.item) == "string" then
       if shown ~= nil and shown.side == 1 then
         -- The player's bag task prints msg_0197_01203 and counts 30
@@ -4382,6 +4434,46 @@ local function translateCured(self, event)
   if type(cause) == "table" and cause.kind == "item" then
     return
   end
+  if type(cause) == "table" and cause.kind == "residual" and type(payload.cured) == "string" then
+    -- subscript_0199-0206 HeldItemCure* lines name the eaten berry;
+    -- Lum normalizes a major condition but only snaps confusion.
+    local statusBerryKeys = {
+      CHERI_BERRY = true,
+      CHESTO_BERRY = true,
+      PECHA_BERRY = true,
+      RAWST_BERRY = true,
+      ASPEAR_BERRY = true,
+      PERSIM_BERRY = true,
+      LUM_BERRY = true,
+    }
+    local berry = payload.key
+    if type(berry) == "string" and statusBerryKeys[berry] == true and type(target) == "number" then
+      local cured = payload.cured --[[@as string]]
+      local heldRoute = cured == "paralysis" and "cured-paralysis"
+        or (cured == "poison" or cured == "toxic") and "cured-poison"
+        or cured == "burn" and "cured-burn"
+        or cured == "freeze" and "thawed"
+        or cured == "sleep" and "woke-up"
+        or cured == "confusion" and "confusion-cured"
+        or nil
+      if berry == "LUM_BERRY" and heldRoute ~= nil and cured ~= "confusion" then
+        heldRoute = "cure-all"
+      end
+      if heldRoute ~= nil then
+        enqueueMessage(
+          self,
+          messageText(self, "battle/narration/held-item/" .. heldRoute .. "/" .. side, {
+            combatName(self, target),
+            itemName(self, berry --[[@as string]]),
+          }),
+          false,
+          30,
+          true
+        )
+        return
+      end
+    end
+  end
   local route = key == "freeze" and "thawed"
     or key == "paralysis" and "paralysis-healed"
     or key == "confusion" and "confusion-cured"
@@ -4502,6 +4594,68 @@ end
 
 function BattleTimeline:_heldItemPp(event)
   self:_heldItemActivation(event, "battle/narration/held-item/pp-restored", true)
+end
+
+-- subscript_0264_SuperEffectiveBerries prints the sideless weakened
+-- line (msg_0197_01131) naming the berry and the weakened move before
+-- the struck event moves the holder's health bar.
+---@param self BattleTimeline
+---@param event table<string, unknown>
+function BattleTimeline:_heldItemResisted(event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local itemKey = payload.key
+  assert(type(itemKey) == "string" and itemKey ~= "", "resist narration names its berry")
+  local moveKey = payload.move
+  if type(moveKey) ~= "string" then
+    local cause = event.cause --[[@as table<string, unknown>?]]
+    moveKey = type(cause) == "table" and cause.key or nil
+  end
+  assert(type(moveKey) == "string" and moveKey ~= "", "resist narration names its weakened move")
+  local user = payload.user
+  if type(user) ~= "number" then
+    user = explicitActor(event)
+  end
+  assert(type(user) == "number", "resist narration names its attacker")
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/held-item/weakened", {
+      itemName(self, itemKey --[[@as string]]),
+      moveName(self, user --[[@as integer]], moveKey --[[@as string]]),
+    }),
+    false,
+    30,
+    true
+  )
+end
+
+-- subscript_0266_HeldItemRecoilWhenHit updates the attacker's health
+-- then prints msg_0197_01160 naming the hurt battler, the berry
+-- holder, and the berry. Other damaged events stay silent here.
+---@param self BattleTimeline
+---@param event table<string, unknown>
+function BattleTimeline:_berryRecoilDamaged(event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local itemKey = payload.key
+  if itemKey ~= "JABOCA_BERRY" and itemKey ~= "ROWAP_BERRY" then
+    return
+  end
+  local target = payload.target
+  local holder = payload.source
+  assert(type(target) == "number", "berry recoil narration names its hurt battler")
+  assert(type(holder) == "number", "berry recoil narration names its holder")
+  enqueueCheckpointHealth(self, target --[[@as integer]], event)
+  local route = self:_sideOf(target --[[@as integer]]) .. "/" .. self:_sideOf(holder --[[@as integer]])
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/held-item/recoil-when-hit/" .. route, {
+      combatName(self, target --[[@as integer]]),
+      combatName(self, holder --[[@as integer]]),
+      itemName(self, itemKey --[[@as string]]),
+    }),
+    false,
+    30,
+    true
+  )
 end
 
 -- subscript_0063_Recoil_1_4: the attacker's bar moves, then its line holds.
@@ -6126,12 +6280,14 @@ local OTHER_TRANSLATORS = {
   -- absorptions, self-damage costs, PP restoration): beside the
   -- canonical status, status-gate, tick, and move events that own
   -- every visible line, so the verdicts themselves stay silent.
-  -- Blocked refusals, turn-end expiries, and health costs are not in
-  -- this group: they own their interruptions above.
+  -- Blocked refusals, turn-end expiries, health costs, resist-berry
+  -- weakening, and Jaboca/Rowap recoil are not in this group: they
+  -- own their narration above (damaged stays silent off those two).
   redirected = translateSilent,
   hazard = translateSilent,
   absorb = translateSilent,
-  damaged = translateSilent,
+  damaged = BattleTimeline._berryRecoilDamaged,
+  resisted = BattleTimeline._heldItemResisted,
   ["pp-restored"] = translateSilent,
   inflicted = translateSilent,
   confusion = translateSilent,

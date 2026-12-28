@@ -759,6 +759,14 @@ script_member_variant_verified(const std::vector<std::byte>& member) {
     return verified;
 }
 
+std::string bytes_as_text(std::span<const std::byte> bytes) {
+    std::string text;
+    text.resize(bytes.size());
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+        text[index] = static_cast<char>(bytes[index]);
+    return text;
+}
+
 template <typename Verified>
 void script_member_variant_checks_tests(
     const producer::ScriptMemberOperation& operation,
@@ -809,7 +817,7 @@ void script_member_variant_checks_tests(
     if (!materialized)
         return;
     const auto bundle_bytes = materialized.value()->bytes();
-    const std::string bundle(bundle_bytes.begin(), bundle_bytes.end());
+    const std::string bundle = bytes_as_text(bundle_bytes);
     const auto contains = [&](std::string_view needle) {
         return bundle.find(needle) != std::string::npos;
     };
@@ -1072,7 +1080,7 @@ RunResult script_member_run(const std::vector<std::byte>& body,
     if (!materialized)
         return run;
     const auto bundle_bytes = materialized.value()->bytes();
-    run.bundle.assign(bundle_bytes.begin(), bundle_bytes.end());
+    run.bundle = bytes_as_text(bundle_bytes);
     run.ok = true;
     return run;
 }
@@ -1672,7 +1680,7 @@ void script_summary_closes_targets_per_script() {
     if (!index)
         return;
     const auto index_bytes = index.value()->bytes();
-    const std::string index_text(index_bytes.begin(), index_bytes.end());
+    const std::string index_text = bytes_as_text(index_bytes);
     const auto first = index_text.find("id = \"script.0c\"");
     const auto second = index_text.find("id = \"script.a\"");
     PORTEMON_CHECK(first != std::string::npos && second != std::string::npos && first < second);
