@@ -5653,12 +5653,13 @@ Result<LoweredScript> LoweringEngine::lower_all() {
             for (std::size_t operand = 0; operand < instruction.operands.size(); ++operand)
                 bundle_ += " [" + std::to_string(operand + 1U) +
                            "] = " + std::to_string(instruction.operands[operand]) + ",";
-            std::string reason_text = spec->deferred_reason
-                                          ? *spec->deferred_reason
-                                          : std::string("opcode has no semantic lowering");
-            if (spec->deferred_note && !spec->deferred_note->empty()) {
-                reason_text += ": ";
-                reason_text += *spec->deferred_note;
+            std::string reason_text = "opcode has no semantic lowering";
+            if (spec->disposition == "deferred" && spec->deferred_reason) {
+                reason_text = "deferred (" + *spec->deferred_reason + ")";
+                if (spec->deferred_note && !spec->deferred_note->empty()) {
+                    reason_text += ": ";
+                    reason_text += *spec->deferred_note;
+                }
             }
             const auto reason = lua_string_literal(reason_text);
             if (!reason)

@@ -813,7 +813,7 @@ void script_member_variant_checks_tests(
     const auto contains = [&](std::string_view needle) {
         return bundle.find(needle) != std::string::npos;
     };
-    PORTEMON_CHECK(contains("reason = \"test_deferred_reason: test deferred note\""));
+    PORTEMON_CHECK(contains("reason = \"deferred (test_deferred_reason): test deferred note\""));
     PORTEMON_CHECK(contains("arguments = { [1] = 65, [2] = 16963,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 2, [2] = 4660,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 7, [2] = 9, [3] = 8,"));
@@ -1146,7 +1146,7 @@ void script_branch_order_tests() {
             const std::size_t s2_step = run.bundle.find("[1] = 67");
             PORTEMON_CHECK(s3_step != std::string::npos && s2_step != std::string::npos &&
                            s3_step < s2_step);
-            PORTEMON_CHECK(run.bundle.find("test_deferred_reason: test deferred note") !=
+            PORTEMON_CHECK(run.bundle.find("deferred (test_deferred_reason): test deferred note") !=
                            std::string::npos);
         }
     }
