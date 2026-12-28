@@ -293,7 +293,11 @@ local function buildBugContestSwapFinalize(results, versionId)
     local colors = {}
     for position, entry in ipairs(entries) do
       assert(entry.bank == 0 and entry.index == expected[position], "bug-contest-swap palette entries keep order")
-      colors[position] = { r = entry.r, g = entry.g, b = entry.b }
+      -- The background slot keeps its source RGB, but slot 0 is the
+      -- hardware transparent index: panel text prints over existing
+      -- chrome, so that class lowers to transparent runtime ink.
+      local alpha = position == 3 and ink.background == 0 and 0 or nil
+      colors[position] = { r = entry.r, g = entry.g, b = entry.b, a = alpha }
     end
     palette[role] = { foreground = colors[1], shadow = colors[2], background = colors[3] }
   end

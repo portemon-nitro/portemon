@@ -27,6 +27,19 @@ function T.mart_browse_composes_the_whole_screen_plane()
   Assert.equal(browse.parameters.height, 256, "the browse canvas spans the full 32-tile screen plane")
 end
 
+function T.bag_page_arrows_flash_through_the_selected_palette()
+  local bag = families("romdump.src.build.recipes.menus.Bag")
+  for _, name in ipairs({ "bag.sprite-page-arrow-previous", "bag.sprite-page-arrow-next" }) do
+    local normal, selected = familyNamed(bag, name), familyNamed(bag, name .. "-selected")
+    Assert.equal(selected.parameters.sequenceId, normal.parameters.sequenceId, "the flash keeps the arrow shape")
+    Assert.isTrue(
+      selected.parameters.paletteOverride ~= normal.parameters.paletteOverride,
+      "the flash draws through its own palette bank"
+    )
+    Assert.isTrue(selected.outputs.frames.file ~= normal.outputs.frames.file, "the flash is its own image")
+  end
+end
+
 function T.photo_album_page_stamps_are_one_tile_column_wide()
   local page = familyNamed(families("romdump.src.build.recipes.menus.Pc"), "pc.photo-pageart-0")
   Assert.equal(#page.parameters.layers, 3, "page art is the grid plus two arrow stamps")

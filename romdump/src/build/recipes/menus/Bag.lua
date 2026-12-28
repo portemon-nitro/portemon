@@ -336,6 +336,13 @@ local function bagFamilies(version)
   spriteFamily("bag.sprite-quantity-decrement-pressed", states.quantity.decrement.pressed, "quantity-decrement-pressed")
   spriteFamily("bag.sprite-page-arrow-previous", states.pageArrows.previous, "page-arrow-previous-frame-1")
   spriteFamily("bag.sprite-page-arrow-next", states.pageArrows.next, "page-arrow-next-frame-1")
+  spriteFamily(
+    "bag.sprite-page-arrow-previous-selected",
+    states.pageArrows.previous,
+    "page-arrow-previous-selected-frame-1",
+    9
+  )
+  spriteFamily("bag.sprite-page-arrow-next-selected", states.pageArrows.next, "page-arrow-next-selected-frame-1", 9)
   local function clipFamily(name, selector, stem)
     add({
       name = name,
@@ -636,8 +643,14 @@ local function buildBagFinalize(results)
         break
       elseif token.kind == "glyph" then
         pending[#pending + 1] = token.text
-      elseif token.kind == "line_break" or token.kind == "page_break" or token.kind == "prompt_break" then
+      elseif token.kind == "line_break" then
         pending[#pending + 1] = "\n"
+      elseif token.kind == "prompt_break" then
+        -- Prompt breaks page the two-line lower window, so the break rides
+        -- the text as its source carriage return for the renderer to page on.
+        pending[#pending + 1] = "\r"
+      elseif token.kind == "page_break" then
+        pending[#pending + 1] = "\f"
       elseif token.kind == "pause" or token.kind == "printer_callback" then
         -- Timed message waits are owned by the controller acknowledgement;
         -- they never split the surrounding printable text.
@@ -808,6 +821,8 @@ local function buildBagFinalize(results)
   local actionFace = spriteVisual("bag.sprite-action-face", "action-face-frame-1")
   local quantityConfirm = spriteVisual("bag.sprite-quantity-confirm", "quantity-confirm-frame-1")
   local quantityCancel = spriteVisual("bag.sprite-quantity-cancel", "quantity-cancel-frame-1")
+  local pageArrowPrevious = spriteVisual("bag.sprite-page-arrow-previous", "page-arrow-previous-frame-1")
+  local pageArrowNext = spriteVisual("bag.sprite-page-arrow-next", "page-arrow-next-frame-1")
   local increment = {
     normal = spriteVisual("bag.sprite-quantity-increment-normal", "quantity-increment-normal"),
     pressed = spriteVisual("bag.sprite-quantity-increment-pressed", "quantity-increment-pressed"),
@@ -902,12 +917,12 @@ local function buildBagFinalize(results)
       pageIndicator = geometry.pageIndicator,
       pageArrows = {
         previous = {
-          visual = spriteVisual("bag.sprite-page-arrow-previous", "page-arrow-previous-frame-1"),
+          visual = pageArrowPrevious,
           center = geometry.pageArrows.previous.center,
           hitRect = geometry.pageArrows.previous.hitRect,
         },
         next = {
-          visual = spriteVisual("bag.sprite-page-arrow-next", "page-arrow-next-frame-1"),
+          visual = pageArrowNext,
           center = geometry.pageArrows.next.center,
           hitRect = geometry.pageArrows.next.hitRect,
         },
@@ -956,6 +971,14 @@ local function buildBagFinalize(results)
         quantityCancel = {
           normal = quantityCancel,
           selected = spriteVisual("bag.sprite-quantity-cancel-selected", "quantity-cancel-selected-frame-1"),
+        },
+        pagePrevious = {
+          normal = pageArrowPrevious,
+          selected = spriteVisual("bag.sprite-page-arrow-previous-selected", "page-arrow-previous-selected-frame-1"),
+        },
+        pageNext = {
+          normal = pageArrowNext,
+          selected = spriteVisual("bag.sprite-page-arrow-next-selected", "page-arrow-next-selected-frame-1"),
         },
       },
       moveTransition = {

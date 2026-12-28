@@ -528,6 +528,7 @@ local function buildFieldUiFinalize(results)
     end
     contexts[index] = entries
   end
+  local contest = startMenuCfg.bugContest
   local startMenuSection = {
     background = { x = 0, y = 0, width = mainScreen.width, height = mainScreen.height },
     focusShake = focusShake,
@@ -564,6 +565,22 @@ local function buildFieldUiFinalize(results)
       },
     },
     registeredItems = registeredItems,
+    bugContest = {
+      ballAnchor = { x = contest.ballAnchor.x, y = contest.ballAnchor.y },
+      countWindow = {
+        x = contest.countWindow.x,
+        y = contest.countWindow.y,
+        width = contest.countWindow.width,
+        height = contest.countWindow.height,
+      },
+      levelWindow = {
+        x = contest.levelWindow.x,
+        y = contest.levelWindow.y,
+        width = contest.levelWindow.width,
+        height = contest.levelWindow.height,
+      },
+      monAnchor = { x = contest.monAnchor.x, y = contest.monAnchor.y },
+    },
     contexts = contexts,
     actionIcons = actionIcons,
     iconPalette = { asset = FieldUiAssetCache.ASSET.START_MENU_ICON_PALETTE, banks = 2, selectionBank = 2 },
