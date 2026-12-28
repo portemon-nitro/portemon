@@ -583,6 +583,7 @@ void battle_screen_renders_direct_tests(const storage::ImmutableBuffer& palette,
     // source-index render publish through the key bindings.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = screen;
@@ -636,6 +637,7 @@ void battle_screen_renders_overlay_scan_tests(const storage::ImmutableBuffer& pa
     // Overlay-scan bank palette without a ROM source fails closed.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = screen;
@@ -761,6 +763,7 @@ void battle_screen_source_index_sidecar_tests(const storage::ImmutableBuffer& pa
     // Screen source-index sidecar: absolute entry in red, coverage kept.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = screen;
@@ -817,6 +820,7 @@ void battle_screen_mask_sidecar_tests(const storage::ImmutableBuffer& palette,
     // Screen mask sidecar (pulse): entry 2 white, everything else clear.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = screen;

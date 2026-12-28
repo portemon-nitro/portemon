@@ -74,9 +74,12 @@ void raster_white_alpha_blend_tests() {
 void raster_pack_auto_width_is_one_tight_row() {
     // Width zero keeps every frame on one row however wide the row gets.
     std::vector<producer::raster::Image> images;
-    for (std::uint32_t index = 0; index < 5U; ++index)
-        images.push_back(producer::raster::Image{
-            2500U, 2U + index, std::vector<std::uint8_t>(2500U * (2U + index) * 4U, 255U)});
+    images.reserve(5U);
+    for (std::uint32_t index = 0; index < 5U; ++index) {
+        const std::size_t byte_count = static_cast<std::size_t>(2500U) * (2U + index) * 4U;
+        images.push_back(producer::raster::Image{2500U, 2U + index,
+                                                 std::vector<std::uint8_t>(byte_count, 255U)});
+    }
     auto packed = producer::raster::pack(0U, images);
     PORTEMON_CHECK(packed);
     if (!packed)
@@ -91,8 +94,7 @@ void raster_pack_auto_width_is_one_tight_row() {
     auto encoded = producer::raster::encode_g4im(packed.value().image);
     PORTEMON_CHECK(encoded);
     if (encoded) {
-        auto decoded = producer::raster::decode_g4im(std::span<const std::byte>(
-            reinterpret_cast<const std::byte*>(encoded.value().data()), encoded.value().size()));
+        auto decoded = producer::raster::decode_g4im(std::as_bytes(std::span(encoded.value())));
         PORTEMON_CHECK(decoded && decoded.value().width == 12500U);
     }
 }
@@ -802,10 +804,12 @@ void g2d_tiles_per_tile_bank_tests(const storage::ImmutableBuffer& palette,
     PORTEMON_CHECK(artifact);
     if (artifact) {
         const std::string raw = sidecar(artifact.value());
-        PORTEMON_CHECK(raw.size() == 3U * 256U);
-        if (raw.size() == 3U * 256U) {
+        constexpr std::size_t sidecar_bytes = 768U;
+        PORTEMON_CHECK(raw.size() == sidecar_bytes);
+        if (raw.size() == sidecar_bytes) {
             const auto red = [&](std::size_t tile, std::size_t row, std::size_t column) {
-                return static_cast<std::uint8_t>(raw[tile * 256U + (row * 8U + column) * 4U]);
+                const std::size_t offset = tile * 256U + (row * 8U + column) * 4U;
+                return static_cast<std::uint8_t>(raw[offset]);
             };
             // Tile 0: value 1 under bank 0; tile 1: value 2 under bank 1; tile 2 is
             // unreferenced (bank 0): value 1 then value 2.
@@ -1197,6 +1201,7 @@ void g2d_screen_extension_tests(const storage::ImmutableBuffer& palette,
     // nitro.g2d.screen extensions: checked edits plus tile region.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = make_screen(16U, 16U, {0U, 0U, 0U, 0U});
@@ -1240,6 +1245,7 @@ void g2d_screen_compose_tests(const storage::ImmutableBuffer& palette,
     // a palette edit on the composed plane-linear entry.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.transparent_zero = true;
@@ -1288,6 +1294,7 @@ void g2d_screen_content_keyed_tests(const storage::ImmutableBuffer& palette,
     // encoded bytes under the declared directory/suffix.
     {
         producer::G2dScreen operation;
+        operation.layout = producer::g2d::ScreenLayout::linear;
         operation.character = character;
         operation.palette = palette;
         operation.screen = make_screen(16U, 16U, {0U, 0U, 0U, 0U});
@@ -1898,12 +1905,12 @@ void shared_g2d_screen_layout_orders_512_wide_entries() {
                                                std::string(32U, '\0') + std::string(32U, '\x11')));
     // 512x256 text screen: the second stored 32x32-tile block starts at
     // entry 1024 and holds tile 1 first.
-    std::string entries(2048U * 2U, '\0');
-    entries[1024U * 2U] = '\x01';
+    std::string entries(4096U, '\0');
+    entries[2048U] = '\x01';
     const auto screen = bytes(
         container("RCSN", "SCRN", u16le(512U) + u16le(256U) + u32le(0U) + u32le(4096U) + entries));
     const auto alpha_at = [](const producer::raster::Image& image, std::size_t x, std::size_t y) {
-        return image.pixels[(y * image.width + x) * 4U + 3U];
+        return image.pixels[(y * static_cast<std::size_t>(image.width) + x) * 4U + 3U];
     };
     const auto blocked = producer::g2d::render_screen_image(
         character->bytes(), palette->bytes(), screen->bytes(),
