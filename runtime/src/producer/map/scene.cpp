@@ -99,7 +99,7 @@ Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
                     operation.map_catalog.begin(), operation.map_catalog.end(),
                     [&descriptor](const auto& map) { return map.id == descriptor.map_header_id; }))
                 continue;
-            topology.cells.push_back(SceneCell{std::move(descriptor), dx, dz});
+            topology.cells.push_back(SceneCell{descriptor, dx, dz});
         }
     }
     return Result<SceneTopology>::success(std::move(topology));

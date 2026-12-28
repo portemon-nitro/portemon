@@ -1205,7 +1205,7 @@ void evp_matrix_decoder_projects_position_and_normal_matrices() {
     PORTEMON_CHECK(matrices.value()[0].inverse_normal[5] == 1.0F);
     PORTEMON_CHECK(matrices.value()[0].inverse_normal[10] == 1.0F);
     // fx20.12 values keep their full precision: 72172803 / 4096 needs more than 24 bits.
-    put_u32(bytes, 9U * 4U, 72172803U);
+    put_u32(bytes, std::size_t{9} * 4U, 72172803U);
     const auto precise = nitro::g3d::decode_inverse_bind_matrices(bytes);
     PORTEMON_CHECK(precise && precise.value()[0].inverse_position[12] == 72172803.0 / 4096.0);
     PORTEMON_CHECK(

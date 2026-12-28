@@ -91,9 +91,9 @@ struct DisplayListDecoder final {
     };
 
     DisplayListDecoder(std::span<const std::byte> source, bool dynamic, const DecodeStart& start)
-        : source_(source), dynamic_(dynamic), position_matrix_(start.matrix),
-          vector_matrix_(linear_part(start.matrix)), color_(start.state.color),
-          normal_(start.state.normal), color_source_(start.state.color_source) {
+        : source_(source), normal_(start.state.normal), position_matrix_(start.matrix),
+          vector_matrix_(linear_part(start.matrix)), dynamic_(dynamic),
+          color_source_(start.state.color_source), color_(start.state.color) {
         if (dynamic_)
             mtx_mode_ = 2;
     }
@@ -478,6 +478,7 @@ struct DisplayListDecoder final {
             return make_error("GX_VERTEX_OUTSIDE_PRIMITIVE");
         if (!color_source_)
             return make_error("GX_UNRESOLVED_VERTEX_COLOR_SOURCE");
+        const std::uint8_t color_source = *color_source_;
         update_position(opcode, words);
         // The normal's direction carries the meaning; the engine lights it
         // downstream, so its magnitude is normalized away here.
@@ -490,7 +491,7 @@ struct DisplayListDecoder final {
                       texture_coordinate_,
                       normal,
                       {color_[0], color_[1], color_[2], 255},
-                      *color_source_};
+                      color_source};
         run_.push_back(static_cast<std::uint32_t>(geometry_.vertices.size()));
         run_sources_.push_back(position_source_);
         geometry_.vertices.push_back(vertex);
@@ -568,35 +569,31 @@ struct DisplayListDecoder final {
         return std::nullopt;
     }
 
+    std::size_t group_offset_ = 0;
+    std::size_t run_parity_ = 0;
     std::span<const std::byte> source_;
     codec::Reader reader_{source_};
-    bool dynamic_;
-    std::size_t group_offset_ = 0;
-
-    Geometry geometry_;
+    std::array<double, 2> texture_coordinate_{0.0, 0.0};
     std::vector<DynamicSegment> segments_;
-    std::optional<std::uint8_t> current_restore_;
     std::vector<std::optional<std::uint8_t>> current_straddles_;
-
     std::vector<std::uint32_t> run_;
     std::vector<std::optional<std::uint8_t>> run_sources_;
-    std::optional<std::uint8_t> position_source_;
-    bool run_split_ = false;
-    std::size_t run_parity_ = 0;
-
-    std::uint8_t primitive_ = 0;
-    bool inside_primitive_ = false;
-    std::array<double, 2> texture_coordinate_{0.0, 0.0};
     std::array<double, 3> current_position_{0.0, 0.0, 0.0};
-
+    std::array<double, 3> normal_;
+    std::vector<PushFrame> stack_;
+    Geometry geometry_;
     Matrix position_matrix_;
     Matrix vector_matrix_;
-    std::array<std::uint8_t, 3> color_;
-    std::array<double, 3> normal_;
-    std::optional<std::uint8_t> color_source_;
-    std::uint8_t mtx_mode_ = 0;
-    std::vector<PushFrame> stack_;
     std::array<std::optional<Matrix>, 32> matrix_slots_{};
+    bool dynamic_;
+    bool run_split_ = false;
+    std::uint8_t primitive_ = 0;
+    bool inside_primitive_ = false;
+    std::uint8_t mtx_mode_ = 0;
+    std::optional<std::uint8_t> current_restore_;
+    std::optional<std::uint8_t> position_source_;
+    std::optional<std::uint8_t> color_source_;
+    std::array<std::uint8_t, 3> color_;
 };
 
 } // namespace
