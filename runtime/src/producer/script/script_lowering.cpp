@@ -18,7 +18,7 @@ namespace portemon::runtime::producer::operation_detail {
 
 namespace {
 
-inline constexpr std::array<ScriptSimpleArm, 329> script_simple_arms{{
+inline constexpr std::array<ScriptSimpleArm, 331> script_simple_arms{{
     {"ScrCmd_AddVar",
      2U,
      "add_var",
@@ -620,6 +620,11 @@ inline constexpr std::array<ScriptSimpleArm, 329> script_simple_arms{{
      1U,
      "npc_trade_unused_flag",
      {{{"result", 0, ScriptOperandKind::variable, ""}}}},
+    {"ScrCmd_GetObjectFacing",
+     2U,
+     "get_object_facing",
+     {{{"actor", 0, ScriptOperandKind::actor, ""},
+       {"result", 1, ScriptOperandKind::variable, ""}}}},
     {"ScrCmd_GetObjectMovementType",
      2U,
      "object_movement_type",
@@ -1330,6 +1335,10 @@ inline constexpr std::array<ScriptSimpleArm, 329> script_simple_arms{{
      1U,
      "set_union_avatar",
      {{{"sprite", 0, ScriptOperandKind::variable, ""}}}},
+    {"ScrCmd_SetPokegearMapUnlockLevel",
+     1U,
+     "pokegear_set_map_unlock_level",
+     {{{"level", 0, ScriptOperandKind::literal, ""}}}},
     {"ScrCmd_SetSpecialSpawnWarp",
      3U,
      "set_special_spawn",
@@ -1556,6 +1565,8 @@ inline constexpr std::array<ScriptSimpleArm, 329> script_simple_arms{{
        {"move", -1, ScriptOperandKind::raw, "\"whirlpool\""},
        {"slot", 0, ScriptOperandKind::variable, ""}}}},
 }};
+static_assert(std::ranges::is_sorted(script_simple_arms, {}, &ScriptSimpleArm::command),
+              "simple arms are found by binary search on their command name");
 
 std::string_view legend_cutscene_operation(std::string_view name) {
     if (name == "ScrCmd_LegendCutsceneClearBellRiseFromBag")
@@ -4154,8 +4165,11 @@ Result<bool> LoweringEngine::lower_multichoice_init_std_gmm(LoweringContext& low
     bundle_ += ", messageSource = " + message_source +
                ", initialCursor = " + std::to_string(instruction.operands[2]) +
                ", cancellable = " + std::string(instruction.operands[3] != 0U ? "true" : "false") +
-               ", cancelValue = 65534, result = " + result_ref.value() +
-               provenance_suffix(instruction) + " },\n";
+               // Only the multichoice family carries the source B-cancel
+               // result; in the list family B picks the last row, which the
+               // menu host resolves when no value is carried.
+               std::string(multichoice ? ", cancelValue = 65534" : "") +
+               ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
     return Result<bool>::success(true);
 }
 

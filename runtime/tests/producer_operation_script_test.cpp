@@ -1201,6 +1201,55 @@ void script_unsupported_opcode_tests() {
     }
 }
 
+void script_menu_cancel_value_belongs_to_multichoice() {
+    // Only the multichoice family has a B-cancel result; in the list family
+    // B picks the last row, which the menu host resolves at runtime.
+    const auto bundle_for = [](std::string name) {
+        BodyBuilder body;
+        body.u16(66);
+        body.u8(1);
+        body.u8(1);
+        body.u8(0);
+        body.u8(1);
+        body.u16(0x800cU);
+        body.u16(2);
+        auto run = script_member_run(body.bytes,
+                                     {script_command_record(2, "ScrCmd_End", {}),
+                                      script_command_record(66, std::move(name), {1, 1, 1, 1, 2})},
+                                     {});
+        PORTEMON_CHECK(run.ok);
+        return run.bundle;
+    };
+    const std::string multichoice = bundle_for("ScrCmd_MultichoiceInitStdGmm");
+    PORTEMON_CHECK(multichoice.find("op = \"menu_begin\"") != std::string::npos);
+    PORTEMON_CHECK(multichoice.find("cancelValue = 65534") != std::string::npos);
+    const std::string list = bundle_for("ScrCmd_MenuInitStdGmm");
+    PORTEMON_CHECK(list.find("op = \"menu_begin\"") != std::string::npos);
+    PORTEMON_CHECK(list.find("cancelValue") == std::string::npos);
+}
+
+void script_object_facing_and_map_unlock_lower_to_their_operations() {
+    BodyBuilder body;
+    body.u16(622);
+    body.u16(255);
+    body.u16(0x800cU);
+    body.u16(804);
+    body.u8(2);
+    body.u16(2);
+    auto run =
+        script_member_run(body.bytes,
+                          {script_command_record(2, "ScrCmd_End", {}),
+                           script_command_record(622, "ScrCmd_GetObjectFacing", {2, 2}),
+                           script_command_record(804, "ScrCmd_SetPokegearMapUnlockLevel", {1})},
+                          {});
+    PORTEMON_CHECK(run.ok);
+    PORTEMON_CHECK(run.has_result && run.result.unsupported.empty());
+    PORTEMON_CHECK(run.bundle.find("{ op = \"get_object_facing\", actor = { ref = \"actor\", "
+                                   "special = \"player\" }, result = ") != std::string::npos);
+    PORTEMON_CHECK(run.bundle.find("{ op = \"pokegear_set_map_unlock_level\", level = 2") !=
+                   std::string::npos);
+}
+
 void script_cinematic_asset_need_tests() {
     // The legend cinematic needs the appearance scene of its destination:
     // destination 1 is the Whirl Islands scene, anything else the Bell Tower.
@@ -1373,6 +1422,8 @@ void script_member_branch_order_restart_and_unsupported_tests() {
     script_branch_order_tests();
     script_restart_fallthrough_tests();
     script_unsupported_opcode_tests();
+    script_menu_cancel_value_belongs_to_multichoice();
+    script_object_facing_and_map_unlock_lower_to_their_operations();
     script_cinematic_asset_need_tests();
     script_jump_compare_branch_tests();
     script_variable_operand_tests();
