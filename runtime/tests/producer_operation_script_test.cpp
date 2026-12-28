@@ -1546,7 +1546,7 @@ void script_summary_closes_targets_per_script() {
     inventory.script_member_ids = {0U, 1U};
     inventory.script_members = {
         {0U, {{0U, "script.a"}, {1U, "script.b"}}},
-        {1U, {{0U, "script.c"}}},
+        {1U, {{0U, "script.0c"}}},
     };
     inventory.script_generation_key = std::string(key);
     inventory.script_marker = marker;
@@ -1596,7 +1596,7 @@ void script_summary_closes_targets_per_script() {
     dependencies.push_back(
         member_artifact(0U, {facts(0U, "script.a", {"SEQ_A"}, {}, {"field-effect:a"}),
                              facts(1U, "script.b", {"SEQ_B"}, {}, {})}));
-    dependencies.push_back(member_artifact(1U, {facts(0U, "script.c", {}, {"script.a"}, {})}));
+    dependencies.push_back(member_artifact(1U, {facts(0U, "script.0c", {}, {"script.a"}, {})}));
     producer::ScriptSummaryOperation operation{{"data/generated/script/active/index.lua"},
                                                {"data/generated/script/active/coverage.md"}};
     auto artifact = producer::execute_operation(
@@ -1614,6 +1614,17 @@ void script_summary_closes_targets_per_script() {
     PORTEMON_CHECK(
         (summary->member_audio[0].sequences == std::vector<std::string>{"SEQ_A", "SEQ_B"}));
     PORTEMON_CHECK((summary->member_audio[1].sequences == std::vector<std::string>{"SEQ_A"}));
+
+    // The index lists its resources in sorted id order, not member order.
+    auto index = artifact.value().outputs.front().blob.materialize();
+    PORTEMON_CHECK(index);
+    if (!index)
+        return;
+    const auto index_bytes = index.value()->bytes();
+    const std::string index_text(index_bytes.begin(), index_bytes.end());
+    const auto first = index_text.find("id = \"script.0c\"");
+    const auto second = index_text.find("id = \"script.a\"");
+    PORTEMON_CHECK(first != std::string::npos && second != std::string::npos && first < second);
 }
 
 void script_operation_schemas_are_strict_and_keep_cache_paths() {

@@ -230,7 +230,8 @@ struct ResourceClosure final {
 
 struct SummaryAccumulation final {
     std::vector<JobRef> expected{{"source-plan", ""}};
-    std::vector<LiteralValue> resources;
+    // Index records by resource id, so the published order is the sorted id order.
+    std::map<std::string, LiteralValue> resources;
     std::vector<std::uint32_t> script_ids;
     // Direct facts and, after `close_summary_targets`, the transitive closure
     // of every planned script, keyed by resource id.
@@ -347,7 +348,8 @@ collect_summary_member_facts(const SourceInventory* inventory,
                 invalid("script-summary member output is missing or corrupt"));
         expected.push_back({"script-member", "script-member:" + std::to_string(planned.member_id)});
         for (const SourceScriptResource& resource : planned.resources) {
-            resources.push_back(
+            resources.emplace(
+                resource.resource_id,
                 literal_record({{"id", literal_string(resource.resource_id)},
                                 {"member", literal_number(planned.member_id)},
                                 {"scriptIndex", literal_number(resource.script_index)}}));
@@ -491,6 +493,10 @@ Result<PreparedArtifact> execute_script_summary(const ScriptSummaryOperation& sc
         }))
         return Result<PreparedArtifact>::failure(
             invalid("script-summary dependency roster is incomplete"));
+    std::vector<LiteralValue> resource_records;
+    resource_records.reserve(resources.size());
+    for (auto& [resource_id, record] : resources)
+        resource_records.push_back(std::move(record));
     LiteralValue index = literal_record(
         {{"schema", literal_string(std::string(schema_ids::script_index_schema))},
          {"version", literal_string(std::string(context.version_id))},
@@ -505,7 +511,7 @@ Result<PreparedArtifact> execute_script_summary(const ScriptSummaryOperation& sc
           literal_number(static_cast<std::uint32_t>(inventory->skipped_script_member_ids.size()))},
          {"scriptCount", literal_number(static_cast<std::uint32_t>(resources.size()))},
          {"resourceCount", literal_number(static_cast<std::uint32_t>(resources.size()))},
-         {"resources", literal_array(std::move(resources))},
+         {"resources", literal_array(std::move(resource_records))},
          {"memberAudioSequences", literal_record(std::move(audio_closure))},
          {"memberAssetNeeds", literal_record(std::move(asset_closure))}});
     auto encoded_index = codec::encode_lua_data(index);
