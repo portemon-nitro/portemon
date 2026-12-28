@@ -834,7 +834,10 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   Assert.isTrue(MapAssetCache.isReady(MapAssetCacheFs, MapRomFixture.MAP_ID),
     "the full MapAssetCache reader accepts the published scene and its reference closure")
   Assert.isTrue(#scene.lighting.records > 0, "map scene carries parsed field-light records")
-  Assert.equal(#scene.edgeColors, 8, "map scene carries the selected edge-color table")
+  for polygonIdGroup = 0, 7 do
+    Assert.notNil(scene.edgeColors[polygonIdGroup], "map scene carries the edge color of polygon id group " .. polygonIdGroup)
+  end
+  Assert.isNil(scene.edgeColors[8], "the edge-color table ends with polygon id group 7")
   Assert.equal(#scene.fog.table, 32, "map scene carries the resolved weather fog table")
   if dynamicTextureType ~= nil and dynamicTextureType ~= 0xFFFF then
     local sceneClip = scene.terrainAnimations.textureSrt

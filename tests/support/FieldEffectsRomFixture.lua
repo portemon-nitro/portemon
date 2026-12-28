@@ -80,11 +80,15 @@ local function matrixMember(mapIds, landDataMemberId)
   return string.char(#mapIds, 1, 1, 0, #name) .. name .. table.concat(headers) .. table.concat(landMembers)
 end
 
-local function namedAnimation(bytes, name)
-  local old_name = "door_op" .. string.rep("\0", 9)
-  local new_name = name .. string.rep("\0", 16 - #name)
-  local offset = assert(bytes:find(old_name, 1, true), "fixture animation dictionary entry is missing")
-  return bytes:sub(1, offset - 1) .. new_name .. bytes:sub(offset + #old_name)
+local MATERIAL_NAME = "field_fx_mat"
+
+-- Replaces one NUL-padded 16-byte name in a fixture animation file.
+local function renamed(bytes, oldName, newName)
+  local function padded(name)
+    return name .. string.rep("\0", 16 - #name)
+  end
+  local offset = assert(bytes:find(padded(oldName), 1, true), "fixture animation name is missing: " .. oldName)
+  return bytes:sub(1, offset - 1) .. padded(newName) .. bytes:sub(offset + 16)
 end
 
 local function animationList(resourceId)
@@ -129,6 +133,7 @@ function FieldEffectsRomFixture.build(soundArchive)
 
   local model = NsbmdFixture.build({
     modelName = "field_fx",
+    materialName = MATERIAL_NAME,
     textureName = "tex0",
     paletteName = "pal0",
     origWidth = 8,
@@ -143,10 +148,10 @@ function FieldEffectsRomFixture.build(soundArchive)
   local cut_in_animation = G2dBankFixture.animBank({ 0, 0, 0, 0, 0, 0, 0 })
   local pattern = u32(1) .. u16(0) .. string.char(0, 0)
   local once_pattern = u32(1) .. u16(6) .. string.char(0, 0)
-  local srt = AnimationFixture.srtWater()
-  local joint = AnimationFixture.jntConstants()
-  local named_joint = AnimationFixture.jntDoor()
-  local color = AnimationFixture.matFade()
+  -- The clips target the fixture model's one node and one material.
+  local srt = renamed(AnimationFixture.srtWater(), "en_sp1_3", MATERIAL_NAME)
+  local joint = AnimationFixture.jntDoor()
+  local color = renamed(AnimationFixture.matFade(), "yuka2_lm3", MATERIAL_NAME)
   local nitro_pattern = AnimationFixture.patNamed("tex0")
 
   local aliases = {
@@ -306,9 +311,9 @@ function FieldEffectsRomFixture.build(soundArchive)
   add(aliases.interiorBuildAnimList, archiveBytes(160, u16(0xFFFF) .. string.rep("\0", 0x16), interior_anim_lists))
   add(aliases.exteriorBuildModels, archiveBytes(160, model))
   add(aliases.exteriorBuildAnimList, archiveBytes(160, u16(0xFFFF) .. string.rep("\0", 0x16)))
-  add(aliases.buildAnim, archiveBytes(2, named_joint, {
-    [0] = namedAnimation(named_joint, "moniter_mb"),
-    [1] = namedAnimation(named_joint, "pc_mb"),
+  add(aliases.buildAnim, archiveBytes(2, joint, {
+    [0] = renamed(joint, "door_op", "moniter_mb"),
+    [1] = renamed(joint, "door_op", "pc_mb"),
   }))
   local build_config = { u16(#building_members) }
   for _, memberId in ipairs(building_members) do
