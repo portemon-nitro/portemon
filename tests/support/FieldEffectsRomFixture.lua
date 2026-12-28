@@ -306,7 +306,7 @@ function FieldEffectsRomFixture.build(soundArchive)
   add(aliases.interiorBuildModels, archiveBytes(160, model))
   local interior_anim_lists = {
     [37] = animationList(0), [107] = animationList(1),
-    [111] = animationList(0), [118] = animationList(0),
+    [111] = animationList(0), [118] = animationList(0), [128] = animationList(0),
   }
   add(aliases.interiorBuildAnimList, archiveBytes(160, u16(0xFFFF) .. string.rep("\0", 0x16), interior_anim_lists))
   add(aliases.exteriorBuildModels, archiveBytes(160, model))
