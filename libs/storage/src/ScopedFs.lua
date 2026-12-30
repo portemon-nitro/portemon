@@ -81,13 +81,81 @@ local function loveRemove(backend, path)
   return backend._filesystem.remove(path)
 end
 
+-- The Windows C runtime's rename refuses an existing destination and reads
+-- paths in the ANSI code page, so Windows replaces through the Win32 calls.
+local replaceFile = os.rename
+if jit.os == "Windows" then
+  local ffi = require("ffi")
+  ffi.cdef([[
+int MultiByteToWideChar(unsigned int codePage, unsigned long flags, const char *text, int size, wchar_t *wide, int wideSize);
+void *CreateFileW(const wchar_t *path, unsigned long access, unsigned long share, void *security, unsigned long disposition, unsigned long flags, void *template);
+int FlushFileBuffers(void *handle);
+int CloseHandle(void *handle);
+int MoveFileExW(const wchar_t *source, const wchar_t *destination, unsigned long flags);
+unsigned long GetLastError(void);
+]])
+  local CP_UTF8, MB_ERR_INVALID_CHARS = 65001, 0x8
+  local GENERIC_WRITE, FILE_SHARE_ALL, OPEN_EXISTING = 0x40000000, 0x7, 3
+  local FILE_FLAG_BACKUP_SEMANTICS = 0x02000000 -- also opens directories
+  local INVALID_HANDLE = ffi.cast("void *", -1)
+  local MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH = 0x1, 0x8
+
+  ---@param operation string
+  ---@return nil, string
+  local function failure(operation)
+    return nil, ("%s failed (Windows error %d)"):format(operation, tonumber(ffi.C.GetLastError()))
+  end
+
+  ---@param path string UTF-8 path
+  ---@return ffi.cdata*?, string?
+  local function widePath(path)
+    -- The size includes the terminator, so the result is terminated too.
+    local size = ffi.C.MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, #path + 1, nil, 0)
+    if size == 0 then
+      return failure("path conversion")
+    end
+    local wide = ffi.new("wchar_t[?]", size)
+    ffi.C.MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, #path + 1, wide, size)
+    return wide
+  end
+
+  ---@param sourcePath string
+  ---@param destinationPath string
+  ---@return boolean?, string?
+  local function replaceThroughWin32(sourcePath, destinationPath)
+    local source, sourceError = widePath(sourcePath)
+    local destination, destinationError = widePath(destinationPath)
+    if source == nil or destination == nil then
+      return nil, sourceError or destinationError
+    end
+    -- The new bytes must reach the disk before the name points at them, or a
+    -- power cut could leave the destination renamed but unwritten.
+    local handle =
+      ffi.C.CreateFileW(source, GENERIC_WRITE, FILE_SHARE_ALL, nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nil)
+    if handle == INVALID_HANDLE then
+      return failure("open")
+    end
+    if ffi.C.FlushFileBuffers(handle) == 0 then
+      local _, flushError = failure("flush")
+      ffi.C.CloseHandle(handle)
+      return nil, flushError
+    end
+    ffi.C.CloseHandle(handle)
+    if ffi.C.MoveFileExW(source, destination, MOVEFILE_REPLACE_EXISTING + MOVEFILE_WRITE_THROUGH) == 0 then
+      return failure("replace")
+    end
+    return true
+  end
+  replaceFile = replaceThroughWin32
+end
+
 ---@param backend ScopedFs.Backend
 ---@param sourcePath string
 ---@param destinationPath string
 ---@return boolean?, string?
 local function loveReplace(backend, sourcePath, destinationPath)
   local root = backend._filesystem.getSaveDirectory()
-  return os.rename(root .. "/" .. sourcePath, root .. "/" .. destinationPath)
+  return replaceFile(root .. "/" .. sourcePath, root .. "/" .. destinationPath)
 end
 
 ---@param backend ScopedFs.Backend

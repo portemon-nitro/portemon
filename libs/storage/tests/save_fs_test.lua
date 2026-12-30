@@ -7,6 +7,7 @@
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local SaveFs = require("libs.storage.src.SaveFs")
+local ScopedFs = require("libs.storage.src.ScopedFs")
 local StorageErrors = require("libs.storage.src.errors")
 local FakeCache = require("tests.support.FakeCache")
 local RemapBackend = require("tests.support.RemapBackend")
@@ -392,6 +393,35 @@ function T.replace_reports_backend_failure()
   throwsCode(StorageErrors.SAVE_REPLACE_FAILED, function()
     s:replace(SAVE_PATH .. ".tmp", SAVE_PATH)
   end)
+end
+
+-- The host rename differs per platform, so this one runs the real backend,
+-- remapped into its own folder. The folder name covers non-ASCII profiles.
+function T.host_replace_overwrites_an_existing_file_and_keeps_it_on_failure()
+  local sandbox = "save-fs-test-Zoë-日本語"
+  local backend = RemapBackend.new(ScopedFs.loveBackend(), function(path)
+    return sandbox .. "/" .. path
+  end)
+  local s = SaveFs.global(backend)
+  local ok, err = pcall(function()
+    for _, content in ipairs({ "first", "second", "third" }) do
+      s:write("catalog.lua.tmp", content)
+      s:replace("catalog.lua.tmp", "catalog.lua")
+      Assert.equal(s:read("catalog.lua"), content)
+      Assert.isFalse(s:exists("catalog.lua.tmp"), "the staged file is moved, not copied")
+    end
+    throwsCode(StorageErrors.SAVE_REPLACE_FAILED, function()
+      s:replace("missing.lua.tmp", "catalog.lua")
+    end)
+    Assert.equal(s:read("catalog.lua"), "third", "a failed replace keeps the previous file")
+  end)
+  for _, path in ipairs({ "saves/catalog.lua.tmp", "saves/catalog.lua", "saves" }) do
+    backend:remove(path)
+  end
+  love.filesystem.remove(sandbox)
+  if not ok then
+    error(err, 0)
+  end
 end
 
 return { tests = T }
