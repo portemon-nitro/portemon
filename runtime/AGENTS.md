@@ -31,9 +31,16 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
 - Run `scripts/runtime.sh ensure`, `build --target <id>`, `check`, `test`, and
   `test --sanitizers` through the shared command owner; `key`, `asset-key`, and
   `producer-key` name the native key, contract digest, and producer receipt separately.
-  Native prerequisites are the pinned LLVM 20.1.8 tools and CMake 3.20+ (with Ninja and the
-  platform SDKs each target needs) on `PATH`. A missing exact tool, SDK, configured host,
-  or sanitizer is a blocked gate, never a pass.
+  On a Linux dev machine, the containerizable native operations (the `linux-x86_64` source
+  build behind `build`/`ensure`, `check`, `test`, formatting, and `fuzz`) run inside the
+  pinned build image from `Containerfile.runtime` through podman or docker
+  (`scripts/lib/runtime-container.sh`): local engines are probed in order, and
+  `PORTEMON_RUNTIME_CONTAINER_ENGINE` selects one explicitly, including a podman service
+  socket (`unix://...`). There is no host fallback on such a machine unless
+  `PORTEMON_RUNTIME_CONTAINER=off` is set; CI (`CI` set) always stays host-native with the
+  pinned LLVM 20.1.8 tools and CMake 3.20+ (with Ninja and the platform SDKs each target
+  needs) on `PATH`. A missing exact tool, SDK, configured host, or sanitizer is a blocked
+  gate, never a pass.
 - `runtime/canonical.tsv` is the one canonical pin and is not part of the native key. Its
   empty bootstrap form (`schema`/`release none`) is valid and selects a source build.
   `ensure` prefers a verified local installation, then a matching canonical release

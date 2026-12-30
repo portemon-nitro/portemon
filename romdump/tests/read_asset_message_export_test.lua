@@ -128,14 +128,27 @@ local function contains(text, needle, label)
   )
 end
 
+-- The runner prepares exactly the selected source for its invocation, so
+-- these tests read whichever version the prepared snapshot carries rather
+-- than naming a version the selected ROM may not provide.
+local function preparedVersion()
+  for _, candidate in ipairs(GameVersion.ORDER) do
+    if GeneratedCacheFixture.isPrepared(candidate) then
+      return candidate
+    end
+  end
+  error("the runner prepares one version's snapshot for this suite", 0)
+end
+
 function T.raw_extraction_returns_the_exact_compact_bytes()
   local root = ensureRoot()
   local dataHome = ensureSeeded()
+  local versionId = preparedVersion()
   local expected =
-    assert(GeneratedCacheFixture.reader("heartgold"):read(bankPath(EXPORTED_BANK_ID)), "the prepared bank bytes are available")
+    assert(GeneratedCacheFixture.reader(versionId):read(bankPath(EXPORTED_BANK_ID)), "the prepared bank bytes are available")
   local outputPath = root .. "/raw-bank.g4msg"
   local output, exit = run(
-    readerCommand(dataHome, "heartgold", { "--path", bankPath(EXPORTED_BANK_ID), "--output", shellQuote(outputPath) })
+    readerCommand(dataHome, versionId, { "--path", bankPath(EXPORTED_BANK_ID), "--output", shellQuote(outputPath) })
   )
 
   Assert.equal(exit, 0, "raw extraction must succeed: " .. output)
@@ -149,11 +162,12 @@ end
 function T.message_text_export_carries_normalized_messages_and_rejects_truncated_input()
   local root = ensureRoot()
   local dataHome = ensureSeeded()
+  local versionId = preparedVersion()
   local outputPath = root .. "/bank.messages.lua"
   local output, exit = run(
     readerCommand(
       dataHome,
-      "heartgold",
+      versionId,
       { "--message-text", bankPath(EXPORTED_BANK_ID), "--output", shellQuote(outputPath) }
     )
   )
@@ -163,7 +177,7 @@ function T.message_text_export_carries_normalized_messages_and_rejects_truncated
   local exported = loadInert(outputPath)
   Assert.equal(exported.bankId, EXPORTED_BANK_ID)
   local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
-  local preparedBytes = assert(GeneratedCacheFixture.reader("heartgold"):read(bankPath(EXPORTED_BANK_ID)))
+  local preparedBytes = assert(GeneratedCacheFixture.reader(versionId):read(bankPath(EXPORTED_BANK_ID)))
   local view = FieldMessageAsset.open(preparedBytes, EXPORTED_BANK_ID)
   Assert.equal(exported.messageCount, view.messageCount, "the export carries every prepared message")
   for messageId = 0, view.messageCount - 1 do
@@ -178,7 +192,7 @@ function T.message_text_export_carries_normalized_messages_and_rejects_truncated
   local again, againExit = run(
     readerCommand(
       dataHome,
-      "heartgold",
+      versionId,
       { "--message-text", bankPath(EXPORTED_BANK_ID), "--output", shellQuote(secondPath) }
     )
   )
@@ -190,7 +204,7 @@ function T.message_text_export_carries_normalized_messages_and_rejects_truncated
   local _, truncatedExit = run(
     readerCommand(
       dataHome,
-      "heartgold",
+      versionId,
       { "--message-text", bankPath(TRUNCATED_BANK_ID), "--output", shellQuote(truncatedPath) }
     )
   )
@@ -201,7 +215,11 @@ end
 -- The shell owns mode selection: it accepts exactly one output mode, and a
 -- rejected combination never starts a preparation or reader process.
 local function shellCommand(extraEnv, argv)
-  local parts = { "env", "PATH=" .. shellQuote(extraEnv.fakeBinPath .. ":" .. (os.getenv("PATH") or "")) }
+  local parts = {
+    "env",
+    "PORTEMON_FAKE_LOVE=" .. shellQuote(extraEnv.fakeLovePath),
+    "PATH=" .. shellQuote(extraEnv.fakeBinPath .. ":" .. (os.getenv("PATH") or "")),
+  }
   parts[#parts + 1] = "PORTEMON_SAVE_DIR=" .. shellQuote(extraEnv.dataHome)
   parts[#parts + 1] = "TMPDIR=" .. shellQuote(extraEnv.tempDir)
   parts[#parts + 1] = HELPER
@@ -215,20 +233,17 @@ local function shellCommand(extraEnv, argv)
   return table.concat(parts, " ")
 end
 
--- A recording `love`: the shell's own reference check answers the pinned
--- version, and every real invocation is appended to a log file instead of
--- building anything.
+-- A recording fake love at the scripts/lib/love.sh seam: every shell
+-- launch appends its arguments to a log file instead of building anything,
+-- which proves the routing without resolving a runtime.
 local function ensureFakeLove()
   local root = ensureRoot()
   local binPath = root .. "/bin"
   local logPath = root .. "/love.log"
   if owned.fakeLove == nil then
     os.execute("mkdir -p -- " .. shellQuote(binPath))
-    -- The shell launches through scripts/lib/love.sh, which execs the
-    -- runtime resolver via python3; recording that boundary proves the
-    -- routing without building anything.
     writeFile(
-      binPath .. "/python3",
+      binPath .. "/fake-love",
       table.concat({
         "#!/bin/sh",
         "printf '%s\\n' \"$*\" >> " .. shellQuote(logPath),
@@ -236,8 +251,8 @@ local function ensureFakeLove()
         "",
       }, "\n")
     )
-    os.execute("chmod +x " .. shellQuote(binPath .. "/python3"))
-    owned.fakeLove = { binPath = binPath, logPath = logPath }
+    os.execute("chmod +x " .. shellQuote(binPath .. "/fake-love"))
+    owned.fakeLove = { binPath = binPath, fakeLovePath = binPath .. "/fake-love", logPath = logPath }
   end
   writeFile(logPath, "")
   return owned.fakeLove
@@ -284,6 +299,7 @@ function T.output_modes_are_mutually_exclusive_before_any_preparation()
   local bank = bankPath(EXPORTED_BANK_ID)
   local before = scratchDirectories()
 
+  env.fakeLovePath = fakeLove.fakeLovePath
   local output, exit = run(shellCommand(env, { "--path", bank, "--message-text", bank }))
   Assert.equal(exit, 2, "both file modes together must be a usage error, got:\n" .. output)
   contains(output, "--message-text", "the usage")
@@ -299,7 +315,7 @@ end
 function T.message_text_mode_routes_through_targeted_preparation()
   local root = ensureRoot()
   local fakeLove = ensureFakeLove()
-  local env = { fakeBinPath = fakeLove.binPath, dataHome = root .. "/data", tempDir = root .. "/tmp" }
+  local env = { fakeBinPath = fakeLove.binPath, fakeLovePath = fakeLove.fakeLovePath, dataHome = root .. "/data", tempDir = root .. "/tmp" }
   local bank = bankPath(EXPORTED_BANK_ID)
   local before = scratchDirectories()
 

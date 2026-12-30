@@ -1,0 +1,78 @@
+# Pinned native build environment for the runtime source build and gates.
+# Mirrors the apt dependency list CI installs in
+# .github/workflows/runtime.yml, plus the pinned LLVM release. The image
+# is built on demand by scripts/lib/runtime-container.sh (tagged by a
+# hash of this file) and used only on Linux dev machines; CI stays
+# host-native. Nothing is copied from the build context.
+FROM ubuntu:24.04
+
+ARG LLVM_VERSION=20.1.8
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cmake \
+        curl \
+        git \
+        ninja-build \
+        patch \
+        pkg-config \
+        xz-utils \
+        zlib1g-dev \
+        libasound2-dev \
+        libdbus-1-dev \
+        libdecor-0-dev \
+        libegl1-mesa-dev \
+        libfreetype-dev \
+        libgl1-mesa-dev \
+        libmodplug-dev \
+        libmpg123-dev \
+        libopenal-dev \
+        libphysfs-dev \
+        libpulse-dev \
+        libtheora-dev \
+        libudev-dev \
+        libvorbis-dev \
+        libx11-dev \
+        libxcursor-dev \
+        libxext-dev \
+        libxi-dev \
+        libxinerama-dev \
+        libxrandr-dev \
+        libxxf86vm-dev \
+        libsdl2-dev \
+        libogg-dev \
+        libluajit-5.1-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz" \
+        | tar -xJ -C /opt; \
+    llvm_dir="$(find /opt -maxdepth 1 -type d \( -name "LLVM-*-Linux-X64" -o -name "clang+llvm-*" \) | head -n 1)"; \
+    test -n "$llvm_dir"; \
+    mv "$llvm_dir" "/opt/llvm-${LLVM_VERSION}"; \
+    "/opt/llvm-${LLVM_VERSION}/bin/clang" --version
+
+ENV PATH="/opt/llvm-${LLVM_VERSION}/bin:$PATH" \
+    HOME=/tmp/portemon-home \
+    PORTEMON_RUNTIME_IN_CONTAINER=1 \
+    SDL_VIDEODRIVER=offscreen \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    SDL_AUDIODRIVER=dummy \
+    ALSOFT_DRIVERS=null
+
+# The entrypoint only prepares the writable home (and docker client
+# config dir when redirected) and marks the bind-mounted checkout as a
+# safe git directory; the command itself always comes from the caller.
+RUN printf '%s\n' \
+        '#!/bin/sh' \
+        'mkdir -p "$HOME"' \
+        'if [ -n "${DOCKER_CONFIG:-}" ]; then mkdir -p "$DOCKER_CONFIG"; fi' \
+        'git config --global --add safe.directory "*" 2>/dev/null || true' \
+        'exec "$@"' \
+        > /usr/local/bin/portemon-runtime-entrypoint \
+    && chmod +x /usr/local/bin/portemon-runtime-entrypoint
+
+ENTRYPOINT ["/usr/local/bin/portemon-runtime-entrypoint"]
+CMD ["bash", "scripts/runtime.sh", "key"]

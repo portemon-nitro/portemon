@@ -3311,8 +3311,10 @@ class RuntimeScriptContractTest(unittest.TestCase):
             # receipt is computed over exactly the captured packager bytes.
             for relative in (
                 "scripts/runtime.sh",
+                "Containerfile.runtime",
                 "scripts/lib/runtime-inputs.sh",
                 "scripts/lib/runtime-build.sh",
+                "scripts/lib/runtime-container.sh",
                 "scripts/lib/runtime-gates.sh",
                 "scripts/lib/producer-inputs.sh",
                 "scripts/lib/runtime-pins.cmake",

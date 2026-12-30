@@ -109,6 +109,62 @@ function RomSourcePath.openReader(versionId)
   return openValidated(versionId, info.sha1, binding.path, zipEntry)
 end
 
+local function commandSucceeded(status)
+  return status == 0 or status == true
+end
+
+-- The canonical cartridge bytes for one version, read from the registered
+-- source file itself: the native verified source deliberately exposes no
+-- raw-byte accessor, so suites that must feed the importer a dropped file
+-- or parse the banner themselves read the same file openValidated opens.
+-- A zip source contributes its registered entry (or its sole .nds entry),
+-- extracted with python3's zipfile, which the repository scripts already
+-- require.
+---@param versionId string
+---@return string romBytes
+function RomSourcePath.readBytes(versionId)
+  local path = RomSourcePath.find()
+  local zipEntry = nil
+  if path == nil then
+    local CacheFs = require("libs.storage.src.CacheFs")
+    local RomBinding = require("romdump.src.source.RomBinding")
+    local binding, bindingErr = RomBinding.read(CacheFs.forVersion(versionId), versionId)
+    assert(binding ~= nil, "no registered source to read: " .. tostring(bindingErr and bindingErr.message))
+    assert(binding)
+    path = binding.path
+    if binding.kind == "zip" and type(binding.zipEntry) == "string" then
+      zipEntry = binding.zipEntry
+    end
+  end
+  assert(type(path) == "string", "registered source path is required")
+  local handle = assert(io.open(path, "rb"), "registered source must be readable: " .. path)
+  local header = handle:read(2)
+  handle:close()
+  if header ~= "PK" then
+    local file = assert(io.open(path, "rb"), "registered source must be readable: " .. path)
+    local bytes = assert(file:read("*a"))
+    file:close()
+    return bytes
+  end
+  local function shellQuote(value)
+    return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+  end
+  local script = "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); "
+    .. "n=sys.argv[2] or None; n=n or next(x for x in z.namelist() if x.lower().endswith('.nds')); "
+    .. "sys.stdout.buffer.write(z.read(n))"
+  local command = table.concat({
+    "python3 -c",
+    shellQuote(script),
+    shellQuote(path),
+    shellQuote(zipEntry or ""),
+    "2>/dev/null",
+  }, " ")
+  local pipe = assert(io.popen(command, "r"), "zip entry extraction could not start")
+  local bytes = pipe:read("*a") or ""
+  assert(commandSucceeded(pipe:close()), "zip entry extraction failed for " .. path)
+  return bytes
+end
+
 ---@return string|nil
 function RomSourcePath.find()
   local raw = _G.arg

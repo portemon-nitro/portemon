@@ -123,4 +123,29 @@ function BattleViewRoster.firstPerSide(view)
   return player, enemy
 end
 
+-- The acting battler's display name in a multi-actor decision, nil
+-- outside one: only then does the interaction menu name whose choice
+-- is being staged.
+---@param view table<string, unknown> internal semantic snapshot
+---@return string? acting battler display name, nil outside multi-actor decisions
+function BattleViewRoster.actingName(view)
+  local actor = view.actor --[[@as table<string, unknown>?]]
+  if type(actor) ~= "table" or type(actor.total) ~= "number" or actor.total <= 1 then
+    return nil
+  end
+  if type(view.battlers) == "table" then
+    for _, battler in ipairs(view.battlers) do
+      if
+        type(battler) == "table"
+        and battler.combatant == actor.combatant
+        and type(battler.name) == "string"
+        and battler.name ~= ""
+      then
+        return battler.name --[[@as string]]
+      end
+    end
+  end
+  return nil
+end
+
 return BattleViewRoster

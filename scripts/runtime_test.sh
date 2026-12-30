@@ -363,6 +363,7 @@ make_fixture_repo() {
   copy_required "scripts/lib/runtime-inputs.sh"
   copy_required "scripts/lib/love.sh"
   copy_required "scripts/packaging/pins.json"
+  copy_required "Containerfile.runtime"
   copy_required "scripts/packaging/stage_apple.sh"
   copy_required "runtime/CMakeLists.txt"
   copy_required "runtime/digest_config.h"
@@ -371,8 +372,8 @@ make_fixture_repo() {
   # the pins helper is data for CMake script mode on real builds.
   local helper
   for helper in scripts/lib/runtime-build.sh scripts/lib/runtime-gates.sh \
-    scripts/lib/runtime-release.sh scripts/lib/producer-inputs.sh \
-    scripts/lib/runtime-pins.cmake; do
+    scripts/lib/runtime-container.sh scripts/lib/runtime-release.sh \
+    scripts/lib/producer-inputs.sh scripts/lib/runtime-pins.cmake; do
     if [ -f "$REPO_ROOT/$helper" ]; then
       copy_required "$helper"
     fi
@@ -452,6 +453,7 @@ run_runtime() {
   local cwd="${RR_CWD:-$REPO}"
   RR_OUT="$(cd "$cwd" && env PATH="$STUBBIN:$ORIG_PATH" HOME="$HOME_DIR" \
     PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$REPO" \
+    PORTEMON_RUNTIME_CONTAINER="${PORTEMON_RUNTIME_CONTAINER:-off}" \
     bash "$REPO/scripts/runtime.sh" "$@" 2>"$errfile")"
   RR_CODE=$?
   RR_ERR="$(cat "$errfile" 2>/dev/null)"
@@ -463,6 +465,7 @@ run_runtime_in() {
   local errfile="$TDIR/stderr.txt"
   RR_OUT="$(cd "$repo" && env PATH="$STUBBIN:$ORIG_PATH" HOME="$HOME_DIR" \
     PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$repo" \
+    PORTEMON_RUNTIME_CONTAINER="${PORTEMON_RUNTIME_CONTAINER:-off}" \
     bash "$repo/scripts/runtime.sh" "$@" 2>"$errfile")"
   RR_CODE=$?
   RR_ERR="$(cat "$errfile" 2>/dev/null)"
@@ -799,6 +802,48 @@ make_release_root() {
   write_layout "$root" "$target" "$key" "$asset" "$LOVE_COMMIT_VALUE"
   write_receipt "$root" "$key" "$asset" "$LOVE_COMMIT_VALUE" "$target" "local" ""
   printf '%s\n' "$root"
+}
+
+# A recording podman stub: info/version probes succeed (unless
+# FAKE_PODMAN_PROBE_EXIT overrides), image inspect succeeds unless
+# FAKE_PODMAN_IMAGE_MISSING=1, build is a logged no-op, and run strips
+# the delegation flags and execs the container command in place with
+# PORTEMON_RUNTIME_IN_CONTAINER=1, simulating the container runtime.
+write_podman_stub() {
+  local stub="$STUBBIN/podman"
+  mkdir -p -- "$STUBBIN"
+  cat > "$stub" <<'PODMAN_STUB_EOF'
+#!/bin/sh
+log=${PORTEMON_TEST_TOOL_LOG:-/dev/null}
+printf 'podman\t%s\n' "$*" >> "$log"
+case "$1" in
+  info|version)
+    exit "${FAKE_PODMAN_PROBE_EXIT:-0}"
+    ;;
+  image)
+    if [ "${FAKE_PODMAN_IMAGE_MISSING:-}" = "1" ]; then exit 1; fi
+    exit 0
+    ;;
+  build)
+    exit 0
+    ;;
+  run)
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --rm) shift ;;
+        -v|-e|-w|--user|--security-opt) shift 2 ;;
+        --user=*) shift ;;
+        portemon-runtime-builder:*) shift; break ;;
+        *) break ;;
+      esac
+    done
+    PORTEMON_RUNTIME_IN_CONTAINER=1 exec "$@"
+    ;;
+esac
+exit 0
+PODMAN_STUB_EOF
+  chmod +x "$stub"
 }
 
 # ---------------------------------------------------------------------------
@@ -1980,8 +2025,13 @@ CHECK_STUB_EOF
 #!/usr/bin/env bash
 printf 'check-invariants\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
 CHECK_STUB_EOF
+  cat > "$REPO/scripts/lib/check-contract-versions.sh" <<'CHECK_STUB_EOF'
+#!/usr/bin/env bash
+printf 'check-contract-versions\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+CHECK_STUB_EOF
   chmod 755 "$REPO/scripts/lib/repo-setup.sh" "$REPO/scripts/lib/scope.sh" \
     "$REPO/scripts/lib/check-repository.sh" "$REPO/scripts/lib/check-invariants.sh" \
+    "$REPO/scripts/lib/check-contract-versions.sh" \
     || fail "cannot mark the lint seam stubs executable"
   local tool
   for tool in stylua lua-language-server; do
@@ -1999,6 +2049,7 @@ TOOL_STUB_EOF
     local errfile="$TDIR/lint-stderr.txt"
     LL_OUT="$(cd "$REPO" && env PATH="$STUBBIN:$ORIG_PATH" HOME="$HOME_DIR" \
       PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$REPO" \
+      PORTEMON_RUNTIME_CONTAINER=off \
       PORTEMON_TEST_TOOL_LOG="$native_log" PORTEMON_TEST_LINT_LOG="$lint_log" \
       bash "$REPO/scripts/lint.sh" --check 2>"$errfile")"
     LL_CODE=$?
@@ -2240,6 +2291,87 @@ EOF
   assert_eq "$(printf 'schema\t1\nrelease\tnone\n')" "$(cat "$REPO/runtime/canonical.tsv")"
 }
 
+test_container_delegation() {
+  setup_test_env "container-delegation"
+  make_fixture_repo no
+  write_clang_format_stub
+  write_podman_stub
+  init_fixture_git
+  printf 'BAD_FORMAT container bytes\n' > "$REPO/runtime/src/decoder.cpp"
+
+  # Forced on: format-changed delegates through the engine; the inner
+  # run formats via the clang-format stub and fails the bad candidate.
+  export PORTEMON_RUNTIME_CONTAINER=on
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a badly formatted candidate must fail through the container delegate"; fi
+  assert_log_contains "podman"
+  assert_log_contains "format-changed"
+  assert_log_contains "BAD_FORMAT container bytes"
+  unset PORTEMON_RUNTIME_CONTAINER
+
+  # A missing image is built before the delegated run.
+  export FAKE_PODMAN_IMAGE_MISSING=1
+  export PORTEMON_RUNTIME_CONTAINER=on
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a badly formatted candidate must fail after building the image"; fi
+  assert_log_contains "build"
+  assert_log_contains "run"
+  unset FAKE_PODMAN_IMAGE_MISSING PORTEMON_RUNTIME_CONTAINER
+
+  # Forced on with an unusable explicit engine refuses before delegating.
+  export PORTEMON_RUNTIME_CONTAINER=on
+  export PORTEMON_RUNTIME_CONTAINER_ENGINE=/nonexistent/podman
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a missing explicit engine must fail the container-required command"; fi
+  case "$RR_ERR" in
+    *"no usable container engine"*) ;;
+    *) fail "missing-engine failure must name the container requirement: $RR_ERR" ;;
+  esac
+  unset PORTEMON_RUNTIME_CONTAINER PORTEMON_RUNTIME_CONTAINER_ENGINE
+
+  # Forced off uses the host path: no engine invocation at all.
+  export PORTEMON_RUNTIME_CONTAINER=off
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a badly formatted candidate must fail on the host path"; fi
+  assert_log_contains "BAD_FORMAT container bytes"
+  if grep -q "podman" "$LOG"; then fail "host mode must not invoke the container engine"; fi
+  unset PORTEMON_RUNTIME_CONTAINER
+
+  # Already-in-container uses the host path regardless of mode.
+  export PORTEMON_RUNTIME_CONTAINER=on
+  export PORTEMON_RUNTIME_IN_CONTAINER=1
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a badly formatted candidate must fail inside the container"; fi
+  if grep -q "podman" "$LOG"; then fail "in-container runs must not delegate again"; fi
+  unset PORTEMON_RUNTIME_CONTAINER PORTEMON_RUNTIME_IN_CONTAINER
+
+  # A source build delegates through the container and publishes once,
+  # printing exactly the installation root.
+  setup_test_env "container-build"
+  if [ -z "$HOST_TARGET" ]; then skip_test "no runnable desktop host target on this platform"; fi
+  make_fixture_repo yes
+  write_podman_stub
+  local key asset local_root
+  key="$(build_key)"; asset="$(build_asset_key)"
+  export FAKE_PROBE_INPUT="$key" FAKE_PROBE_ASSET="$asset" FAKE_PROBE_LOVE="$LOVE_COMMIT_VALUE" FAKE_PROBE_TARGET="$HOST_TARGET"
+  export PORTEMON_RUNTIME_CONTAINER=on
+  reset_log
+  run_runtime build --target "$HOST_TARGET"
+  local_root="$REPO/tmp/runtime/install/$HOST_TARGET/$key"
+  assert_eq 0 "$RR_CODE" "a delegated source build must publish the installation: $RR_ERR"
+  assert_eq "$local_root" "$RR_OUT" "a delegated build prints exactly the installation root"
+  assert_file "$local_root/.portemon-runtime"
+  assert_log_contains "podman"
+  assert_log_contains "build --target"
+  assert_eq 1 "$(log_count 'runtime_build')" "the inner builder must run exactly once"
+  unset PORTEMON_RUNTIME_CONTAINER
+}
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
@@ -2267,7 +2399,8 @@ test_format_changed_staged_and_worktree_views
 test_format_all_checks_every_owned_file
 test_lint_wiring_skips_native_tools_for_lua_only_changes
 test_release_archive_and_pin_round_trip
-test_release_archive_and_pin_fail_closed"
+test_release_archive_and_pin_fail_closed
+test_container_delegation"
 
 main() {
   local pass=0 fail_count=0 skip_count=0

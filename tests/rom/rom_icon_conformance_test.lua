@@ -57,10 +57,18 @@ local function dropBytes(name, bytes)
   }
 end
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
 local function importBytes(versionId, bytes)
-  local importer = RomImporter.new({ expectedVersionId = versionId })
+  local importer = RomImporter.new({ producer = fixtureProducer(), expectedVersionId = versionId })
   importer:queueDroppedFile(dropBytes(versionId .. ".nds", bytes))
-  local thread = assert(importer._queued, "the real import worker must start").thread
   local deadline = love.timer.getTime() + 120
   while love.timer.getTime() < deadline do
     importer:update()
@@ -70,16 +78,12 @@ local function importBytes(versionId, bytes)
     love.timer.sleep(0.002)
   end
   Assert.equal(importer.state, "complete", "private import failed: " .. tostring(importer:status().error))
-  while thread:isRunning() and love.timer.getTime() < deadline do
-    importer:update()
-    love.timer.sleep(0.002)
-  end
-  Assert.isFalse(thread:isRunning(), "the import worker must exit before the next journey")
   local handed = importer:takeVerifiedSource()
   Assert.notNil(handed)
   Assert.equal(handed:sha1(), GameVersion.info(versionId).sha1)
   handed:release()
   Assert.isNil(importer:takeVerifiedSource())
+  importer:close()
   return importer
 end
 
@@ -98,17 +102,11 @@ end
 function T.verified_import_and_read_only_recovery_match_the_private_static_banner(_, versionId)
   Assert.equal(type(RomArchive.iconPath), "function", "the canonical managed sidecar path is required")
   Assert.equal(type(RomArchive.publishIcon), "function", "managed sidecar publication is required")
-  Assert.equal(type(RomArchive.readManagedIcon), "function", "verified read-only extraction is required")
   local RomIconRecovery = require("romdump.src.source.RomIconRecovery")
   Assert.equal(type(RomIconRecovery.start), "function", "the background recovery job is required")
   local info = GameVersion.info(versionId)
-  local reader, sourceOrError = RomSourcePath.openReader(versionId)
-  Assert.notNil(reader, "private source could not open: " .. tostring(sourceOrError))
-  assert(reader)
-  local source = assert(sourceOrError)
-  local romBytes = assert(source:read(0, source:size()))
-  source:release()
-  reader:close()
+  local romBytes = RomSourcePath.readBytes(versionId)
+  Assert.equal(#romBytes, info.expectedSize, "the registered source carries the canonical cartridge bytes")
   local expectedRgba = BannerIconFixture.expectedRgbaFromRom(romBytes)
 
   local canonical = RomArchive.path(info.sha1)
@@ -164,9 +162,12 @@ function T.verified_import_and_read_only_recovery_match_the_private_static_banne
 
     importBytes(versionId, romBytes)
     assertIconMatches()
-    local managed = assert(RomArchive.open(info.sha1))
-    Assert.equal(managed:sha1(), info.sha1, "the imported managed archive keeps the exact catalog identity")
-    managed:release()
+    local selection, selectionErr = RomArchive.sourceSelection(versionId)
+    Assert.notNil(selection, "the imported managed archive must be selectable: " .. tostring(selectionErr))
+    assert(selection)
+    Assert.equal(selection.kind, "managed_archive", "the queued import stages the managed archive")
+    Assert.equal(selection.romSha1, info.sha1, "the imported managed archive keeps the exact catalog identity")
+    Assert.equal(selection.relativePath, RomArchive.path(info.sha1), "the managed archive is the canonical path")
     local firstIcon = readIfPresent(icon)
     importBytes(versionId, romBytes)
     Assert.equal(readIfPresent(icon), firstIcon, "duplicate import reuses the one canonical PNG")
@@ -174,7 +175,7 @@ function T.verified_import_and_read_only_recovery_match_the_private_static_banne
     local sourceFingerprint = fileFingerprint(canonical)
 
     Assert.isTrue(love.filesystem.remove(icon), "missing-sidecar fixture setup failed")
-    local missingJob = assert(RomIconRecovery.start(versionId))
+    local missingJob = assert(RomIconRecovery.start(versionId, fixtureProducer()))
     local state, romSha1, png = waitRecovery(missingJob)
     Assert.equal(state, "ready")
     Assert.equal(romSha1, info.sha1)
@@ -193,7 +194,7 @@ function T.verified_import_and_read_only_recovery_match_the_private_static_banne
     assertIconMatches()
 
     Assert.isTrue(love.filesystem.write(icon, "CORRUPT-ICON"), "corrupt-sidecar fixture setup failed")
-    local corruptJob = assert(RomIconRecovery.start(versionId))
+    local corruptJob = assert(RomIconRecovery.start(versionId, fixtureProducer()))
     local corruptState, corruptSha1, corruptPng = waitRecovery(corruptJob)
     Assert.equal(corruptState, "ready")
     Assert.equal(corruptSha1, info.sha1)

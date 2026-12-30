@@ -16,7 +16,7 @@ if [ -z "$PORTEMON_RUNTIME_REPO_ROOT" ]; then
   PORTEMON_RUNTIME_REPO_ROOT="$(dirname -- "$_PORTEMON_RUNTIME_SCRIPT")/.."
 fi
 
-for _portemon_helper in runtime-inputs producer-inputs runtime-build runtime-gates; do
+for _portemon_helper in runtime-inputs producer-inputs runtime-build runtime-gates runtime-container; do
   _portemon_helper_file="$PORTEMON_RUNTIME_REPO_ROOT/scripts/lib/$_portemon_helper.sh"
   if [ -f "$_portemon_helper_file" ]; then
     # shellcheck disable=SC1090
@@ -758,6 +758,28 @@ _runtime_source_build() {
     _runtime_lock_release "$lockdir"
     return 0
   fi
+  if _runtime_container_applies "$target"; then
+    _runtime_lock_release "$lockdir"
+    local container_out="" container_code=0
+    container_out="$(_runtime_container_run build --target "$target")" || container_code=$?
+    if [ "$container_code" -ne 0 ]; then
+      printf 'containerized source build failed for target %s\n' "$target" >&2
+      return 1
+    fi
+    if ! _runtime_lock_acquire "$lockdir" 3600; then
+      return 1
+    fi
+    _runtime_local_status "$target" "$key" "$asset"
+    status=$?
+    if [ "$status" -eq 0 ]; then
+      _RESOLVED_ROOT="$local_root"
+      _runtime_lock_release "$lockdir"
+      return 0
+    fi
+    printf 'containerized source build did not publish a valid installation for target %s\n' "$target" >&2
+    _runtime_lock_release "$lockdir"
+    return 1
+  fi
   if ! command -v runtime_build >/dev/null 2>&1; then
     printf 'runtime source build helper is unavailable: scripts/lib/runtime-build.sh\n' >&2
     _runtime_lock_release "$lockdir"
@@ -1119,6 +1141,7 @@ _runtime_main() {
   if [ $# -gt 0 ]; then
     shift
   fi
+  local -a _runtime_orig_argv=("$command" "$@")
   trap '_runtime_release_all_locks' EXIT
   case "$command" in
     key)
@@ -1264,6 +1287,7 @@ _runtime_main() {
       fi
       ;;
     format-all)
+      if _runtime_container_applies ""; then _runtime_container_run "${_runtime_orig_argv[@]}"; return $?; fi
       if ! command -v runtime_format_all >/dev/null 2>&1; then printf 'native gate helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
       if [ $# -eq 1 ] && [ "$1" = "--check" ]; then
         runtime_format_all --check
@@ -1274,12 +1298,14 @@ _runtime_main() {
       fi
       ;;
     check)
+      if _runtime_container_applies ""; then _runtime_container_run "${_runtime_orig_argv[@]}"; return $?; fi
       if [ $# -ne 0 ]; then _runtime_usage_error "check takes no arguments"; return 2; fi
       if ! command -v runtime_check >/dev/null 2>&1; then printf 'native check helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
       runtime_check
       return $?
       ;;
     test)
+      if _runtime_container_applies ""; then _runtime_container_run "${_runtime_orig_argv[@]}"; return $?; fi
       local sanitizers="" thread_sanitizers=""
       while [ $# -gt 0 ]; do
         case "$1" in
@@ -1305,6 +1331,7 @@ _runtime_main() {
       return $?
       ;;
     fuzz)
+      if _runtime_container_applies ""; then _runtime_container_run "${_runtime_orig_argv[@]}"; return $?; fi
       if ! command -v runtime_fuzz >/dev/null 2>&1; then printf 'native fuzz helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
       if [ $# -gt 1 ]; then _runtime_usage_error "usage: fuzz [SECONDS]"; return 2; fi
       runtime_fuzz "$@"

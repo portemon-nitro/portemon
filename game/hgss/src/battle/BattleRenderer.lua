@@ -6001,6 +6001,12 @@ local function drawInteraction(resources, view, content, placement)
   local objects = {}
   if inputMode then
     local function drawOverlay()
+      -- Multi-actor turns name the acting battler above the menu so staged
+      -- choices are never mistaken for the previous entry's selection.
+      local acting = BattleViewRoster.actingName(view)
+      if acting ~= nil then
+        drawRoleText(text, "menu", fitLabel(text, acting, 44, "menu"), 128, 8)
+      end
       drawControls(resources, menuView, layout, regions)
       -- The contest command surface carries its frozen held facts at
       -- the source anchors (BattleInput_CreateMainMenuObject for the

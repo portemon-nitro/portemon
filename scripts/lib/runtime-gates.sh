@@ -63,11 +63,11 @@ _runtime_gate_relevant_path() {
   case "$path" in
     runtime/tests/*|runtime/.clang-format|runtime/.clang-tidy|runtime/api.lua|runtime/AGENTS.md)
       return 0 ;;
-    AGENTS.md|tests/AGENTS.md|Containerfile)
+    AGENTS.md|tests/AGENTS.md|Containerfile|Containerfile.runtime)
       return 0 ;;
     scripts/runtime.sh|scripts/runtime_test.sh|scripts/lint.sh|scripts/run.bat|scripts/pack_love.py|scripts/test_packaging.py|scripts/build_linux.sh|scripts/build_macos.sh|scripts/build_ios.sh|scripts/build_android.sh|scripts/build_windows.ps1)
       return 0 ;;
-    scripts/lib/runtime-gates.sh|scripts/lib/runtime-inputs.sh|scripts/lib/runtime-build.sh|scripts/lib/runtime-release.sh|scripts/lib/runtime-pins.cmake|scripts/lib/producer-inputs.sh|scripts/lib/love.sh|scripts/lib/repo-setup.sh|scripts/lib/scope.sh|scripts/hooks/pre-commit)
+    scripts/lib/runtime-gates.sh|scripts/lib/runtime-inputs.sh|scripts/lib/runtime-build.sh|scripts/lib/runtime-container.sh|scripts/lib/runtime-release.sh|scripts/lib/runtime-pins.cmake|scripts/lib/producer-inputs.sh|scripts/lib/love.sh|scripts/lib/repo-setup.sh|scripts/lib/scope.sh|scripts/hooks/pre-commit)
       return 0 ;;
     scripts/packaging/producer-roots.txt|scripts/packaging/producer_inputs.py|scripts/packaging/stage_apple.sh|scripts/packaging/runtime-probe/*|scripts/packaging/runtime-host-test/*)
       return 0 ;;
@@ -307,6 +307,17 @@ runtime_format_changed() {
   if [ "$has_worktree" -eq 0 ] && [ "$has_staged" -eq 0 ]; then
     rm -rf -- "$tmpdir"
     return 0
+  fi
+  # Dev-machine delegation once work exists, mirroring the formatter
+  # requirement below: a changeless invocation never needs an engine.
+  if command -v _runtime_container_applies >/dev/null 2>&1 && _runtime_container_applies ""; then
+    rm -rf -- "$tmpdir"
+    if [ -n "$check" ]; then
+      _runtime_container_run format-changed --check
+    else
+      _runtime_container_run format-changed
+    fi
+    return $?
   fi
   if ! _runtime_gate_require_format_tool; then
     rm -rf -- "$tmpdir"
