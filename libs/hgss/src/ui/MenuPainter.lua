@@ -1,10 +1,15 @@
 -- Shared painter backend for resolved menu plans at the HGSS owner:
 -- fill dispatch (color + rect) is identical for every migrated screen,
--- while image/text/custom drawing stays with the screen's skin callbacks
+-- while text/custom drawing stays with the screen's skin callbacks
 -- (font metrics, palettes, icon providers, generated frame lookup).
+-- Without an explicit image callback the painter draws authentic
+-- committed prepared visuals through the bundle bridge; explicit image
+-- adapters keep their exact legacy payload contract.
 -- Screens build the painter once per draw from their adapters instead of
 -- re-deriving the same op dispatch; the skin variation that is real
 -- (item icons vs generated visuals, palette roles) stays in the callbacks.
+
+local MenuVisualBundle = require("libs.hgss.src.ui.MenuVisualBundle")
 
 ---@class MenuPainter.Adapters
 ---@field image (fun(visual: unknown, anchor: MenuSurface.Anchor))?
@@ -42,6 +47,18 @@ function MenuPainter.new(graphics, adapters)
       )
     end
     painter.image = imageOp
+  else
+    ---@param op MenuSurface.Op
+    local function defaultImageOp(op)
+      local anchor = assert(op.anchor, "menu image ops carry their anchor")
+      MenuVisualBundle.drawPrepared(
+        graphics,
+        assert(op.visual, "menu image ops carry their visual"),
+        anchor.x,
+        anchor.y
+      )
+    end
+    painter.image = defaultImageOp
   end
   if adapters.text ~= nil then
     local drawText = assert(adapters.text, "menu painter requires its text adapter")
