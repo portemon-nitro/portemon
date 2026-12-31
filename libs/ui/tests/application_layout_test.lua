@@ -647,4 +647,100 @@ function T.tests.geometry_names_no_transition_coverage_and_no_settled_background
   Assert.isNil(untyped.backgroundColor, "geometry carries no settled background color")
 end
 
+-- The fractional pair spends one shared magnification of the combined
+-- envelope, centered in the primary usable bounds: side by side the
+-- lower pane starts where the upper ends, stacked the upper ends where
+-- the lower starts, and neither placement carries integer-lane fields.
+function T.tests.fractional_pair_centers_one_shared_scale_in_the_usable_bounds()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local wide = layoutContext(measure(singleSurface(1000, 300), 1000, 300), "wide")
+  local side = assert(policy.fractionalPair(wide, upperNative, lowerNative, true), "a wide host fits the pair")
+  local sideUpper = assert(side.placements["upper"], "the upper pane places")
+  local sideLower = assert(side.placements["lower"], "the lower pane places")
+  Assert.deepEqual(side.frames, {}, "a fractional pair carries no frame")
+  Assert.near(sideUpper.scale, 300 / 192, 1e-9, "the height limits the shared scale")
+  Assert.near(sideLower.scale, sideUpper.scale, 1e-9, "both panes share one scale")
+  Assert.deepEqual(
+    sideUpper.frame,
+    { x = 100, y = 0, width = 400, height = 300 },
+    "the envelope centers horizontally in the usable bounds"
+  )
+  Assert.deepEqual(sideUpper.origin, { x = 100, y = 0 }, "the upper origin is its frame origin")
+  Assert.deepEqual(
+    sideLower.frame,
+    { x = 500, y = 0, width = 400, height = 300 },
+    "the lower pane starts where the upper ends"
+  )
+  Assert.deepEqual(sideLower.origin, { x = 500, y = 0 }, "the lower origin is its frame origin")
+  Assert.equal(sideUpper.logicalWidth, 256, "the upper pane keeps its logical width")
+  Assert.equal(sideUpper.logicalHeight, 192, "the upper pane keeps its logical height")
+  Assert.equal(sideLower.logicalWidth, 256, "the lower pane keeps its logical width")
+  Assert.equal(sideLower.logicalHeight, 192, "the lower pane keeps its logical height")
+  local tall = layoutContext(measure(singleSurface(300, 1000), 300, 1000), "tall")
+  local stacked = assert(policy.fractionalPair(tall, upperNative, lowerNative, false), "a tall host fits the pair")
+  local stackUpper = assert(stacked.placements["upper"], "the upper pane places")
+  local stackLower = assert(stacked.placements["lower"], "the lower pane places")
+  Assert.deepEqual(stacked.frames, {}, "a stacked fractional pair carries no frame")
+  Assert.near(stackUpper.scale, 300 / 256, 1e-9, "the width limits the shared scale")
+  Assert.deepEqual(
+    stackUpper.frame,
+    { x = 0, y = 275, width = 300, height = 225 },
+    "the envelope centers vertically in the usable bounds"
+  )
+  Assert.deepEqual(stackUpper.origin, { x = 0, y = 275 }, "the upper origin is its frame origin")
+  Assert.deepEqual(
+    stackLower.frame,
+    { x = 0, y = 500, width = 300, height = 225 },
+    "the lower pane starts where the upper ends"
+  )
+  Assert.deepEqual(stackLower.origin, { x = 0, y = 500 }, "the lower origin is its frame origin")
+end
+
+function T.tests.fractional_pair_fits_the_usable_bounds_left_by_reservations()
+  local policy = sharedPolicy()
+  local topology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 1000, height = 300 },
+    role = "world",
+    touch = false,
+    occupiedRegions = { { x = 0, y = 200, width = 1000, height = 100 } },
+  })
+  local context = layoutContext(measure(topology, 1000, 300), "wide")
+  local geometry = assert(
+    policy.fractionalPair(
+      context,
+      { id = "upper", width = 256, height = 192 },
+      { id = "lower", width = 256, height = 192 },
+      true
+    ),
+    "the free region fits the pair"
+  )
+  local upper = assert(geometry.placements["upper"], "the upper pane places")
+  Assert.near(upper.scale, 200 / 192, 1e-9, "the reservation shrinks the fitting region")
+  Assert.isTrue(upper.frame.y + upper.frame.height <= 200, "the pair stays clear of the reservation")
+end
+
+function T.tests.fractional_pair_returns_nil_without_usable_space()
+  local policy = sharedPolicy()
+  local topology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 100, height = 100 },
+    role = "world",
+    touch = false,
+    occupiedRegions = { { x = 0, y = 0, width = 100, height = 100 } },
+  })
+  local context = layoutContext(measure(topology, 100, 100), "wide")
+  Assert.isNil(
+    policy.fractionalPair(
+      context,
+      { id = "upper", width = 256, height = 192 },
+      { id = "lower", width = 256, height = 192 },
+      true
+    ),
+    "a fully occupied surface leaves no pair to place"
+  )
+end
+
 return T

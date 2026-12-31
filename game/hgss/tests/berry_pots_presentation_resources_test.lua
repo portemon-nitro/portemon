@@ -11,6 +11,8 @@ local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
 local BerryPotsPresentationResources = require("game.hgss.src.berrypots.BerryPotsPresentationResources")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
+local PreparedMenuText = require("libs.hgss.src.ui.PreparedMenuText")
 
 local T = {
   metadata = {
@@ -472,10 +474,10 @@ local function assertStrictAssets(assets, label)
   Assert.equal(type(visuals.plants), "table", label .. " carries the selected plant groups")
   local texts = assets.texts
   Assert.equal(type(texts), "table", label .. " carries the prepared text view")
-  Assert.notNil(texts.roles and texts.roles.idle, label .. " prepares the idle role")
-  Assert.notNil(texts.rows and texts.rows.exit, label .. " prepares the row labels")
-  Assert.equal(type(texts.combos), "table", label .. " carries the prepared combos")
-  Assert.notNil(texts.closeLabel, label .. " prepares the close label")
+  Assert.equal(type(texts.get), "function", label .. " carries a prepared text view")
+  Assert.notNil(texts:get("roles", "idle"), label .. " prepares the idle role")
+  Assert.notNil(texts:get("rows", "exit"), label .. " prepares the row labels")
+  Assert.notNil(texts:get("rows", "close"), label .. " prepares the close label")
   Assert.equal(type(assets.renderer), "table", label .. " carries its stable renderer")
   Assert.equal(type(assets.renderer.drawPair), "function", label .. " renderer draws the pair")
   Assert.equal(type(assets.renderer.release), "function", label .. " renderer releases once")
@@ -626,9 +628,11 @@ function T.tests.prepared_selection_drives_the_leaf_and_warm_species_survive()
   }
   local again = commitReady(lease:prepare(projection(), budget(0)), "the equivalent projection")
   Assert.isTrue(again == warmAssets, "an equivalent preparation reuses the committed assets record")
+  Assert.isTrue(again.texts == warmAssets.texts, "an equivalent preparation reuses the committed text view")
   Assert.isTrue(
-    again.texts.roles == warmAssets.texts.roles and again.texts.rows == warmAssets.texts.rows,
-    "an equivalent preparation reuses the committed text buckets"
+    again.texts:get("roles", "idle") == warmAssets.texts:get("roles", "idle")
+      and again.texts:get("rows", "exit") == warmAssets.texts:get("rows", "exit"),
+    "an equivalent preparation reuses the committed text lines"
   )
   Assert.isTrue(again.visuals == warmAssets.visuals, "an equivalent selection reuses the committed tree")
   Assert.isTrue(again.renderer == renderer, "an equivalent selection keeps the renderer")
@@ -646,16 +650,25 @@ function T.tests.prepared_selection_drives_the_leaf_and_warm_species_survive()
   )
   Assert.isTrue(yielded.visuals == warmAssets.visuals, "a text-only change reuses the visual tree")
   Assert.isTrue(yielded ~= warmAssets, "a text-only change publishes a fresh assets record")
+  Assert.isTrue(yielded.texts ~= warmAssets.texts, "a text-only change publishes a new text view")
   Assert.isTrue(
-    yielded.texts.roles == warmAssets.texts.roles and yielded.texts.rows == warmAssets.texts.rows,
-    "a text-only change reuses the untouched text buckets"
-  )
-  Assert.isTrue(
-    yielded.texts.combos ~= warmAssets.texts.combos,
-    "a text-only change copies only the written combo bucket"
+    yielded.texts:get("roles", "idle") == warmAssets.texts:get("roles", "idle")
+      and yielded.texts:get("rows", "exit") == warmAssets.texts:get("rows", "exit"),
+    "a text-only change reuses the untouched text lines"
   )
   Assert.equal(totalOf(state.requests), snapshot.requests, "a text-only change enrolls no image")
-  Assert.notNil(yielded.texts.combos["hasBerries|" .. ALPHA .. "|3"], "the new yield combo is prepared")
+  Assert.notNil(
+    yielded.texts:get(
+      BerryPotsTextContract.COMBO_BUCKET,
+      PreparedMenuText.key("hasBerries", ALPHA, 3)
+    ),
+    "the new yield combo is prepared"
+  )
+  Assert.equal(
+    BerryPotsTextContract.comboKeyFor("hasBerries", { berryKey = ALPHA, yield = 3, mulchKey = false }),
+    PreparedMenuText.key("hasBerries", ALPHA, 3),
+    "the shared contract builds the same dynamic combo key"
+  )
   Assert.isTrue(harness.text1.prepareCalls > snapshot.prepares, "the new combo lines are prepared once")
   Assert.equal(harness.text4.lineWidthCalls, snapshot.lineWidth, "row labels stay cached through a combo change")
 
@@ -768,6 +781,14 @@ function T.tests.staged_failures_preserve_committed_visuals_and_retry_succeeds()
   )
   Assert.equal(state.releases[betaGrowing] or 0, 1, "the staged beta lease returns after the text failure")
   drawLeaf(committedTop, harness.graphics, 0, 0)
+  Assert.notNil(
+    alphaAssets.texts:get("roles", "idle"),
+    "a failed text preparation leaves the committed text view intact"
+  )
+  Assert.isNil(
+    alphaAssets.texts:get("combos", PreparedMenuText.key("planted", BETA)),
+    "a failed text preparation publishes none of its staged combos"
+  )
   harness.text1.failPrepare = false
 
   local betaAssets = commitReady(lease:prepare(projection({ entry(BETA) }), budget(128)), "the beta retry")
@@ -883,7 +904,7 @@ function T.tests.renderer_strictness_static_clips_and_offsets()
   local missingText = Assert.throws(function()
     local view = viewWith(pot())
     view.messageRole = "planted"
-    view.messageKey = "planted|" .. BETA
+    view.messageKey = PreparedMenuText.key("planted", BETA)
     view.messageWide = true
     drawWith(view)
   end, "a missing keyed message fails loudly instead of using a plain role")
@@ -1049,10 +1070,9 @@ function T.tests.warm_many_species_steady_state_reuses_records()
     Assert.isTrue(again == lastAssets, "a warm steady poll reuses the committed assets record")
     Assert.isTrue(again.texts == lastAssets.texts, "a warm steady poll reuses the committed text view")
     Assert.isTrue(
-      again.texts.roles == lastAssets.texts.roles
-        and again.texts.rows == lastAssets.texts.rows
-        and again.texts.combos == lastAssets.texts.combos,
-      "a warm steady poll reuses every text bucket"
+      again.texts:get("roles", "idle") == lastAssets.texts:get("roles", "idle")
+        and again.texts:get("rows", "exit") == lastAssets.texts:get("rows", "exit"),
+      "a warm steady poll reuses the committed text lines"
     )
     Assert.equal(totalOf(state.requests), snapshot.requests, "a warm steady poll enrolls nothing")
     Assert.equal(totalOf(state.acquires), snapshot.acquires, "a warm steady poll acquires nothing")

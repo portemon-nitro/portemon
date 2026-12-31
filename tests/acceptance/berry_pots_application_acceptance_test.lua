@@ -366,7 +366,7 @@ function T.tests.the_registered_shortcuts_open_without_a_menu_and_restore_the_fi
     )
     Assert.notNil(committed.assets.visuals.common.soil, "the route selects the soil clip through the bundle")
     Assert.equal(type(committed.assets.visuals.plants), "table", "the route carries the plant groups")
-    Assert.notNil(committed.assets.texts and committed.assets.texts.roles.idle, "the route prepares its text")
+    Assert.notNil(committed.assets.texts and committed.assets.texts:get("roles", "idle"), "the route prepares its text")
     Assert.isNil(committed.assets.images, "the route publishes no raw image map")
     Assert.isNil(committed.assets.prepared, "the route publishes no prepared record map")
     Assert.isNil(committed.assets.manifest, "the route publishes no manifest")

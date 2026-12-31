@@ -62,44 +62,62 @@ end
 
 BerryPotsCache.paths = BerryPotsCache.referencedPaths
 
-local COMMON_CLIPS = {
-  cancel = true,
-  cancelPressed = true,
-  cursorShort = true,
-  cursorTall = true,
-  soil = true,
-  seed = true,
-  sprout = true,
-  growthEffect = true,
-  canRest = true,
-  canPour = true,
+-- The one ordered role catalogue: validation consumes the sets
+-- derived from these lists below, and presentation consumers read
+-- the lists themselves, so the roles live in exactly one place.
+BerryPotsCache.COMMON_CLIP_ROLES = {
+  "cancel",
+  "cancelPressed",
+  "soil",
+  "seed",
+  "sprout",
+  "growthEffect",
+  "canRest",
+  "canPour",
+  "cursorTall",
+  "cursorShort",
 }
-local PLANT_STAGES = { growing = true, bloom = true, ripe = true }
-local MESSAGE_ROLES = {
-  close = true,
-  exit = true,
-  water = true,
-  plant = true,
-  fertilize = true,
-  take = true,
-  idle = true,
-  noBerries = true,
-  noFertilizer = true,
-  wateringHelp = true,
-  softSoil = true,
-  mulchLaid = true,
-  planted = true,
-  sprouted = true,
-  growing = true,
-  bloom = true,
-  hasBerries = true,
-  mulchScattered = true,
-  berryPlanted = true,
-  watered = true,
-  picked = true,
-  putAway = true,
-  bagFull = true,
+BerryPotsCache.PLANT_STAGE_ROLES = { "growing", "bloom", "ripe" }
+BerryPotsCache.MESSAGE_ROLES = {
+  "close",
+  "exit",
+  "water",
+  "plant",
+  "fertilize",
+  "take",
+  "idle",
+  "noBerries",
+  "noFertilizer",
+  "wateringHelp",
+  "softSoil",
+  "mulchLaid",
+  "planted",
+  "sprouted",
+  "growing",
+  "bloom",
+  "hasBerries",
+  "mulchScattered",
+  "berryPlanted",
+  "watered",
+  "picked",
+  "putAway",
+  "bagFull",
 }
+
+---@param roles string[]
+---@return table<string, boolean>
+local function roleSet(roles)
+  local set = {}
+  for _, role in ipairs(roles) do
+    set[role] = true
+  end
+  return set
+end
+
+local COMMON_CLIPS = roleSet(BerryPotsCache.COMMON_CLIP_ROLES)
+local PLANT_STAGES = roleSet(BerryPotsCache.PLANT_STAGE_ROLES)
+local MESSAGE_ROLE_SET = roleSet(BerryPotsCache.MESSAGE_ROLES)
+BerryPotsCache.MESSAGE_ROLE_SET = MESSAGE_ROLE_SET
 local INK_ROLES = { status = true, close = true, listNormal = true, listSelected = true }
 local PLAYBACKS = { once = true, loop = true, static = true }
 local BERRY_COUNT = 64
@@ -373,10 +391,10 @@ function BerryPotsCache.validateManifest(manifest)
   end
 
   local messages = root.messages
-  if type(messages) ~= "table" or not hasExactKeys(messages, MESSAGE_ROLES) then
+  if type(messages) ~= "table" or not hasExactKeys(messages, MESSAGE_ROLE_SET) then
     return false, "berry pots messages are incomplete"
   end
-  for role in pairs(MESSAGE_ROLES) do
+  for _, role in ipairs(BerryPotsCache.MESSAGE_ROLES) do
     if not isMessageTokens(messages[role]) then
       return false, "berry pots message is malformed: " .. role
     end

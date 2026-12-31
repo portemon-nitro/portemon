@@ -10,8 +10,10 @@
 -- sixty-first poll); disposal before that commits nothing.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local MenuInput = require("libs.ui.src.MenuInput")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
+local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
 
 ---@class BerryPotsScreenState
 ---@field _pots table<string, unknown> borrowed live BerryPots domain
@@ -28,6 +30,9 @@ local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 ---@field _interaction MenuInteraction per-open capture and command owner
 ---@field _commands table<string, unknown> the one executable command binding
 ---@field _assets table<string, unknown>? committed ready bundle
+---@field _cachedPlan table<string, unknown>? published host plan retained for reuse
+---@field _cachedPlanKey string? plan-relevant key behind the retained plan
+---@field _cachedMeasurementKey string? measurement signature behind the retained plan
 ---@field _publishedStatus table<string, unknown>? last coherent published parent snapshot
 ---@field _initialEntered boolean true once the one initial entry catch-up has run
 ---@field _blocked boolean true while a changed projection awaits its ready bundle
@@ -45,7 +50,6 @@ local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 ---@field _cursorFrozen boolean true while watering pauses the cursor clock
 ---@field _cursorVisible boolean
 ---@field _animElapsed integer ticks the ambient clip clocks have run
----@field _effectElapsed integer ticks the growth-effect sprite clock has run
 ---@field _animFrozen boolean true while a menu holds the clip clocks
 ---@field _visible table[] per-pot visible projection (stage lags during growth tasks)
 ---@field _logical table[] per-pot live domain snapshots
@@ -57,7 +61,6 @@ local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 ---@field _messageWide boolean whether the wide status window stands
 ---@field _contextRows string[]? offered context rows in source order
 ---@field _focusedRow integer zero-based focused context row
----@field _feedback { row: integer, ticks: integer }? latched context confirmation
 ---@field _waitTicks integer polls spent in the current message wait
 ---@field _waitReturn string? completed-wait outcome marker ("watered" refreshes the cursor)
 ---@field _waterStage string? restIn, dwell, transit, arrive, or restOut
@@ -199,6 +202,9 @@ function BerryPotsScreenState.new(opts)
     _interaction = nil,
     _commands = nil,
     _assets = nil,
+    _cachedPlan = nil,
+    _cachedPlanKey = nil,
+    _cachedMeasurementKey = nil,
     _publishedStatus = nil,
     _initialEntered = false,
     _blocked = false,
@@ -216,7 +222,6 @@ function BerryPotsScreenState.new(opts)
     _cursorFrozen = false,
     _cursorVisible = true,
     _animElapsed = 0,
-    _effectElapsed = 0,
     _animFrozen = false,
     _visible = {},
     _logical = {},
@@ -228,7 +233,6 @@ function BerryPotsScreenState.new(opts)
     _messageWide = false,
     _contextRows = nil,
     _focusedRow = 0,
-    _feedback = nil,
     _waitTicks = 0,
     _waitReturn = nil,
     _waterStage = nil,
@@ -260,31 +264,60 @@ function BerryPotsScreenState.new(opts)
   self._cursorStage = self._logical[1].stage
 
   -- One executable command set shared by plan admission, touch
-  -- capture, and keyboard dispatch.
-  local function validateNoAction() end
-  local function executePot(action)
-    self:_executePotTouch(action.index)
+  -- capture, and keyboard dispatch. Payloads are exact: kind plus
+  -- the indexed field where the kind carries one, nothing else.
+  local function validateIndexedAction(action, kind, maximum)
+    assert(type(action) == "table", "pot command " .. kind .. " needs its action record")
+    local count = 0
+    for key in pairs(action) do
+      count = count + 1
+      assert(key == "kind" or key == "index", "pot command " .. kind .. " names unknown field " .. tostring(key))
+    end
+    assert(count == 2, "pot command " .. kind .. " carries exactly kind and index")
+    assert(action.kind == kind, "pot command " .. kind .. " names its kind")
+    assert(
+      type(action.index) == "number" and action.index % 1 == 0 and action.index >= 0 and action.index <= maximum,
+      "pot command " .. kind .. " index is out of range: " .. tostring(action.index)
+    )
+  end
+  local function validateCloseAction(action)
+    assert(type(action) == "table", "pot command close needs its action record")
+    local count = 0
+    for key in pairs(action) do
+      count = count + 1
+      assert(key == "kind", "pot command close names unknown field " .. tostring(key))
+    end
+    assert(count == 1 and action.kind == "close", "pot command close carries exactly its kind")
+  end
+  local function validatePot(action)
+    validateIndexedAction(action, "pot", 3)
+  end
+  local function validateRow(action)
+    validateIndexedAction(action, "row", 2)
+  end
+  local function executePot(action, origin)
+    self:_executePotTouch(action.index, origin)
   end
   local function executeClose()
     self:_executeCloseTouch()
   end
-  local function executeRow(action)
-    self:_executeRowTouch(action.index)
+  local function executeRow(action, origin)
+    self:_executeRowTouch(action.index, origin)
   end
   local commands = {
     pot = {
       gestures = { activateOnDown = true },
-      validate = validateNoAction,
+      validate = validatePot,
       execute = executePot,
     },
     close = {
       gestures = { activateOnDown = true },
-      validate = validateNoAction,
+      validate = validateCloseAction,
       execute = executeClose,
     },
     row = {
       gestures = { activateOnDown = true },
-      validate = validateNoAction,
+      validate = validateRow,
       execute = executeRow,
     },
   }
@@ -426,6 +459,7 @@ function BerryPotsScreenState:_failWith(cause)
   -- diagnostic instead of replacing or losing it.
   local combined = tostring(cause)
   self._publishedStatus = nil
+  self:_clearCachedPlan()
   self._blocked = false
   self._phase = "failed"
   self._assets = nil
@@ -512,30 +546,6 @@ local function contextRowsFor(pot)
   return { "water", "exit" }
 end
 
--- The prepared-message combo key for an explicit message, or nil for
--- plain roles.
----@param role string
----@param pot table<string, unknown>
----@return string? key
-local function comboKeyFor(role, pot)
-  if role == "hasBerries" or role == "picked" then
-    return role .. "|" .. tostring(pot.berryKey) .. "|" .. tostring(pot.yield)
-  elseif role == "mulchLaid" or role == "mulchScattered" then
-    return role .. "|" .. tostring(pot.mulchKey)
-  elseif
-    role == "planted"
-    or role == "sprouted"
-    or role == "growing"
-    or role == "bloom"
-    or role == "berryPlanted"
-    or role == "putAway"
-    or role == "bagFull"
-  then
-    return role .. "|" .. tostring(pot.berryKey)
-  end
-  return nil
-end
-
 -- Whether any growth task currently runs.
 ---@return boolean
 function BerryPotsScreenState:_anyGrowthTask()
@@ -543,6 +553,66 @@ function BerryPotsScreenState:_anyGrowthTask()
     return true
   end
   return false
+end
+
+-- Keeps the interaction focus on the pot the touch just selected.
+---@param index integer
+function BerryPotsScreenState:_syncPotFocus(index)
+  self._interaction:setFocus("pot" .. index)
+end
+
+-- Keeps the interaction focus on the row the touch just confirmed.
+---@param index integer
+function BerryPotsScreenState:_syncRowFocus(index)
+  self._interaction:setFocus("row" .. index)
+end
+
+-- Moves the pot selection along the published focus graph (wrap
+-- neighbors), falling back to the same wrap arithmetic only while
+-- no focus is published yet; publication re-syncs the focus.
+---@param direction string "left" or "right"
+---@return boolean moved
+function BerryPotsScreenState:_movePotFocus(direction)
+  if self._interaction:focusId() == nil then
+    if direction == "left" then
+      self._selectedIndex = (self._selectedIndex + 3) % 4
+    else
+      self._selectedIndex = (self._selectedIndex + 1) % 4
+    end
+    return true
+  end
+  local outcome = self._interaction:focusChange(direction)
+  local index = outcome.id ~= nil and tonumber((outcome.id:match("^pot(%d+)$"))) or nil
+  assert(
+    index ~= nil and index % 1 == 0 and index >= 0 and index <= 3,
+    "pot focus movement names a pot control: " .. tostring(outcome.id)
+  )
+  self._selectedIndex = index --[[@as integer]]
+  return outcome.moved
+end
+
+-- Moves the context focus along the published focus graph (wrap
+-- neighbors), with the same unpublished-focus fallback as the pots.
+---@param direction string "up" or "down"
+---@return boolean moved
+function BerryPotsScreenState:_moveRowFocus(direction)
+  local rows = assert(self._contextRows, "row focus moves over the open menu")
+  if self._interaction:focusId() == nil then
+    if direction == "up" then
+      self._focusedRow = (self._focusedRow + #rows - 1) % #rows
+    else
+      self._focusedRow = (self._focusedRow + 1) % #rows
+    end
+    return true
+  end
+  local outcome = self._interaction:focusChange(direction)
+  local index = outcome.id ~= nil and tonumber((outcome.id:match("^row(%d+)$"))) or nil
+  assert(
+    index ~= nil and index % 1 == 0 and index >= 0,
+    "row focus movement names a row control: " .. tostring(outcome.id)
+  )
+  self._focusedRow = index --[[@as integer]]
+  return outcome.moved
 end
 
 -- Re-aims the selection cursor at the logical stage of the selected
@@ -559,7 +629,7 @@ function BerryPotsScreenState:_openContext()
   self._contextRows = contextRowsFor(pot)
   self._focusedRow = 0
   self._messageRole = contextRoleFor(pot)
-  self._messageKey = comboKeyFor(self._messageRole, pot)
+  self._messageKey = BerryPotsTextContract.comboKeyFor(self._messageRole, pot)
   self._messageWide = true
   self._animFrozen = true
   self._cursorFrozen = true
@@ -572,7 +642,7 @@ end
 ---@param keepMessage boolean?
 function BerryPotsScreenState:_returnToIdle(refreshCursor, keepMessage)
   self._contextRows = nil
-  self._feedback = nil
+  self._interaction:cancelFeedback()
   self._returnPending = nil
   if not keepMessage then
     self._messageRole = "idle"
@@ -584,7 +654,9 @@ function BerryPotsScreenState:_returnToIdle(refreshCursor, keepMessage)
   if refreshCursor then
     self:_refreshCursor()
   end
-  self._phase = self:_anyGrowthTask() and "growth" or "idle"
+  -- Internal input stays idle while growth tasks run; the view
+  -- derives the growth phase from the active tasks.
+  self._phase = "idle"
 end
 
 -- Begins the exit fade toward the close result or the Bag excursion.
@@ -601,7 +673,7 @@ end
 ---@param pot table<string, unknown>?
 function BerryPotsScreenState:_beginWait(role, pot)
   self._messageRole = role
-  self._messageKey = pot ~= nil and comboKeyFor(role, pot) or nil
+  self._messageKey = pot ~= nil and BerryPotsTextContract.comboKeyFor(role, pot) or nil
   self._messageWide = true
   self._waitTicks = 0
   self._phase = "wait"
@@ -651,6 +723,14 @@ function BerryPotsScreenState:_view()
       messageWide = false
     end
   end
+  local feedbackRow, feedbackTicks = nil, 0
+  if self._interaction ~= nil then
+    local sample = self._interaction:sampleFeedback(self._tick)
+    if sample ~= nil and type(sample.payload) == "table" then
+      feedbackRow = sample.payload.row
+      feedbackTicks = sample.elapsed
+    end
+  end
   local flights = {}
   if self._harvest ~= nil then
     for _, flight in ipairs(self._harvest.flights) do
@@ -671,8 +751,8 @@ function BerryPotsScreenState:_view()
     cursorElapsed = self._cursorElapsed,
     contextRows = self._contextRows ~= nil and { unpack(self._contextRows) } or nil,
     focusedRow = self._focusedRow,
-    feedbackRow = self._feedback ~= nil and self._feedback.row or nil,
-    feedbackTicks = self._feedback ~= nil and self._feedback.ticks or 0,
+    feedbackRow = feedbackRow,
+    feedbackTicks = feedbackTicks,
     can = self._canVisible and { x = self._canX, visible = true, mode = self._canMode, elapsed = self._canElapsed }
       or nil,
     growthEffects = effects,
@@ -685,7 +765,6 @@ function BerryPotsScreenState:_view()
       or phase == "harvest"
       or phase == "harvestFanfare",
     elapsed = self._animElapsed,
-    growthEffectElapsed = self._effectElapsed,
     closeElapsed = self._closePressed and self._leavingTicks or 0,
     tickCount = self._tick,
     brightness = self:_brightness(),
@@ -741,19 +820,174 @@ function BerryPotsScreenState:status()
   return status
 end
 
+-- Drops the retained published plan so no stale plan can be reused
+-- after a failure or a cleared presentation.
+function BerryPotsScreenState:_clearCachedPlan()
+  self._cachedPlan = nil
+  self._cachedPlanKey = nil
+  self._cachedMeasurementKey = nil
+end
+
+-- The structural identity of one display measurement: its stable
+-- signature when the host provides one, otherwise the fresh facts
+-- the layout actually consumes.
+---@param measurement table<string, unknown>
+---@return string key
+local function measurementKeyFor(measurement)
+  if type(measurement.signature) == "string" and measurement.signature ~= "" then
+    return measurement.signature
+  end
+  local parts = {
+    tostring(measurement.width),
+    tostring(measurement.height),
+    tostring(measurement.pixelRatio),
+    tostring(measurement.menuScaleMode),
+  }
+  local topology = measurement.topology
+  if type(topology) == "table" and type(topology.surfaces) == "table" then
+    for _, surface in ipairs(topology.surfaces) do
+      local rect = type(surface.rect) == "table" and surface.rect or {}
+      parts[#parts + 1] = table.concat({
+        tostring(surface.id),
+        tostring(surface.role),
+        tostring(rect.x),
+        tostring(rect.y),
+        tostring(rect.width),
+        tostring(rect.height),
+        tostring(surface.touch),
+      }, ":")
+    end
+  end
+  return table.concat(parts, "|")
+end
+
+-- The key of everything a published plan consumes beyond fresh
+-- paint/status state: the input-key lane, the control stage the
+-- surface builds (pots with the close control, pots without it, the
+-- context rows, or no controls), and the measurement. Idle and
+-- growth share one entry because their controls, kinds, and input
+-- key are identical; selection, row focus, and message content are
+-- deliberately absent so focus-only ticks reuse the plan.
+---@param candidateStatus table<string, unknown>
+---@param measurementKey string
+---@return string? key, nil when the candidate view cannot be keyed safely
+local function planKeyFor(candidateStatus, measurementKey)
+  local view = candidateStatus.view
+  if type(view) ~= "table" then
+    return nil
+  end
+  local preparing = candidateStatus.preparing == true
+  local inputKey = preparing and BerryPotsSurface.INACTIVE_INPUT_KEY or BerryPotsSurface.INPUT_KEY
+  local phase = view.phase
+  local controlKey
+  if phase == "idle" or phase == "growth" or phase == "watering" then
+    local tallFlags = {}
+    local pots = view.pots
+    for index = 1, 4 do
+      local pot = type(pots) == "table" and pots[index] or nil
+      local stage = type(pot) == "table" and (pot.logicalStage or pot.stage) or nil
+      tallFlags[index] = stage == nil and "?" or (stage >= 3 and "t" or "s")
+    end
+    controlKey = (phase == "watering" and "pots" or "pots-close") .. ":" .. table.concat(tallFlags, ",")
+  elseif phase == "context" then
+    local rows = view.contextRows
+    controlKey = "rows:" .. (type(rows) == "table" and tostring(#rows) or "missing")
+  else
+    controlKey = "none"
+  end
+  return inputKey .. "|" .. controlKey .. "|" .. measurementKey
+end
+
+-- The desired interaction focus for one candidate view: the pot the
+-- selection stands on while pots own input, the focused row while
+-- the menu stands, and no focus otherwise.
+---@param plan table<string, unknown>
+---@return MenuSurface.Plan?
+local function menuSurfaceTokenOf(plan)
+  local content = plan.content
+  if type(content) ~= "table" then
+    return nil
+  end
+  return content.menuSurface --[[@as MenuSurface.Plan?]]
+end
+
+---@param candidateView table<string, unknown>
+---@return string? focusId
+local function desiredFocusId(candidateView)
+  if candidateView.phase == "idle" or candidateView.phase == "growth" or candidateView.phase == "watering" then
+    return "pot" .. (candidateView.selectedIndex or 0)
+  elseif candidateView.phase == "context" then
+    return "row" .. (candidateView.focusedRow or 0)
+  end
+  return nil
+end
+
 -- Stages one host plan and its menu publication for a candidate
 -- status without adopting anything: the host candidate resolves
 -- against the candidate view, and the menu publication is prepared
 -- against the phases the candidate admits (a nil token clears).
+-- When the plan-relevant inputs are unchanged since the retained
+-- published plan adopted, that plan is reused whole: no host
+-- preparation and no surface rebuild run, and the menu publication
+-- is re-issued only when the interaction no longer holds the reused
+-- token at the desired focus (a Bag excursion publishes nil, so the
+-- return always resyncs). The retained plan updates only when a
+-- freshly prepared host plan actually adopts.
 ---@param candidateStatus table<string, unknown>
 ---@return table<string, unknown> plan, fun(): table<string, unknown> adoptHost, fun(): MenuSurface.Plan? adoptMenu
 function BerryPotsScreenState:_preparePlan(candidateStatus)
   local measurement = self._measureDisplay()
-  local plan, adoptHost = self._session:prepare(measurement, candidateStatus)
-  local token = plan.content ~= nil and plan.content.menuSurface or nil
+  local measurementKey = measurementKeyFor(measurement)
+  local planKey = planKeyFor(candidateStatus, measurementKey)
+  local candidateView = candidateStatus.view
+  if
+    planKey ~= nil
+    and self._cachedPlan ~= nil
+    and self._cachedPlanKey == planKey
+    and self._cachedMeasurementKey == measurementKey
+    and type(candidateView) == "table"
+  then
+    local plan = assert(self._cachedPlan, "a cached menu plan is retained for reuse")
+    local token = menuSurfaceTokenOf(plan)
+    local focusId = desiredFocusId(candidateView)
+    local allowedKinds = BerryPotsSurface.stageKinds(candidateView)
+    local adoptedHost = false
+    local function adoptHost()
+      assert(not adoptedHost, "a prepared adoption is single-use")
+      adoptedHost = true
+      return plan
+    end
+    local adoptedMenu = false
+    local function adoptMenu()
+      assert(not adoptedMenu, "a prepared menu publication is single-use")
+      adoptedMenu = true
+      if self._interaction:plan() ~= token or self._interaction:focusId() ~= focusId then
+        local publish = self._interaction:preparePublish(token, { allowedKinds = allowedKinds, focusId = focusId })
+        return publish()
+      end
+      return token
+    end
+    return plan, adoptHost, adoptMenu
+  end
+  local plan, adoptHostPrepared = self._session:prepare(measurement, candidateStatus)
+  local token = menuSurfaceTokenOf(plan)
+  -- The published focus rides the candidate view so the interaction
+  -- focus and the screen selection can never drift apart.
+  local focusId = desiredFocusId(candidateView)
   local adoptMenu = self._interaction:preparePublish(token, {
-    allowedKinds = BerryPotsSurface.stageKinds(candidateStatus.view),
+    allowedKinds = BerryPotsSurface.stageKinds(candidateView),
+    focusId = focusId,
   })
+  local adoptedHost = false
+  local function adoptHost()
+    assert(not adoptedHost, "a prepared adoption is single-use")
+    local adoptedPlan = adoptHostPrepared()
+    adoptedHost = true
+    self._cachedPlan = plan
+    self._cachedPlanKey = planKey
+    self._cachedMeasurementKey = measurementKey
+    return adoptedPlan
+  end
   return plan, adoptHost, adoptMenu
 end
 
@@ -848,6 +1082,7 @@ end
 function BerryPotsScreenState:_publishFailed()
   if self._bagChild ~= nil then
     self._publishedStatus = nil
+    self:_clearCachedPlan()
     return
   end
   local ok = pcall(function()
@@ -868,6 +1103,7 @@ function BerryPotsScreenState:_publishFailed()
   end)
   if not ok then
     self._publishedStatus = nil
+    self:_clearCachedPlan()
   end
 end
 
@@ -1033,22 +1269,27 @@ function BerryPotsScreenState:_catchUpIdle()
 end
 
 -- Executes one admitted pot touch: select the pot (voicing the select
--- cue), then open its context when no growth task runs.
+-- cue), then open its context when no growth task runs. Admission is
+-- marked only when the touch is accepted, so a rejected touch never
+-- suppresses keyboard processing for the tick.
 ---@param index integer
-function BerryPotsScreenState:_executePotTouch(index)
+---@param origin string? dispatch origin ("pointer" for touch)
+function BerryPotsScreenState:_executePotTouch(index, origin)
   if self._phase == "watering" then
     if self:_waterTouchPot(index) then
-      self._inputMode = "touch"
+      self._inputMode = origin == "focused" and "buttons" or "touch"
       self._touchAdmitted = true
+      self:_syncPotFocus(index)
     end
     return
   end
-  if self._phase ~= "idle" and self._phase ~= "growth" then
+  if self._phase ~= "idle" then
     return
   end
-  self._inputMode = "touch"
+  self._inputMode = origin == "focused" and "buttons" or "touch"
   self._touchAdmitted = true
   self._selectedIndex = index
+  self:_syncPotFocus(index)
   self:_refreshCursor()
   self:_play(SELECT_CUE)
   if not self:_anyGrowthTask() then
@@ -1056,30 +1297,31 @@ function BerryPotsScreenState:_executePotTouch(index)
   end
 end
 
--- Executes the admitted close touch.
+-- Executes the admitted close touch; a close during a growth task
+-- or outside idle input is rejected without marking admission.
 function BerryPotsScreenState:_executeCloseTouch()
+  if self._phase ~= "idle" or self:_anyGrowthTask() then
+    return
+  end
   self._inputMode = "touch"
   self._touchAdmitted = true
-  if self._phase ~= "idle" and self._phase ~= "growth" then
-    return
-  end
-  if self:_anyGrowthTask() then
-    return
-  end
   self:_play(SELECT_CUE)
   self._closePressed = true
   self:_beginLeaving("close")
 end
 
--- Executes one admitted context-row touch as that row's confirmation.
+-- Executes one admitted context-row activation as that row's
+-- confirmation; outside the open menu it admits nothing.
 ---@param index integer
-function BerryPotsScreenState:_executeRowTouch(index)
-  self._inputMode = "touch"
-  self._touchAdmitted = true
+---@param origin string? dispatch origin ("pointer" for touch, "focused" for keyboard)
+function BerryPotsScreenState:_executeRowTouch(index, origin)
   if self._phase ~= "context" then
     return
   end
+  self._inputMode = origin == "focused" and "buttons" or "touch"
+  self._touchAdmitted = true
   self._focusedRow = index
+  self:_syncRowFocus(index)
   self:_confirmFocusedRow()
 end
 
@@ -1117,17 +1359,18 @@ function BerryPotsScreenState:_dispatchTouches(mapped)
   return admitted
 end
 
--- Scans one mapped batch for key edges: any new press moves the
--- shared modality to buttons; B outranks A, which outranks neutral
--- keys, matching the retail select-pot fallback order.
+-- Scans one mapped batch for fresh key edges through MenuInput:
+-- any new press of the batch's key vocabulary moves the shared
+-- modality (MenuInput owns the repeat filter); B outranks A, which
+-- outranks neutral keys, matching the retail fallback order. Edge
+-- types outside that vocabulary never counted here, exactly as
+-- before MenuInput existed.
 ---@param mapped table[]
 ---@return boolean cancel, boolean confirm, string? navigateDirection, boolean anyPress
 local function scanKeys(mapped)
   local cancel, confirm, direction, anyPress = false, false, nil, false
-  for _, event in ipairs(mapped) do
-    if event["repeat"] == true then
-      -- held repeats are not new presses
-    elseif event.type == "cancel" then
+  for event in MenuInput.eachFreshEdge(mapped) do
+    if event.type == "cancel" then
       cancel, anyPress = true, true
     elseif event.type == "confirm" then
       confirm, anyPress = true, true
@@ -1162,13 +1405,10 @@ function BerryPotsScreenState:_stepIdle(mapped)
         self:_openContext()
       end
     elseif direction ~= nil then
-      if direction == "left" then
-        self._selectedIndex = (self._selectedIndex + 3) % 4
-      else
-        self._selectedIndex = (self._selectedIndex + 1) % 4
+      if self:_movePotFocus(direction) then
+        self:_refreshCursor()
+        self:_play(SELECT_CUE)
       end
-      self:_refreshCursor()
-      self:_play(SELECT_CUE)
     end
   end
   if self._phase == "idle" then
@@ -1176,10 +1416,21 @@ function BerryPotsScreenState:_stepIdle(mapped)
   end
 end
 
--- Latches the focused context row behind the eight-tick feedback.
+-- Latches the focused context row behind the eight-tick feedback:
+-- the interaction owns the exclusive gated sequence, its clock is
+-- this screen's tick count, and completion dispatches the row.
 function BerryPotsScreenState:_confirmFocusedRow()
   assert(self._contextRows ~= nil, "confirmations latch from an open menu")
-  self._feedback = { row = self._focusedRow, ticks = 0 }
+  local row = self._focusedRow
+  local function completeFeedback(payload)
+    local rowId = assert(assert(self._contextRows, "feedback rows stand")[payload.row + 1], "feedback names its row")
+    self:_dispatchRow(rowId)
+  end
+  self._interaction:beginFeedback(self._tick, FEEDBACK_TICKS, {
+    gateInput = true,
+    payload = { row = row },
+    onComplete = completeFeedback,
+  })
   self._phase = "contextFeedback"
 end
 
@@ -1191,27 +1442,23 @@ function BerryPotsScreenState:_stepContext(mapped)
   if admittedTouch or self._phase ~= "context" then
     return
   end
-  local rows = assert(self._contextRows, "the menu owns its rows")
-  for _, event in ipairs(mapped) do
-    if event["repeat"] == true then
-      -- held repeats are not new presses
-    elseif event.type == "cancel" then
+  for event in MenuInput.eachFreshEdge(mapped) do
+    if event.type == "cancel" then
       self._inputMode = "buttons"
       self:_play(SELECT_CUE)
       self:_returnToIdle()
       return
     elseif event.type == "confirm" then
       self._inputMode = "buttons"
-      self:_confirmFocusedRow()
+      if #self._interaction:activateFocused() == 0 then
+        self:_confirmFocusedRow()
+      end
       return
     elseif event.type == "navigate" and (event.direction == "up" or event.direction == "down") then
       self._inputMode = "buttons"
-      if event.direction == "up" then
-        self._focusedRow = (self._focusedRow + #rows - 1) % #rows
-      else
-        self._focusedRow = (self._focusedRow + 1) % #rows
+      if self:_moveRowFocus(event.direction) then
+        self:_play(SELECT_CUE)
       end
-      self:_play(SELECT_CUE)
       return
     end
   end
@@ -1222,7 +1469,6 @@ end
 ---@param rowId string
 function BerryPotsScreenState:_dispatchRow(rowId)
   local pot = self._logical[self._selectedIndex + 1]
-  self._feedback = nil
   if rowId ~= "fertilize" and rowId ~= "plant" then
     self._contextRows = nil
   end
@@ -1279,14 +1525,10 @@ function BerryPotsScreenState:_dispatchRow(rowId)
   end
 end
 
--- One context-feedback tick: latch counts, dispatch at eight.
+-- One context-feedback tick: the interaction clock counts, and
+-- completion dispatches the latched row exactly once.
 function BerryPotsScreenState:_stepContextFeedback()
-  local feedback = assert(self._feedback, "feedback steps only while latched")
-  feedback.ticks = feedback.ticks + 1
-  if feedback.ticks >= FEEDBACK_TICKS then
-    local rowId = assert(assert(self._contextRows, "feedback rows stand")[feedback.row + 1], "feedback names its row")
-    self:_dispatchRow(rowId)
-  end
+  self._interaction:advanceFeedback(self._tick)
 end
 
 -- One message-wait poll: a new touch or A/B acknowledges (voicing the
@@ -1304,10 +1546,8 @@ function BerryPotsScreenState:_pollWait(mapped)
     end
   end
   local acked = false
-  for _, event in ipairs(mapped) do
-    if event["repeat"] == true then
-      -- held repeats are not new presses
-    elseif event.type == "cancel" or event.type == "confirm" then
+  for event in MenuInput.eachFreshEdge(mapped) do
+    if event.type == "cancel" or event.type == "confirm" then
       self._inputMode = "buttons"
       acked = true
     elseif event.type == "navigate" then
@@ -1392,11 +1632,7 @@ function BerryPotsScreenState:_stepWatering(mapped)
           self._inputMode = "buttons"
         end
         if direction ~= nil then
-          if direction == "left" then
-            self._selectedIndex = (self._selectedIndex + 3) % 4
-          else
-            self._selectedIndex = (self._selectedIndex + 1) % 4
-          end
+          self:_movePotFocus(direction)
           self._queuedPot = self._selectedIndex
           self:_refreshCursor()
           self._cursorFrozen = true
@@ -1500,7 +1736,7 @@ function BerryPotsScreenState:_stepHarvest()
   if harvest.launched >= harvest.quantity and #harvest.flights == 0 then
     local pot = self._logical[harvest.index + 1]
     self._messageRole = "picked"
-    self._messageKey = comboKeyFor("picked", pot)
+    self._messageKey = BerryPotsTextContract.comboKeyFor("picked", pot)
     self._messageWide = true
     self._audio:playFanfare(PICK_CUE)
     self._phase = "harvestFanfare"
@@ -1516,7 +1752,7 @@ function BerryPotsScreenState:_stepHarvestFanfare(mapped)
     local harvest = assert(self._harvest, "the fanfare wait owns its snapshot")
     local pot = self._logical[harvest.index + 1]
     self._messageRole = "putAway"
-    self._messageKey = comboKeyFor("putAway", pot)
+    self._messageKey = BerryPotsTextContract.comboKeyFor("putAway", pot)
     self._messageWide = true
     self._waitTicks = 0
     if self:_pollWait(mapped) then
@@ -1628,7 +1864,7 @@ function BerryPotsScreenState:_returnFromBag(intent)
       role = action == "plant" and "berryPlanted" or "mulchScattered"
       self:_refreshLogical()
       appliedPot = self._logical[self._selectedIndex + 1]
-      messageKey = comboKeyFor(role, appliedPot)
+      messageKey = BerryPotsTextContract.comboKeyFor(role, appliedPot)
     end
   end
   self:_refreshLogical()
@@ -1642,7 +1878,6 @@ function BerryPotsScreenState:_returnFromBag(intent)
   self._messageWide = false
   self._entryTicks = 0
   self._animElapsed = 0
-  self._effectElapsed = 0
   self._cursorElapsed = 0
   for index = 0, 3 do
     local visible = self._visible[index + 1]
@@ -1729,7 +1964,6 @@ function BerryPotsScreenState:updateFixed(events)
     elseif self._phase == "preparing" or self._blocked then
       self:_prepareAndPublish(allowance)
     else
-      self._effectElapsed = self._effectElapsed + 1
       if not self._animFrozen then
         self._animElapsed = self._animElapsed + 1
         for index = 0, 3 do
@@ -1742,7 +1976,7 @@ function BerryPotsScreenState:updateFixed(events)
       if not self._cursorFrozen then
         self._cursorElapsed = self._cursorElapsed + 1
       end
-      if self._phase == "idle" or self._phase == "growth" then
+      if self._phase == "idle" then
         self:_stepGrowthTasks()
         local mapped = self._session:mapInput(events, self:status())
         self:_stepIdle(mapped)
@@ -1861,6 +2095,7 @@ function BerryPotsScreenState:dispose()
     end)
   end
   self._publishedStatus = nil
+  self:_clearCachedPlan()
   self._blocked = false
   self._assets = nil
   track("watering cue stop", function()

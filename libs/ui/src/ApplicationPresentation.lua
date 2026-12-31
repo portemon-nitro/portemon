@@ -146,6 +146,58 @@ function ApplicationPresentation.new(defaults, overrides)
   }, ApplicationPresentation)
 end
 
+---@class ApplicationPresentation.InactivePlanOptions
+---@field content table<string, unknown>? application-owned content for the inactive plan
+---@field render (fun(resources: table<string, unknown>, view: table<string, unknown>, plan: ApplicationPlan))? render callback override
+---@field mapInput (fun(event: table<string, unknown>, view: table<string, unknown>, plan: ApplicationPlan): table<string, unknown>?)? input mapper override
+
+local function noopRender(_, _, _) end
+
+---@return nil
+local function noopMapInput(_, _, _)
+  return nil
+end
+
+-- The standard inactive plan: no panes and no frames, so pointer input
+-- never reaches leaf content, while semantic events still flow through
+-- the session. The default render and input mapper are stable noops;
+-- callers may supply their own content and callbacks.
+---@param inputKey string stable input-geometry identity
+---@param options ApplicationPresentation.InactivePlanOptions?
+---@return ApplicationPlan
+function ApplicationPresentation.inactivePlan(inputKey, options)
+  assert(type(inputKey) == "string", "an inactive plan needs its input key")
+  assert(options == nil or type(options) == "table", "inactive plan options must be a record")
+  local content = {}
+  local render = noopRender
+  local mapInput = noopMapInput
+  if options ~= nil then
+    for key in pairs(options) do
+      assert(key == "content" or key == "render" or key == "mapInput", "unknown inactive plan option " .. tostring(key))
+    end
+    if options.content ~= nil then
+      assert(type(options.content) == "table", "an inactive plan needs its content record")
+      content = options.content
+    end
+    if options.render ~= nil then
+      assert(type(options.render) == "function", "an inactive plan needs its render callback")
+      render = options.render
+    end
+    if options.mapInput ~= nil then
+      assert(type(options.mapInput) == "function", "an inactive plan needs its input mapper")
+      mapInput = options.mapInput
+    end
+  end
+  return {
+    panes = {},
+    frames = {},
+    content = content,
+    inputKey = inputKey,
+    render = render,
+    mapInput = mapInput,
+  }
+end
+
 ---@param a LayoutGeometry.Placement
 ---@param b LayoutGeometry.Placement
 ---@return boolean true when both placements hit-test and render identically

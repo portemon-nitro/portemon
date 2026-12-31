@@ -13,8 +13,9 @@
 
 local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
 local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
+local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
 local MenuVisualBundle = require("libs.hgss.src.ui.MenuVisualBundle")
-local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
+local PreparedMenuText = require("libs.hgss.src.ui.PreparedMenuText")
 
 ---@class BerryPotsPresentationResources
 ---@field _cacheFs table<string, unknown> borrowed version cache reader
@@ -42,20 +43,6 @@ BerryPotsPresentationResources.__index = BerryPotsPresentationResources
 ---@field window table<string, unknown> borrowed window renderer
 ---@field frameIndex integer? selected player frame
 ---@field itemIcons table<string, unknown> borrowed shared item icon provider
-
-local COMMON_ROLES = {
-  "cancel",
-  "cancelPressed",
-  "soil",
-  "seed",
-  "sprout",
-  "growthEffect",
-  "canRest",
-  "canPour",
-  "cursorTall",
-  "cursorShort",
-}
-local PLANT_STAGES = { "growing", "bloom", "ripe" }
 
 ---@param value unknown
 ---@return boolean
@@ -164,7 +151,7 @@ local function releaseLeaseInterests(lease)
   lease._plantDecls = nil
   lease._committedPlants = nil
   lease._committedAssets = nil
-  lease._texts = nil
+  lease._textOwner = nil
   return firstFailure
 end
 
@@ -199,71 +186,6 @@ local function failStage(lease, primary)
   return { kind = "failed", error = primary }
 end
 
----@param record unknown
----@param context string
----@return MenuVisualDeclaration
-local function imageDeclaration(record, context)
-  assert(type(record) == "table", context .. " publishes its visual")
-  local visual = record --[[@as table<string, unknown>]]
-  local spec = {
-    image = assert(visual.image, context .. " carries its image"),
-    width = assert(visual.width, context .. " carries its width"),
-    height = assert(visual.height, context .. " carries its height"),
-    offsetX = assert(visual.offsetX, context .. " carries its x offset"),
-    offsetY = assert(visual.offsetY, context .. " carries its y offset"),
-  }
-  if visual.region ~= nil then
-    spec.region = visual.region
-  end
-  local ok, declaration = pcall(MenuVisualBundle.image, spec)
-  assert(ok, context .. ": " .. tostring(declaration))
-  return declaration
-end
-
----@param clip unknown
----@param context string
----@return MenuClipDeclaration
-local function clipDeclaration(clip, context)
-  assert(type(clip) == "table", context .. " publishes its clip")
-  local record = clip --[[@as table<string, unknown>]]
-  local playback = record.playback
-  local mappedPlayback
-  if playback == "loop" then
-    mappedPlayback = "loop"
-  elseif playback == "once" or playback == "static" then
-    mappedPlayback = "once"
-  else
-    error(context .. " carries unsupported playback: " .. tostring(playback), 0)
-  end
-  local frames = assert(record.frames, context .. " carries its frames")
-  assert(type(frames) == "table" and #frames >= 1, context .. " carries its frames")
-  local specFrames = {}
-  for index, frame in ipairs(frames) do
-    assert(type(frame) == "table", context .. " frame " .. index .. " publishes")
-    specFrames[index] = {
-      visual = {
-        image = assert(frame.image, context .. " frame " .. index .. " carries its image"),
-        width = assert(frame.width, context .. " frame " .. index .. " carries its width"),
-        height = assert(frame.height, context .. " frame " .. index .. " carries its height"),
-        offsetX = assert(frame.offsetX, context .. " frame " .. index .. " carries its x offset"),
-        offsetY = assert(frame.offsetY, context .. " frame " .. index .. " carries its y offset"),
-      },
-      durationTicks = assert(frame.ticks, context .. " frame " .. index .. " carries its ticks"),
-    }
-    if frame.region ~= nil then
-      specFrames[index].visual.region = frame.region
-    end
-  end
-  local ok, declaration = pcall(MenuVisualBundle.clip, {
-    frames = specFrames,
-    direction = "forward",
-    playback = mappedPlayback,
-    loopFrom = assert(record.loopFrom, context .. " carries its loop start"),
-  })
-  assert(ok, context .. ": " .. tostring(declaration))
-  return declaration
-end
-
 -- The fixed base declarations, compiled once from the manifest:
 -- both panes, every common clip, and the dense list-tile array.
 ---@param manifest table<string, unknown>
@@ -272,22 +194,22 @@ local function buildBase(manifest)
   local backgrounds = assert(manifest.backgrounds, "the manifest publishes its backgrounds")
   local base = {
     backgrounds = {
-      top = imageDeclaration(backgrounds.top, "background top"),
-      bottom = imageDeclaration(backgrounds.bottom, "background bottom"),
+      top = MenuVisualBundle.imageDeclaration(backgrounds.top, "background top"),
+      bottom = MenuVisualBundle.imageDeclaration(backgrounds.bottom, "background bottom"),
     },
     common = {},
     listMenu = {},
   }
   local common = assert(manifest.common, "the manifest publishes its common clips")
-  for _, role in ipairs(COMMON_ROLES) do
-    base.common[role] = clipDeclaration(common[role], "common clip " .. role)
+  for _, role in ipairs(BerryPotsCache.COMMON_CLIP_ROLES) do
+    base.common[role] = MenuVisualBundle.clipDeclaration(common[role], "common clip " .. role)
   end
   local listMenu = assert(manifest.listMenu, "the manifest publishes its list menu")
   local tiles = assert(listMenu.tiles, "the list menu publishes its tiles")
   assert(type(tiles) == "table" and #tiles >= 1, "the list menu publishes its tiles")
   local declarations = {}
   for index, tile in ipairs(tiles) do
-    declarations[index] = imageDeclaration(tile, "list tile " .. index)
+    declarations[index] = MenuVisualBundle.imageDeclaration(tile, "list tile " .. index)
   end
   base.listMenu.tiles = declarations
   return base
@@ -308,149 +230,120 @@ local function plantDeclaration(lease, manifest, berryKey)
   local entry = assert(plants[berryKey], "missing plant group for berry " .. tostring(berryKey))
   assert(type(entry) == "table", "plant group for berry " .. tostring(berryKey) .. " publishes")
   local group = {}
-  for _, stage in ipairs(PLANT_STAGES) do
-    group[stage] = clipDeclaration(entry[stage], "plant clip " .. tostring(berryKey) .. " stage " .. stage)
+  for _, stage in ipairs(BerryPotsCache.PLANT_STAGE_ROLES) do
+    group[stage] =
+      MenuVisualBundle.clipDeclaration(entry[stage], "plant clip " .. tostring(berryKey) .. " stage " .. stage)
   end
   lease._plantDecls[berryKey] = group
   return group
 end
 
----@param bucket table<string, unknown>
----@return table<string, unknown>
-local function copyBucket(bucket)
-  local copy = {}
-  for key, value in pairs(bucket) do
-    copy[key] = value
-  end
-  return copy
-end
-
--- Lays out every message line one projection needs (plus the plain
--- roles and row labels) into candidate text buckets. Cached lines
--- are reused before any measuring or formatting; buckets are
--- copy-on-write, so an unchanged projection returns the committed
--- text view itself and a failure leaves it untouched.
+-- Builds the declarative line specs for every message line one
+-- projection needs (plain status roles, the Font4 row and close
+-- labels, and the substitution combos for every named pot) and
+-- prepares them through the lease's one PreparedMenuText owner.
+-- Cached lines are reused before any measuring or formatting; an
+-- unchanged projection returns the committed view itself and a
+-- failure leaves it untouched.
 ---@param owner BerryPotsPresentationResources
----@param committedTexts table<string, unknown> committed text view
+---@param lease table<string, unknown>
 ---@param manifest table<string, unknown>
 ---@param projection table<string, unknown>
----@return table<string, unknown> candidate text view (the committed one when nothing changed)
-local function prepareTexts(owner, committedTexts, manifest, projection)
-  local texts = committedTexts
-  local copied = {}
-  local function ensureRecord()
-    if texts == committedTexts then
-      texts = {
-        roles = committedTexts.roles,
-        rows = committedTexts.rows,
-        combos = committedTexts.combos,
-        closeLabel = committedTexts.closeLabel,
-      }
-    end
-    return texts
-  end
-  local function writable(bucketName)
-    local record = ensureRecord()
-    if copied[bucketName] ~= true then
-      copied[bucketName] = true
-      record[bucketName] = copyBucket(committedTexts[bucketName] --[[@as table<string, unknown>]])
-    end
-    return record[bucketName] --[[@as table<string, unknown>]]
-  end
+---@return PreparedMenuText.View candidate text view (the committed one when nothing changed)
+local function prepareTexts(owner, lease, manifest, projection)
   local messages = assert(manifest.messages, "the manifest publishes its messages")
-  local fontDef1 = assert(owner._text1.fontDef, "status text borrows the Font1 definition")
-  local fontDef4 = assert(owner._text4.fontDef, "label text borrows the Font4 definition")
-  local function layout(tokens, fontDef, width, x, y)
-    return WindowTextLayout.layout(tokens, fontDef, { width = width, x = x, y = y })
+  local specs = {}
+  local function addSpec(spec)
+    specs[#specs + 1] = spec
   end
-  local function addLines(bucketName, key, lines, font)
-    for _, line in ipairs(lines) do
-      font:prepareLineQuads(line.tokens)
-    end
-    writable(bucketName)[key] = lines
+  local function messageFor(role, label)
+    return assert(messages[role], label .. " publishes: " .. role)
   end
   -- Plain status roles print through the wide window with no slots,
   -- except idle: retail prints TOUCH_POT through the narrow 152px
   -- window and every other message through the wide 216px one.
-  for _, role in ipairs({ "idle", "noBerries", "noFertilizer", "wateringHelp", "watered", "softSoil" }) do
-    if texts.roles[role] == nil then
-      local width = role == "idle" and 152 or 216
-      addLines(
-        "roles",
-        role,
-        layout(assert(messages[role], "message publishes: " .. role), fontDef1, width, 0, 0),
-        owner._text1
-      )
-    end
+  for _, role in ipairs(BerryPotsTextContract.PLAIN_STATUS_ROLES) do
+    addSpec({
+      bucket = BerryPotsTextContract.STATUS_BUCKET,
+      key = role,
+      role = "status message " .. role,
+      font = owner._text1,
+      width = role == "idle" and 152 or 216,
+      tokens = messageFor(role, "status message"),
+    })
   end
-  -- Context row labels print centered in Font4 over their 112px rows.
-  for _, role in ipairs({ "exit", "water", "plant", "fertilize", "take" }) do
-    if texts.rows[role] == nil then
-      local tokens = assert(messages[role], "row label publishes: " .. role)
-      local width = owner._text4:lineWidth(tokens)
-      addLines("rows", role, layout(tokens, fontDef4, 112, math.floor((112 - width) / 2), 0), owner._text4)
-    end
+  -- Context row labels print centered in Font4 over their 112px
+  -- rows; the close label centers in its 48px window the same way.
+  for _, role in ipairs(BerryPotsTextContract.ROW_ROLES) do
+    addSpec({
+      bucket = BerryPotsTextContract.ROW_BUCKET,
+      key = role,
+      role = "row label " .. role,
+      font = owner._text4,
+      width = 112,
+      align = "center",
+      tokens = messageFor(role, "row label"),
+    })
   end
-  if texts.closeLabel == nil then
-    local closeTokens = assert(messages.close, "the close label publishes")
-    local closeWidth = owner._text4:lineWidth(closeTokens)
-    local closeLines = layout(closeTokens, fontDef4, 48, math.floor((48 - closeWidth) / 2), 0)
-    for _, line in ipairs(closeLines) do
-      owner._text4:prepareLineQuads(line.tokens)
-    end
-    ensureRecord().closeLabel = closeLines
-  end
-  -- Substitution combos for every pot the projection names.
+  local closeRole = BerryPotsTextContract.CLOSE_ROLE
+  addSpec({
+    bucket = BerryPotsTextContract.ROW_BUCKET,
+    key = closeRole,
+    role = "close label",
+    font = owner._text4,
+    width = 48,
+    align = "center",
+    tokens = messageFor(closeRole, "close label"),
+  })
+  -- Substitution combos for every pot the projection names. Keys
+  -- come only from the shared text contract, so the standing
+  -- message key the screen computes matches these specs exactly.
   for _, entry in ipairs(projection.pots) do
     if entry.berryKey ~= false and entry.berryKey ~= nil then
       local berryName = assert(entry.berryName, "projections name their berries")
-      local berryNameSlots = { [0] = berryName }
-      local berryRoles = {
-        planted = berryNameSlots,
-        sprouted = berryNameSlots,
-        growing = berryNameSlots,
-        bloom = berryNameSlots,
-        berryPlanted = berryNameSlots,
-        putAway = berryNameSlots,
-        bagFull = berryNameSlots,
-      }
-      for role, values in pairs(berryRoles) do
-        local key = role .. "|" .. entry.berryKey
-        if texts.combos[key] == nil then
-          local tokens =
-            BerryPotsSurface.formatTemplate(assert(messages[role], "message publishes: " .. role), values, fontDef1)
-          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
-        end
+      local berryKey = assert(entry.berryKey, "projections name their berry keys")
+      for _, role in ipairs(BerryPotsTextContract.BERRY_NAME_ROLES) do
+        addSpec({
+          bucket = BerryPotsTextContract.COMBO_BUCKET,
+          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
+          role = "combo " .. role .. " for berry " .. tostring(berryKey),
+          font = owner._text1,
+          width = 216,
+          template = messageFor(role, "combo message"),
+          values = { [0] = berryName },
+        })
       end
-      local quantity = tostring(assert(entry.yield, "projections carry their yields"))
-      for _, role in ipairs({ "hasBerries", "picked" }) do
-        local key = role .. "|" .. entry.berryKey .. "|" .. entry.yield
-        if texts.combos[key] == nil then
-          local tokens = BerryPotsSurface.formatTemplate(
-            assert(messages[role], "message publishes: " .. role),
-            { [0] = berryName, [1] = quantity },
-            fontDef1
-          )
-          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
-        end
+      local quantity = assert(entry.yield, "projections carry their yields")
+      for _, role in ipairs(BerryPotsTextContract.BERRY_YIELD_ROLES) do
+        addSpec({
+          bucket = BerryPotsTextContract.COMBO_BUCKET,
+          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
+          role = "combo " .. role .. " for berry " .. tostring(berryKey) .. " yield " .. tostring(quantity),
+          font = owner._text1,
+          width = 216,
+          template = messageFor(role, "combo message"),
+          values = { [0] = berryName, [1] = quantity },
+        })
       end
     end
     if entry.mulchKey ~= false and entry.mulchKey ~= nil then
       local mulchName = assert(entry.mulchName, "projections name their mulches")
-      for _, role in ipairs({ "mulchLaid", "mulchScattered" }) do
-        local key = role .. "|" .. entry.mulchKey
-        if texts.combos[key] == nil then
-          local tokens = BerryPotsSurface.formatTemplate(
-            assert(messages[role], "message publishes: " .. role),
-            { [2] = mulchName },
-            fontDef1
-          )
-          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
-        end
+      local mulchKey = assert(entry.mulchKey, "projections name their mulch keys")
+      for _, role in ipairs(BerryPotsTextContract.MULCH_ROLES) do
+        addSpec({
+          bucket = BerryPotsTextContract.COMBO_BUCKET,
+          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
+          role = "combo " .. role .. " for mulch " .. tostring(mulchKey),
+          font = owner._text1,
+          width = 216,
+          template = messageFor(role, "combo message"),
+          values = { [2] = mulchName },
+        })
       end
     end
   end
-  return texts
+  local textOwner = assert(lease._textOwner, "a live planter lease owns its text owner")
+  return textOwner:prepareCandidate(specs)
 end
 
 ---@param owner BerryPotsPresentationResources
@@ -553,7 +446,7 @@ local function prepareLease(owner, lease, projection, allowance)
   local candidate = assert(result.candidate, "a ready preparation carries its candidate")
   local visuals = assert(result.assets, "a ready preparation carries its prepared tree")
 
-  local okTexts, candidateTexts = pcall(prepareTexts, owner, lease._texts, manifest, projection)
+  local okTexts, candidateTexts = pcall(prepareTexts, owner, lease, manifest, projection)
   if not okTexts then
     return failStage(lease, tostring(candidateTexts))
   end
@@ -584,10 +477,14 @@ local function prepareLease(owner, lease, projection, allowance)
     assert(not adoptedStage, "a planter candidate adopts exactly once")
     assert(lease._stage == stage, "a superseded or discarded planter candidate cannot be adopted")
     adoptedStage = true
+    -- Visuals and text commit as one transaction: nothing fallible
+    -- runs between the scope adoption and the text adoption, so a
+    -- failure cannot publish one half without the other.
+    local textOwner = assert(lease._textOwner, "a live planter lease owns its text owner")
     local retire = scope:adopt(stage.candidate)
+    textOwner:adopt(stage.texts)
     lease._stage = nil
     lease._committedPlants = stage.plants
-    lease._texts = stage.texts
     lease._committedAssets = stage.assets
     return retire
   end
@@ -615,7 +512,7 @@ function BerryPotsPresentationResources:acquire(projection)
     _committedPlants = {},
     _renderer = nil,
     _stage = nil,
-    _texts = { roles = {}, rows = {}, combos = {} },
+    _textOwner = PreparedMenuText.new(),
     _committedAssets = nil,
   }
   ---@param nextProjection table<string, unknown>

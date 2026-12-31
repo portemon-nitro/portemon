@@ -617,7 +617,17 @@ local function makeStrictLease(config)
     for _, role in ipairs({ "idle", "noBerries", "noFertilizer", "wateringHelp", "watered", "softSoil" }) do
       roles[role] = { { tokens = {}, x = 0, y = 0 } }
     end
-    return { roles = roles, rows = {}, combos = {}, closeLabel = { { tokens = {}, x = 0, y = 0 } } }
+    local closeLabel = { { tokens = {}, x = 0, y = 0 } }
+    local view = { _buckets = { roles = roles, rows = {}, combos = {} } }
+    view._buckets.rows.close = closeLabel
+    function view:get(bucket, key)
+      local bucketLines = self._buckets[bucket]
+      if bucketLines == nil then
+        return nil
+      end
+      return bucketLines[key]
+    end
+    return view
   end
   function lease:_resetForOpen()
     self._released = false
@@ -1068,6 +1078,21 @@ function Drive.growthEffectsOf(screen)
     end
   end
   return effects
+end
+
+-- The age of one pot's running growth effect, or nil when none runs:
+-- the per-effect task age the renderer samples, never a screen clock.
+---@param screen table
+---@param index integer zero-based pot index
+---@return integer? age ticks since the effect task started
+function Drive.growthEffectAgeOf(screen, index)
+  local view = Drive.viewOf(screen:status())
+  for _, entry in ipairs(view.growthEffects or {}) do
+    if type(entry) == "table" and entry.index == index then
+      return entry.age
+    end
+  end
+  return nil
 end
 
 -- The harvest flights currently airborne, as { index, x, y } records.

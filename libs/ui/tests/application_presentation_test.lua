@@ -1139,4 +1139,89 @@ function T.tests.a_prepared_adoption_is_single_use_and_rejects_stale_and_dispose
   end, "adopting a closure after disposal fails")
 end
 
+-- The standard inactive plan carries no panes or frames, fresh empty
+-- content, the given input key, and stable noop callbacks shared across
+-- plans so equivalent re-resolutions preserve capture identity.
+function T.tests.inactive_plan_defaults_to_empty_geometry_and_stable_noops()
+  local sessionModule = sharedSession()
+  local plan = sessionModule.inactivePlan("idle")
+  Assert.deepEqual(plan.panes, {}, "an inactive plan has no panes")
+  Assert.deepEqual(plan.frames, {}, "an inactive plan has no frames")
+  Assert.deepEqual(plan.content, {}, "an inactive plan defaults to empty content")
+  Assert.equal(plan.inputKey, "idle", "an inactive plan carries its input key")
+  Assert.isTrue(type(plan.render) == "function", "an inactive plan renders through a noop")
+  Assert.isTrue(type(plan.mapInput) == "function", "an inactive plan maps through a noop")
+  plan.render({}, {}, plan)
+  Assert.isNil(plan.mapInput({}, {}, plan), "the default mapper admits no input")
+  local again = sessionModule.inactivePlan("idle")
+  Assert.isTrue(again.render == plan.render, "noop render identity stays stable across plans")
+  Assert.isTrue(again.mapInput == plan.mapInput, "noop mapper identity stays stable across plans")
+  Assert.isTrue(again.panes ~= plan.panes, "each inactive plan owns fresh panes")
+  Assert.isTrue(again.frames ~= plan.frames, "each inactive plan owns fresh frames")
+  Assert.isTrue(again.content ~= plan.content, "each inactive plan owns fresh content")
+end
+
+function T.tests.inactive_plan_accepts_content_and_callback_overrides()
+  local sessionModule = sharedSession()
+  local content = { tag = "shell" }
+  local render = function(_, _, _) end
+  local mapInput = function(event, _, _)
+    return event
+  end
+  local plan = sessionModule.inactivePlan("idle", { content = content, render = render, mapInput = mapInput })
+  Assert.isTrue(plan.content == content, "given content travels into the plan")
+  Assert.isTrue(plan.render == render, "a render override replaces the noop")
+  Assert.isTrue(plan.mapInput == mapInput, "a mapper override replaces the noop")
+  Assert.deepEqual(plan.panes, {}, "overrides never add panes")
+  Assert.deepEqual(plan.frames, {}, "overrides never add frames")
+end
+
+function T.tests.inactive_plan_rejects_malformed_arguments()
+  local sessionModule = sharedSession()
+  Assert.throws(function()
+    sessionModule.inactivePlan(nil)
+  end, "an inactive plan needs its input key")
+  Assert.throws(function()
+    sessionModule.inactivePlan("idle", 42)
+  end, "inactive plan options must be a record")
+  Assert.throws(function()
+    sessionModule.inactivePlan("idle", { content = 42 })
+  end, "inactive plan content must be a record")
+  Assert.throws(function()
+    sessionModule.inactivePlan("idle", { render = 42 })
+  end, "inactive plan render must be a callback")
+  Assert.throws(function()
+    sessionModule.inactivePlan("idle", { mapInput = 42 })
+  end, "inactive plan mapper must be a callback")
+  Assert.throws(function()
+    sessionModule.inactivePlan("idle", { panes = {} })
+  end, "unknown inactive plan options fail")
+end
+
+-- The standard inactive plan publishes through the session like any
+-- admitted plan: no pointer target receives input, and semantic
+-- cancellation still reaches the leaf.
+function T.tests.inactive_plan_publishes_and_swallows_pointer_input()
+  local sessionModule = sharedSession()
+  local resolver = function(_, _)
+    return sessionModule.inactivePlan("idle")
+  end
+  local session = sessionModule.new({
+    dualDisplay = resolver,
+    nativeLike = resolver,
+    wide = resolver,
+    tall = resolver,
+  })
+  local plan = session:resolve(stubMeasurement(256, 192), {})
+  Assert.deepEqual(plan.panes, {}, "the published inactive plan has no panes")
+  Assert.deepEqual(
+    session:mapInput({ { type = "pointer_down", pointerId = "touch:1", x = 10, y = 10 } }, {}),
+    {},
+    "pointer input cannot advance through an inactive plan"
+  )
+  local semantic = session:mapInput({ { type = "cancel" } }, {})
+  Assert.equal(#semantic, 1, "semantic cancellation remains deliverable")
+  Assert.equal(semantic[1].type, "cancel")
+end
+
 return T

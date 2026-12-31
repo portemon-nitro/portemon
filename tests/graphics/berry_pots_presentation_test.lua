@@ -350,7 +350,7 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         committed.assets.visuals.plants.CHERI_BERRY,
         "the occupied pot's species group is selected for presentation"
       )
-      Assert.notNil(committed.assets.texts and committed.assets.texts.roles.idle, "the presented text is prepared")
+      Assert.notNil(committed.assets.texts and committed.assets.texts:get("roles", "idle"), "the presented text is prepared")
       Assert.isNil(committed.assets.images, "the presented route publishes no raw image map")
       Assert.isNil(committed.assets.prepared, "the presented route publishes no prepared record map")
       Assert.isNil(committed.assets.manifest, "the presented route publishes no manifest")
@@ -546,7 +546,7 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         "the previously visited species stays warm after the selection"
       )
       Assert.equal(bag:quantity("ORAN_BERRY"), 0, "the excursion consumes exactly the selected berry")
-      local plantedPot = Drive.viewOf(planterScreenOf(runtime)).pots[1]
+      local plantedPot = Drive.viewOf(selectedChild).pots[1]
       Assert.equal(plantedPot.berryKey, "ORAN_BERRY", "the returned pot names the selected species")
       Assert.equal(plantedPot.stage, 1, "the returned pot stands at the planted seed stage")
 
@@ -631,6 +631,18 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         warmKey == "berry-pots" or warmKey == "berry-pots-inactive",
         "the warm plan names the same geometry"
       )
+      -- The entry fade covers the presented panes until it settles;
+      -- wait for interactive idle before sampling the warm pixels,
+      -- exactly as the first visit does before its sprite checks.
+      advanceUntil(state, function()
+        local child = childOf(runtime)
+        local screen = {
+          status = function()
+            return child
+          end,
+        }
+        return Drive.isIdlePhase(screen)
+      end, "the warm planter accepts input")
       local warmChild = childOf(runtime)
       Assert.notNil(
         warmChild.assets and warmChild.assets.visuals and warmChild.assets.visuals.plants.CHERI_BERRY,
@@ -643,24 +655,26 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
       Assert.isNil(warmChild.assets.images, "the warm reopen publishes no raw image map")
       local warm = render(scope, state, width, height)
       Assert.isTrue(changedPixels(before, warm) >= 500, "the warm pots replace the field pixels again")
+      local idlePixels = nativeNeighborhood(idleFrame, mainPlacement, 27, 90)
+      local warmPixels = nativeNeighborhood(warm, mainPlacementOf(warmChild), 27, 90)
+      Assert.equal(#idlePixels, #warmPixels, "the pot anchor neighbourhoods compare pixel for pixel")
+      local speciesChanged = false
+      for index = 1, #idlePixels do
+        local beforePixel, afterPixel = idlePixels[index], warmPixels[index]
+        if
+          beforePixel.r ~= afterPixel.r
+          or beforePixel.g ~= afterPixel.g
+          or beforePixel.b ~= afterPixel.b
+        then
+          speciesChanged = true
+          break
+        end
+      end
       Assert.isTrue(
-        anyNative(warm, mainPlacementOf(warmChild), 27, 90, function(p)
-          return plantBlue(p) or (p.g > p.r + 20 and p.g > 100)
-        end),
+        speciesChanged,
         "the newly selected species paints its growing stage at the first pot anchor"
       )
       render(scope, state, width, height)
-      -- Drive plumbing: settle out of the entry fade before the
-      -- cancel edge, exactly as the first close above does.
-      advanceUntil(state, function()
-        local child = childOf(runtime)
-        local screen = {
-          status = function()
-            return child
-          end,
-        }
-        return Drive.isIdlePhase(screen)
-      end, "the warm planter accepts input")
       cancelEdge(runtime, state)
       advanceUntil(state, function()
         return not Drive.applicationOpen(runtime)

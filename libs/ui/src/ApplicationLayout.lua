@@ -810,4 +810,59 @@ function ApplicationLayout.stacked(context, upperNative, lowerNative, options)
   return composedPair(context, upperNative, lowerNative, options, false)
 end
 
+-- Fractional pair fallback for one display: the two native panes share one
+-- uniform fractional magnification of their combined envelope (upper
+-- left/lower right, or upper above/lower below), centered in the primary
+-- usable bounds. Returns nil when no drawable space remains so the leaf
+-- publishes its inactive plan.
+---@param context ApplicationLayout.Context
+---@param upperNative ApplicationLayout.Native
+---@param lowerNative ApplicationLayout.Native
+---@param horizontal boolean true for side-by-side, false for stacked
+---@return ApplicationLayout.Geometry?
+function ApplicationLayout.fractionalPair(context, upperNative, lowerNative, horizontal)
+  assertNative(upperNative, "fractionalPair upper")
+  assertNative(lowerNative, "fractionalPair lower")
+  assert(upperNative.id ~= lowerNative.id, "a pair needs distinct pane ids")
+  assert(type(horizontal) == "boolean", "fractionalPair needs its orientation")
+  local primary = assert(context.primary, "fractional pair resolution requires its primary surface")
+  local usable = ApplicationLayout.usableBounds(primary.surface)
+  if usable == nil then
+    return nil
+  end
+  local envelopeWidth = horizontal and 512 or 256
+  local envelopeHeight = horizontal and 192 or 384
+  local scale = math.min(usable.width / envelopeWidth, usable.height / envelopeHeight)
+  if not (scale > 0) then
+    return nil
+  end
+  local originX = usable.x + (usable.width - envelopeWidth * scale) / 2
+  local originY = usable.y + (usable.height - envelopeHeight * scale) / 2
+  local function placement(native, rectX, rectY)
+    return {
+      frame = {
+        x = originX + rectX * scale,
+        y = originY + rectY * scale,
+        width = native.width * scale,
+        height = native.height * scale,
+      },
+      origin = { x = originX + rectX * scale, y = originY + rectY * scale },
+      scale = scale,
+      logicalWidth = native.width,
+      logicalHeight = native.height,
+    }
+  end
+  local upper = placement(upperNative, 0, 0)
+  local lower
+  if horizontal then
+    lower = placement(lowerNative, upperNative.width, 0)
+  else
+    lower = placement(lowerNative, 0, upperNative.height)
+  end
+  return {
+    placements = { [upperNative.id] = upper, [lowerNative.id] = lower },
+    frames = {},
+  }
+end
+
 return ApplicationLayout

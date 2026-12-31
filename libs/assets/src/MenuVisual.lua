@@ -144,6 +144,257 @@ function MenuVisual.prepareClip(spec)
   }
 end
 
+-- Generated-manifest records arrive in the shapes their caches publish,
+-- and those shapes differ by family: Berry Pots and the Alph families
+-- flatten a visual into its frames (offsetX/offsetY, duration in
+-- `ticks`, playback loop/once/static with a one-based loopFrom), Easy
+-- Chat names the source duration/playMode with a zero-based
+-- loopStartFrameIdx, and Party nests the offset as {x, y} (absent means
+-- the zero origin its consumers already documented) beside
+-- durationTicks and loopFrom. The conversions below accept exactly
+-- those published fields, reject every other combination with the
+-- caller's context, and delegate to `visual`/`prepareClip` so sampling
+-- semantics are defined once.
+local MANIFEST_VISUAL_KEYS =
+  { image = true, width = true, height = true, offsetX = true, offsetY = true, offset = true, region = true }
+local MANIFEST_FRAME_KEYS = {
+  image = true,
+  width = true,
+  height = true,
+  offsetX = true,
+  offsetY = true,
+  offset = true,
+  region = true,
+  ticks = true,
+  duration = true,
+  durationTicks = true,
+}
+local MANIFEST_CLIP_KEYS = {
+  frames = true,
+  playback = true,
+  loopFrom = true,
+  totalTicks = true,
+  playMode = true,
+  loopStartFrameIdx = true,
+  hideAtFrame = true,
+}
+---@type table<string, { direction: string, playback: string }>
+local PLAY_MODES = {
+  forward = { direction = "forward", playback = "once" },
+  forward_loop = { direction = "forward", playback = "loop" },
+  reverse = { direction = "reverse", playback = "once" },
+  reverse_loop = { direction = "reverse", playback = "loop" },
+}
+
+---@param context unknown
+---@param fallback string
+---@return string
+local function checkContext(context, fallback)
+  assert(type(context) == "string" and context ~= "", fallback .. " requires its context label")
+  return context --[[@as string]]
+end
+
+---@param context string
+---@param message string
+local function manifestFail(context, message)
+  error(context .. ": " .. message, 0)
+end
+
+-- Resolves the offset spellings published by the menu caches: a nested
+-- {x, y} offset, an offsetX/offsetY pair (both or neither), or neither
+-- at all, which the Party and Easy Chat consumers already read as the
+-- zero origin. Mixing the nested and flat spellings is ambiguous and
+-- fails instead of silently picking one.
+---@param fields table<string, unknown> visual fields already stripped of frame durations
+---@param context string
+---@return MenuVisualRecord detached canonical record
+local function manifestVisualFromFields(fields, context)
+  local offsetX, offsetY
+  if fields.offset ~= nil then
+    if fields.offsetX ~= nil or fields.offsetY ~= nil then
+      manifestFail(context, "carries both a nested offset and offsetX/offsetY")
+    end
+    local offset = fields.offset
+    assert(type(offset) == "table", context .. ": its offset is a record")
+    for key in
+      pairs(offset --[[@as table<string, unknown>]])
+    do
+      assert(key == "x" or key == "y", context .. ": its offset carries no unsupported field " .. tostring(key))
+    end
+    offsetX = (offset --[[@as table<string, unknown>]]).x
+    offsetY = (offset --[[@as table<string, unknown>]]).y
+  elseif fields.offsetX ~= nil or fields.offsetY ~= nil then
+    if fields.offsetX == nil or fields.offsetY == nil then
+      manifestFail(context, "carries only one of offsetX/offsetY")
+    end
+    offsetX, offsetY = fields.offsetX, fields.offsetY
+  else
+    offsetX, offsetY = 0, 0
+  end
+  local spec = {
+    image = fields.image,
+    width = fields.width,
+    height = fields.height,
+    offsetX = offsetX,
+    offsetY = offsetY,
+  }
+  if fields.region ~= nil then
+    spec.region = fields.region
+  end
+  local ok, visual = pcall(MenuVisual.visual, spec)
+  assert(ok, context .. ": " .. tostring(visual))
+  return visual --[[@as MenuVisualRecord]]
+end
+
+---@param record unknown
+---@param context string caller label carried by every rejection (for example "background top")
+---@return MenuVisualRecord detached canonical record
+function MenuVisual.manifestVisual(record, context)
+  local label = checkContext(context, "a manifest menu visual")
+  assert(type(record) == "table", label .. ": publishes its visual")
+  local fields = record --[[@as table<string, unknown>]]
+  for key in pairs(fields) do
+    if MANIFEST_VISUAL_KEYS[key] ~= true then
+      manifestFail(label, "carries the unsupported field " .. tostring(key))
+    end
+  end
+  return manifestVisualFromFields(fields, label)
+end
+
+---@param frame unknown
+---@param context string
+---@param index integer
+---@return { visual: MenuVisualRecord, durationTicks: integer }
+local function manifestFrame(frame, context, index)
+  local frameLabel = context .. " frame " .. index
+  assert(type(frame) == "table", frameLabel .. " publishes")
+  local fields = frame --[[@as table<string, unknown>]]
+  for key in pairs(fields) do
+    if MANIFEST_FRAME_KEYS[key] ~= true then
+      manifestFail(frameLabel, "carries the unsupported field " .. tostring(key))
+    end
+  end
+  local duration, durationCount = nil, 0
+  for _, key in ipairs({ "ticks", "duration", "durationTicks" }) do
+    if fields[key] ~= nil then
+      duration, durationCount = fields[key], durationCount + 1
+    end
+  end
+  if durationCount == 0 then
+    manifestFail(frameLabel, "carries no duration (ticks, duration, or durationTicks)")
+  end
+  if durationCount > 1 then
+    manifestFail(frameLabel, "carries more than one duration field")
+  end
+  local visualFields = {}
+  for _, key in ipairs({ "image", "width", "height", "offsetX", "offsetY", "offset", "region" }) do
+    visualFields[key] = fields[key]
+  end
+  return {
+    visual = manifestVisualFromFields(visualFields, frameLabel),
+    durationTicks = duration --[[@as integer]],
+  }
+end
+
+-- Converts one published manifest clip record to a prepared clip.
+-- Playback forms: `playback` loop/once (forward) or static (normalized
+-- to a validated one-frame once), or the source `playMode` forward,
+-- forward_loop, reverse, reverse_loop mapped onto direction/playback
+-- without changing sampling. The loop index is the one-based
+-- `loopFrom` beside `playback`, or the zero-based `loopStartFrameIdx`
+-- beside `playMode`; mixing the two spellings, or carrying
+-- `hideAtFrame`, which no canonical clip can express, fails loudly. A
+-- published `totalTicks`, when present, must equal the summed frame
+-- durations.
+---@param record unknown
+---@param context string caller label carried by every rejection
+---@return MenuVisualPreparedClip detached prepared clip
+function MenuVisual.manifestClip(record, context)
+  local label = checkContext(context, "a manifest menu clip")
+  assert(type(record) == "table", label .. " publishes its clip")
+  local clip = record --[[@as table<string, unknown>]]
+  for key in pairs(clip) do
+    if MANIFEST_CLIP_KEYS[key] ~= true then
+      manifestFail(label, "carries the unsupported field " .. tostring(key))
+    end
+  end
+  if clip.hideAtFrame ~= nil then
+    manifestFail(label, "carries the unsupported hideAtFrame")
+  end
+  local direction, playback, loopFrom, isStatic
+  if clip.playback ~= nil and clip.playMode ~= nil then
+    manifestFail(label, "carries both playback and playMode")
+  elseif clip.playMode ~= nil then
+    if clip.loopFrom ~= nil then
+      manifestFail(label, "carries loopFrom beside playMode; its loop index is loopStartFrameIdx")
+    end
+    local mode = assert(
+      PLAY_MODES[
+        clip.playMode --[[@as string]]
+      ],
+      label .. ": carries the unsupported playMode: " .. tostring(clip.playMode)
+    )
+    local loopStart = clip.loopStartFrameIdx
+    if
+      not isInteger(loopStart)
+      or loopStart --[[@as integer]]
+        < 0
+    then
+      manifestFail(label, "carries no valid zero-based loopStartFrameIdx")
+    end
+    direction, playback = mode.direction, mode.playback
+    loopFrom = loopStart --[[@as integer]] + 1
+  elseif clip.playback ~= nil then
+    if clip.loopStartFrameIdx ~= nil then
+      manifestFail(label, "carries loopStartFrameIdx beside playback; its loop index is loopFrom")
+    end
+    if clip.playback == "loop" then
+      direction, playback = "forward", "loop"
+    elseif clip.playback == "once" then
+      direction, playback = "forward", "once"
+    elseif clip.playback == "static" then
+      direction, playback, isStatic = "forward", "once", true
+    else
+      manifestFail(label, "carries the unsupported playback: " .. tostring(clip.playback))
+    end
+    loopFrom = clip.loopFrom
+  else
+    manifestFail(label, "carries neither playback nor playMode")
+  end
+
+  local frames = clip.frames
+  assert(type(frames) == "table" and #frames >= 1, label .. " carries its frames")
+  local frameList = frames --[[@as table]]
+  local frameCount = 0
+  for key in pairs(frameList) do
+    frameCount = frameCount + 1
+    assert(type(key) == "number" and isInteger(key) and key >= 1 and key <= #frameList, label .. " frames are dense")
+  end
+  assert(frameCount == #frameList, label .. " frames are dense")
+  if isStatic == true and #frameList ~= 1 then
+    manifestFail(label, "is static but carries " .. #frameList .. " frames")
+  end
+  local specFrames = {}
+  for index = 1, #frameList do
+    specFrames[index] = manifestFrame(frameList[index], label, index)
+  end
+  local ok, prepared = pcall(MenuVisual.prepareClip, {
+    frames = specFrames,
+    direction = direction --[[@as string]],
+    playback = playback --[[@as string]],
+    loopFrom = loopFrom --[[@as integer]],
+  })
+  assert(ok, label .. ": " .. tostring(prepared))
+  local preparedClip = prepared --[[@as MenuVisualPreparedClip]]
+  if clip.totalTicks ~= nil and clip.totalTicks ~= preparedClip.totalTicks then
+    manifestFail(
+      label,
+      "carries totalTicks " .. tostring(clip.totalTicks) .. " but its frames sum to " .. preparedClip.totalTicks
+    )
+  end
+  return preparedClip
+end
+
 ---@param clip MenuVisualPreparedClip
 ---@param tick integer nonnegative elapsed fixed ticks
 ---@return integer frame index selected at the tick

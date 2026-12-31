@@ -1627,4 +1627,141 @@ function T.standard_painter_draws_only_authentic_committed_leaves_by_default()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "painter checks leak no borrow")
 end
 
+-- Manifest declarations authenticate the published record shapes
+-- (Berry Pots ticks/playback, Easy Chat playMode/duration, Party
+-- nested offset/durationTicks) into the same opaque tokens as
+-- image/clip, detach from caller mutation, and prepared clips expose
+-- their timing instead of forcing consumers to hardcode it.
+function T.manifest_declarations_prepare_draw_and_expose_clip_timing()
+  local bundle, _pool, state, graphics, _graphicsState, _events, scope = newHarness()
+
+  local backgroundRecord = fullRecord(SHARED, -3, 5)
+  local soilRecord = {
+    frames = {
+      { image = B_PATH, width = 16, height = 8, offsetX = 1, offsetY = 2, ticks = 2, region = { x = 0, y = 0, width = 16, height = 8 } },
+      { image = B_PATH, width = 16, height = 8, offsetX = 10, offsetY = -3, ticks = 3, region = { x = 16, y = 0, width = 16, height = 8 } },
+    },
+    playback = "loop",
+    loopFrom = 2,
+    totalTicks = 5,
+  }
+  local cursorRecord = {
+    frames = {
+      { image = C_PATH, width = 16, height = 8, offset = { x = 0, y = 0 }, durationTicks = 6, region = { x = 0, y = 0, width = 16, height = 8 } },
+    },
+    playback = "static",
+    loopFrom = 1,
+  }
+  local arrowRecord = {
+    frames = {
+      { image = B_PATH, width = 16, height = 8, offsetX = 0, offsetY = 0, duration = 2, region = { x = 32, y = 0, width = 16, height = 8 } },
+    },
+    playMode = "reverse_loop",
+    loopStartFrameIdx = 0,
+  }
+
+  local background = bundle.imageDeclaration(backgroundRecord, "background top")
+  local soil = bundle.clipDeclaration(soilRecord, "common clip soil")
+  local cursor = bundle.clipDeclaration(cursorRecord, "party cursor")
+  local arrow = bundle.clipDeclaration(arrowRecord, "sprite sequence templateArrowRight")
+  Assert.isNil(background.image, "a manifest image declaration exposes no raw image path")
+  Assert.isNil(soil.frames, "a manifest clip declaration exposes no raw frames")
+  Assert.equal(countOf(state.requests, B_PATH), 0, "manifest declaration makes no pool request")
+
+  -- Mutating every published record afterwards changes nothing admitted.
+  backgroundRecord.offsetX = 99
+  soilRecord.frames[1].offsetX = 99
+  soilRecord.frames[1].ticks = 50
+  soilRecord.playback = "once"
+
+  local assets = commitSelection(
+    scope,
+    { background = background, soil = soil, cursor = cursor, arrow = arrow },
+    64
+  )
+  local backgroundDraw = drawLeaf(assets.background, graphics, 10, 10)
+  Assert.deepEqual({ backgroundDraw.x, backgroundDraw.y }, { 7, 15 }, "the manifest image offset applies once")
+  local soilFirst = drawLeaf(assets.soil:sample(0), graphics, 100, 50)
+  Assert.deepEqual({ soilFirst.x, soilFirst.y }, { 101, 52 }, "the Berry Pots frame offset and ticks apply")
+  local soilLoop = drawLeaf(assets.soil:sample(5), graphics, 100, 50)
+  Assert.deepEqual({ soilLoop.x, soilLoop.y }, { 110, 47 }, "the Berry Pots loop re-enters at loopFrom")
+  local cursorDraw = drawLeaf(assets.cursor:sample(9999), graphics, 0, 0)
+  Assert.deepEqual({ cursorDraw.x, cursorDraw.y }, { 0, 0 }, "the static Party clip holds its one frame")
+
+  -- Timing metadata reads from the admitted clip, never a hardcoded copy.
+  Assert.equal(assets.soil:totalTicks(), 5, "the prepared clip reports its total ticks")
+  Assert.equal(assets.soil:loopTicks(), 3, "the prepared clip reports its loop suffix ticks")
+  Assert.equal(assets.soil:frameCount(), 2, "the prepared clip reports its frame count")
+  Assert.equal(assets.soil:frameDuration(1), 2, "frame durations stay addressable")
+  Assert.equal(assets.soil:frameDuration(2), 3, "the admitted ticks survive caller mutation")
+  Assert.equal(assets.soil:playback(), "loop", "the Berry Pots playback survives")
+  Assert.equal(assets.soil:direction(), "forward", "playback clips play forward")
+  Assert.equal(assets.soil:loopFrom(), 2, "the one-based loop start survives")
+  Assert.equal(assets.cursor:playback(), "once", "static normalizes to once on the prepared clip")
+  Assert.equal(assets.cursor:totalTicks(), 6, "the static clip reports its single duration")
+  Assert.equal(assets.arrow:direction(), "reverse", "playMode reverse_loop maps its direction")
+  Assert.equal(assets.arrow:playback(), "loop", "playMode reverse_loop maps its playback")
+  Assert.equal(assets.arrow:loopFrom(), 1, "the zero-based loop index converts by one")
+  Assert.throws(function()
+    return assets.soil:frameDuration(0)
+  end, "a zero frame duration index is rejected")
+  Assert.throws(function()
+    return assets.soil:frameDuration(3)
+  end, "a frame duration past the clip is rejected")
+
+  -- Rejections carry the caller's context and enroll nothing.
+  local requestsBefore = countOf(state.requests, SHARED) + countOf(state.requests, B_PATH) + countOf(state.requests, C_PATH)
+  local function rejected(makeDeclaration, why)
+    local ok, failure = pcall(makeDeclaration)
+    Assert.isFalse(ok, why)
+    Assert.isTrue(
+      tostring(failure):find("common clip soil", 1, true) ~= nil,
+      why .. " names its context: " .. tostring(failure)
+    )
+  end
+  rejected(function()
+    return bundle.clipDeclaration({
+      frames = {
+        { image = B_PATH, width = 16, height = 8, offsetX = 0, offsetY = 0, ticks = 2 },
+        { image = B_PATH, width = 16, height = 8, offsetX = 0, offsetY = 0, ticks = 2 },
+      },
+      playback = "static",
+      loopFrom = 1,
+    }, "common clip soil")
+  end, "a multi-frame static manifest clip is rejected")
+  rejected(function()
+    return bundle.clipDeclaration({
+      frames = { { image = B_PATH, width = 16, height = 8, offsetX = 0, offsetY = 0, ticks = 2 } },
+      playback = "loop",
+      loopFrom = 1,
+      totalTicks = 99,
+    }, "common clip soil")
+  end, "a disagreeing published totalTicks is rejected")
+  rejected(function()
+    return bundle.imageDeclaration({
+      image = B_PATH,
+      width = 16,
+      height = 8,
+      offsetX = 0,
+      offsetY = 0,
+      ticks = 2,
+    }, "common clip soil")
+  end, "an image declaration carrying a duration is rejected")
+  Assert.equal(
+    countOf(state.requests, SHARED) + countOf(state.requests, B_PATH) + countOf(state.requests, C_PATH),
+    requestsBefore,
+    "rejected manifest declarations enroll no request"
+  )
+  drawLeaf(assets.background, graphics, 10, 10)
+
+  Assert.isNil(scope:release())
+  Assert.throws(function()
+    return assets.soil:totalTicks()
+  end, "timing metadata dies with its generation")
+  Assert.throws(function()
+    return assets.soil:sample(0)
+  end, "a released manifest clip can no longer sample")
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "manifest declarations leak no borrow")
+end
+
 return { tests = T }

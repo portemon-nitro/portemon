@@ -124,6 +124,46 @@ visuals.common.soil:frame(pot.soil + 1):draw(graphics, anchorX, 99)
 plant[stageRole]:sample(pot.clipElapsed * 2):draw(graphics, anchorX, 96)
 ```
 
+Prepared clips also expose their admitted timing as read-only
+metadata, so a consumer never hardcodes a manifest clip's durations
+beside its selection: `totalTicks()` (first-pass sum), `loopTicks()`
+(loop-suffix sum), `frameCount()`, `frameDuration(index)` (one-based),
+`playback()` (`once`/`loop`), `direction()` (`forward`/`reverse`),
+and `loopFrom()` (one-based). These read the same canonical clip as
+`sample`/`frame` and fail on a stale, discarded, or released clip.
+A plain `MenuVisual.prepareClip` result carries the same facts as
+fields (`totalTicks`, `suffixTicks`, `loopFrom`, `direction`,
+`playback`, and its `frames`), read-only by contract.
+
+## Manifest declarations
+
+`MenuVisualBundle.imageDeclaration(record, context)` and
+`MenuVisualBundle.clipDeclaration(record, context)` build the same
+authenticated declarations directly from a published manifest
+record, in whichever shape of the generated menu caches names it;
+`MenuVisual.manifestVisual` / `MenuVisual.manifestClip` are the
+underlying canonical conversions for consumers that prepare clips
+without the bundle. Declaration stays pure data, and every rejection
+already carries `context` — do not wrap these calls to add it again.
+
+| Consumer shape | Visual fields | Frame duration | Playback fields |
+| --- | --- | --- | --- |
+| Berry Pots, Alph, Unown | `image/width/height/offsetX/offsetY`, optional `region` | `ticks` | `playback` (`loop`/`once`/`static`) + one-based `loopFrom`; optional `totalTicks` must equal the frame sum |
+| Easy Chat | same, offsets optional | `duration` | `playMode` (`forward`/`forward_loop`/`reverse`/`reverse_loop`) + zero-based `loopStartFrameIdx` |
+| Party | nested `offset = {x, y}` or absent (= zero origin), optional `region` | `durationTicks` | `playback` (`loop`/`once`/`static`) + one-based `loopFrom` |
+
+Normalization never changes sampling: `static` becomes a validated
+one-frame `once`, `loop`/`once` stay forward, and each `playMode`
+maps onto the canonical direction/playback pair. Ambiguous or
+unsupported combinations fail loudly with the context: mixing
+`playback` with `playMode` (or their loop spellings), half an
+`offsetX`/`offsetY` pair or both offset spellings at once, more than
+one duration spelling on a frame, a multi-frame `static`, a
+disagreeing `totalTicks`, `hideAtFrame`, a canonical `direction`
+field, unknown fields, and frames that name their visual indirectly
+(such as Summary's visual-name lookup, which needs its family's
+resolver and is not a manifest visual record).
+
 For standard `MenuSurface`/`MenuPainter` surfaces, omit the `image`
 adapter and put prepared leaves (or clip frames) in
 `MenuSurface.image` nodes; the painter defaults to the authenticated
@@ -162,3 +202,6 @@ the leaf boundary by
 - [ ] Plans validated before adoption; retirement drained last.
 - [ ] Draw reads only the published prepared tree; no loading at paint.
 - [ ] Release/discard paths exercised, including a staged failure.
+- [ ] Manifest records declared via `imageDeclaration`/`clipDeclaration`
+      with a role context; clip timing read from the prepared clip's
+      metadata methods, not hardcoded beside the selection.

@@ -20,6 +20,13 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@class PreparedBundleClip
 ---@field sample fun(self: PreparedBundleClip, tick: integer): PreparedBundleVisual
 ---@field frame fun(self: PreparedBundleClip, index: integer): PreparedBundleVisual
+---@field totalTicks fun(self: PreparedBundleClip): integer total duration of the first pass in ticks
+---@field loopTicks fun(self: PreparedBundleClip): integer duration of the repeated loop suffix in ticks
+---@field frameCount fun(self: PreparedBundleClip): integer
+---@field frameDuration fun(self: PreparedBundleClip, index: integer): integer duration of one frame in ticks
+---@field playback fun(self: PreparedBundleClip): string canonical playback, once or loop
+---@field direction fun(self: PreparedBundleClip): string canonical direction, forward or reverse
+---@field loopFrom fun(self: PreparedBundleClip): integer one-based first frame of the loop suffix
 ---@class MenuVisualBundleCandidate
 
 ---@class MenuVisualBundleAllowance
@@ -567,6 +574,59 @@ function PreparedClip:sample(tick)
   return frames[index] --[[@as PreparedBundleVisual]]
 end
 
+-- Read-only timing metadata over the admitted canonical clip, so a
+-- consumer derives pass/loop durations and frame counts from the
+-- manifest record it declared instead of hardcoding them beside the
+-- selection. Like sampling, this is pure arithmetic over the private
+-- canonical clip and fails on a stale or foreign clip.
+---@return integer
+function PreparedClip:totalTicks()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).totalTicks
+end
+
+---@return integer
+function PreparedClip:loopTicks()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).suffixTicks
+end
+
+---@return integer
+function PreparedClip:frameCount()
+  local record = clipRecordOf(self)
+  return #(record.clip --[[@as MenuVisualPreparedClip]]).frames
+end
+
+---@param index integer
+---@return integer
+function PreparedClip:frameDuration(index)
+  local record = clipRecordOf(self)
+  assert(isInteger(index), "a clip frame index must be an integer")
+  local frames = (record.clip --[[@as MenuVisualPreparedClip]]).frames
+  assert(index >= 1 and index <= #frames, "a clip frame index addresses a prepared frame")
+  return frames[
+    index --[[@as integer]]
+  ].durationTicks
+end
+
+---@return string
+function PreparedClip:playback()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).playback
+end
+
+---@return string
+function PreparedClip:direction()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).direction
+end
+
+---@return integer
+function PreparedClip:loopFrom()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).loopFrom
+end
+
 ---@param index integer
 ---@return PreparedBundleVisual
 function PreparedClip:frame(index)
@@ -577,22 +637,51 @@ function PreparedClip:frame(index)
   return frames[index] --[[@as PreparedBundleVisual]]
 end
 
----@param record MenuVisualRecord
+---@param visual MenuVisualRecord
 ---@return MenuVisualDeclaration
-function MenuVisualBundle.image(record)
-  local visual = MenuVisual.visual(record)
+local function mintImageDeclaration(visual)
   local token = {} --[[@as MenuVisualDeclaration]]
   declarationByToken[token] = { kind = "image", visual = visual }
   return token
 end
 
----@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer }
+---@param clip MenuVisualPreparedClip
 ---@return MenuClipDeclaration
-function MenuVisualBundle.clip(spec)
-  local clip = MenuVisual.prepareClip(spec)
+local function mintClipDeclaration(clip)
   local token = {} --[[@as MenuClipDeclaration]]
   declarationByToken[token] = { kind = "clip", clip = clip }
   return token
+end
+
+---@param record MenuVisualRecord
+---@return MenuVisualDeclaration
+function MenuVisualBundle.image(record)
+  return mintImageDeclaration(MenuVisual.visual(record))
+end
+
+---@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer }
+---@return MenuClipDeclaration
+function MenuVisualBundle.clip(spec)
+  return mintClipDeclaration(MenuVisual.prepareClip(spec))
+end
+
+-- Declarations straight from a published manifest record, in any of
+-- the shapes the generated menu caches publish (see
+-- MenuVisual.manifestVisual/manifestClip). Every rejection already
+-- carries `context`, so callers must not wrap these again. Declaration
+-- stays pure data: no pool or graphics work happens here.
+---@param record table<string, unknown>
+---@param context string caller label carried by every rejection (for example "plant clip oran stage ripe")
+---@return MenuVisualDeclaration
+function MenuVisualBundle.imageDeclaration(record, context)
+  return mintImageDeclaration(MenuVisual.manifestVisual(record, context))
+end
+
+---@param record table<string, unknown>
+---@param context string caller label carried by every rejection (for example "common clip soil")
+---@return MenuClipDeclaration
+function MenuVisualBundle.clipDeclaration(record, context)
+  return mintClipDeclaration(MenuVisual.manifestClip(record, context))
 end
 
 ---@param graphics love.graphics

@@ -850,7 +850,7 @@ end
 -- Message templates resolve substitution tokens by their source
 -- MessageFormat field slot, not by positional order of appearance.
 function T.tests.message_templates_bind_substitutions_by_source_field_slot()
-  local Surface = require("game.hgss.src.berrypots.BerryPotsSurface")
+  local PreparedMenuText = require("libs.hgss.src.ui.PreparedMenuText")
   local fontDef = {
     charmap = { ["2"] = 2, [" "] = 32, C = 3, H = 4, E = 5, R = 6, I = 7 },
   }
@@ -859,12 +859,34 @@ function T.tests.message_templates_bind_substitutions_by_source_field_slot()
     { kind = "glyph", code = fontDef.charmap[" "], text = " " },
     { kind = "substitution", control = 0x0108, args = { 0, 0 } },
   }
-  local expanded = Surface.formatTemplate(tokens, { [0] = "CHERI", [1] = "2 " }, fontDef)
+  local expanded = PreparedMenuText.formatTemplate(
+    tokens,
+    { [0] = "CHERI", [1] = "2 " },
+    fontDef,
+    "berry pots combo hasBerries"
+  )
   local codes = {}
   for _, token in ipairs(expanded) do
     codes[#codes + 1] = token.code
   end
   Assert.deepEqual(codes, { 2, 32, 32, 3, 4, 5, 6, 7 }, "the quantity token binds slot 1 before the berry name slot 0")
+
+  local slotFailure = Assert.throws(function()
+    PreparedMenuText.formatTemplate(tokens, { [0] = "CHERI" }, fontDef, "berry pots combo hasBerries")
+  end, "an unknown slot must fail instead of falling back")
+  Assert.isTrue(
+    tostring(slotFailure):find("berry pots combo hasBerries", 1, true) ~= nil
+      and tostring(slotFailure):find("slot 1", 1, true) ~= nil,
+    "the slot failure is context-labelled and names the slot: " .. tostring(slotFailure)
+  )
+  local charFailure = Assert.throws(function()
+    PreparedMenuText.formatTemplate(tokens, { [0] = "CHERI?", [1] = "2 " }, fontDef, "berry pots combo hasBerries")
+  end, "an unknown character must fail instead of mapping to glyph 0")
+  Assert.isTrue(
+    tostring(charFailure):find("berry pots combo hasBerries", 1, true) ~= nil
+      and tostring(charFailure):find("unknown character", 1, true) ~= nil,
+    "the glyph failure is context-labelled and names the character: " .. tostring(charFailure)
+  )
 end
 
 -- The registered route publishes the taken close result's shared input
@@ -1159,7 +1181,10 @@ local function assertStrictStatusAssets(screen, label)
   Assert.notNil(assets.visuals.backgrounds.top, label .. " selects the top pane")
   Assert.notNil(assets.visuals.common.soil, label .. " selects the soil clip")
   Assert.equal(type(assets.visuals.plants), "table", label .. " carries the plant groups")
-  Assert.notNil(assets.texts and assets.texts.roles and assets.texts.roles.idle, label .. " prepares text")
+  Assert.notNil(
+    assets.texts and type(assets.texts.get) == "function" and assets.texts:get("roles", "idle"),
+    label .. " prepares text"
+  )
   Assert.equal(type(assets.renderer), "table", label .. " carries its renderer")
   Assert.equal(type(assets.renderer.drawPair), "function", label .. " renderer draws the pair")
   Assert.equal(type(assets.growth), "table", label .. " carries growth facts")
@@ -1480,6 +1505,450 @@ function T.tests.watering_disposal_with_a_failing_cue_stop_still_drains()
   Assert.isNil(screen:dispose(), "a repeated dispose after failure is harmless")
   Assert.equal(stopAttempts, 1, "a repeated dispose never retries the cue stop")
   Assert.equal(world.lease.releases, 1, "a repeated dispose never re-releases the lease")
+end
+
+-- A growth effect that starts on a later tick begins at its own age
+-- zero while an earlier effect keeps its own count: no effect
+-- inherits the screen-global elapsed time.
+function T.tests.a_late_growth_effect_starts_at_its_own_age()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, minutesToNextStage = 100 }),
+    [2] = growingPot(world, { stage = 1, minutesToNextStage = 400 }),
+  })
+  local screen = openWorld(world)
+  Drive.setClockMinutes(world, 180)
+  screen:updateFixed({})
+  Assert.equal(Drive.growthEffectAgeOf(screen, 0), 0, "the first effect starts at age zero")
+  Assert.isNil(Drive.growthEffectAgeOf(screen, 1), "the second pot sparkles nothing yet")
+  Drive.step(screen, 10)
+  Drive.setClockMinutes(world, 400)
+  screen:updateFixed({})
+  Assert.equal(Drive.growthEffectAgeOf(screen, 1), 0, "the late effect starts at its own age zero")
+  Assert.isTrue(
+    (Drive.growthEffectAgeOf(screen, 0) or -1) >= 10,
+    "the earlier effect keeps its own advancing age"
+  )
+  screen:dispose()
+end
+
+-- The renderer samples each growth effect at its own task age
+-- (30Hz to 60Hz doubled), regardless of any screen-global clock the
+-- view still carries.
+function T.tests.the_renderer_samples_each_growth_effect_at_its_own_age()
+  local Surface = require("game.hgss.src.berrypots.BerryPotsSurface")
+  local ink = {
+    foreground = { r = 0, g = 0, b = 0 },
+    shadow = { r = 255, g = 255, b = 255 },
+    background = { r = 255, g = 255, b = 255 },
+  }
+  local textColors = { status = ink, close = ink, listNormal = ink, listSelected = ink }
+  local font = { drawLineWithPalette = function() end }
+  local renderer = Surface.newRenderer({
+    text1 = font,
+    text4 = font,
+    window = { drawWindow = function() end },
+    textColors = textColors,
+  })
+  local function fakeClip(sink)
+    local function leaf(ticks)
+      return {
+        draw = function(_, _, x, y)
+          sink[#sink + 1] = { ticks = ticks, x = x, y = y }
+        end,
+      }
+    end
+    return {
+      sample = function(_, ticks)
+        return leaf(ticks)
+      end,
+      frame = function(_, frameIndex)
+        return leaf(frameIndex)
+      end,
+    }
+  end
+  local effectDraws = {}
+  local idleLeaf = { draw = function() end }
+  local pots = {}
+  for index = 1, 4 do
+    pots[index] = { stage = 0, soil = 0, berryKey = false, yield = 0, clipElapsed = 0 }
+  end
+  local view = {
+    phase = "idle",
+    pots = pots,
+    elapsed = 50,
+    growthEffects = { { index = 2, active = true, age = 3 } },
+    growthEffectElapsed = 99,
+    cursorVisible = false,
+    flights = {},
+    brightness = 0,
+    closePressed = false,
+    messageRole = "",
+  }
+  local assets = {
+    visuals = {
+      backgrounds = { top = idleLeaf, bottom = idleLeaf },
+      common = {
+        cancel = fakeClip({}),
+        soil = fakeClip({}),
+        growthEffect = fakeClip(effectDraws),
+      },
+      plants = {},
+    },
+    texts = {
+      get = function(_, bucket, key)
+        if bucket == "rows" and key == "close" then
+          return {}
+        end
+        return nil
+      end,
+    },
+  }
+  local graphics = {
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
+    setColor = function() end,
+    rectangle = function() end,
+  }
+  local plan = {
+    panes = {
+      {
+        id = "main",
+        placement = {
+          frame = { x = 0, y = 0, width = 256, height = 192 },
+          origin = { x = 0, y = 0 },
+          scale = 1,
+          logicalWidth = 256,
+          logicalHeight = 192,
+        },
+      },
+    },
+  }
+  renderer:drawPair(graphics, { view = view, assets = assets }, plan)
+  Assert.equal(#effectDraws, 1, "the one active effect draws once")
+  Assert.equal(effectDraws[1].ticks, 6, "the effect samples at its own age doubled, not the screen clock")
+  Assert.equal(effectDraws[1].x, 81, "the effect draws at its pot anchor")
+  Assert.equal(effectDraws[1].y, 88, "the effect draws at the effect anchor height")
+end
+
+-- Command payloads are exact: pot and row carry one bounded integer
+-- index and close carries nothing, and every malformed shape fails
+-- loudly at validation instead of reaching a handler.
+function T.tests.command_payloads_validate_exactly_and_reject_malformed_shapes()
+  local Surface = require("game.hgss.src.berrypots.BerryPotsSurface")
+  Assert.deepEqual(Surface.stageKinds({ phase = "idle" }), { "pot", "close" }, "idle admits pot and close")
+  Assert.deepEqual(Surface.stageKinds({ phase = "growth" }), { "pot", "close" }, "growth admits pot and close")
+  Assert.deepEqual(Surface.stageKinds({ phase = "watering" }), { "pot" }, "watering admits pots only, never close")
+  Assert.deepEqual(Surface.stageKinds({ phase = "context" }), { "row" }, "context admits rows only")
+  Assert.deepEqual(Surface.stageKinds({ phase = "wait" }), {}, "other phases admit nothing")
+
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  local commands = screen._commands
+  commands.pot.validate({ kind = "pot", index = 0 })
+  commands.pot.validate({ kind = "pot", index = 3 })
+  commands.row.validate({ kind = "row", index = 2 })
+  commands.close.validate({ kind = "close" })
+  Assert.throws(function()
+    commands.pot.validate({ kind = "pot", index = 4 })
+  end, "a pot index past the last pot is rejected")
+  Assert.throws(function()
+    commands.pot.validate({ kind = "pot", index = 1.5 })
+  end, "a fractional pot index is rejected")
+  Assert.throws(function()
+    commands.pot.validate({ kind = "pot" })
+  end, "a pot action without its index is rejected")
+  Assert.throws(function()
+    commands.pot.validate({ kind = "pot", index = 1, extra = true })
+  end, "a pot action with an extra field is rejected")
+  Assert.throws(function()
+    commands.row.validate({ kind = "row", index = 3 })
+  end, "a row index past the last row is rejected")
+  Assert.throws(function()
+    commands.row.validate({ kind = "row", index = -1 })
+  end, "a negative row index is rejected")
+  Assert.throws(function()
+    commands.close.validate({ kind = "close", index = 0 })
+  end, "a close action with an extra field is rejected")
+  Assert.throws(function()
+    commands.close.validate({ kind = "pot" })
+  end, "a close action naming another kind is rejected")
+  screen:dispose()
+end
+
+-- The published interaction focus tracks the screen selection and
+-- the context focus through keyboard movement in both directions.
+function T.tests.the_interaction_focus_tracks_keyboard_selection_and_rows()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  Drive.navigate(screen, "right")
+  Assert.equal(screen._interaction:focusId(), "pot1", "right moves the pot focus with the selection")
+  Drive.navigate(screen, "left")
+  Assert.equal(screen._interaction:focusId(), "pot0", "left moves the pot focus back with the selection")
+  Drive.pressConfirm(screen)
+  Assert.equal(screen._interaction:focusId(), "row0", "opening the menu focuses its first row")
+  Drive.navigate(screen, "down")
+  Assert.equal(Drive.focusedRowOf(screen), 1, "down moves the row focus")
+  Assert.equal(screen._interaction:focusId(), "row1", "the interaction focus follows the row")
+  Drive.navigate(screen, "up")
+  Assert.equal(screen._interaction:focusId(), "row0", "up moves the interaction focus back")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(screen._interaction:focusId(), "pot0", "cancelling the menu restores the pot focus")
+  screen:dispose()
+end
+
+-- A close touch rejected during a growth task admits nothing, so a
+-- keyboard direction sharing its tick still moves the selection.
+function T.tests.a_rejected_close_touch_during_growth_does_not_suppress_keyboard()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, minutesToNextStage = 100 }) })
+  local screen = openWorld(world)
+  Drive.setClockMinutes(world, 180)
+  screen:updateFixed({})
+  Assert.isTrue(Drive.growthEffectsOf(screen)[0] == true, "the growth task runs")
+  Drive.batch(screen, {
+    Drive.touch("down", "touch:berry-pots", Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y),
+    { type = "navigate", direction = "right" },
+  })
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "the keyboard direction still moves when the close touch refuses")
+  Assert.isNil(screen:takeResult(), "the refused close publishes no result")
+  screen:dispose()
+end
+
+-- Watering publishes no close control: a close touch admits nothing
+-- and a keyboard direction in the same dwell tick still queues.
+function T.tests.watering_has_no_close_touch_and_keyboard_queueing_survives_it()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = growingPot(world, { stage = 1, moisture = 10 }),
+    [2] = growingPot(world, { stage = 1, moisture = 10 }),
+  })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the first dwell waters the selected pot", 120)
+  Drive.batch(screen, {
+    Drive.touch("down", "touch:berry-pots", Drive.CLOSE_POINT.x, Drive.CLOSE_POINT.y),
+    { type = "navigate", direction = "right" },
+  })
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "the keyboard direction queues when no close control stands")
+  Assert.isNil(screen:takeResult(), "no close control means no close result")
+  screen:dispose()
+end
+
+-- The published host plan of the standing snapshot.
+---@param screen table
+---@return table plan
+local function presentationOf(screen)
+  local plan = screen:status().presentation
+  Assert.notNil(plan, "the screen publishes a presentation plan")
+  return plan
+end
+
+-- The menu token carried by the published host plan.
+---@param screen table
+---@return table? token
+local function menuTokenOf(screen)
+  local plan = presentationOf(screen)
+  return plan.content ~= nil and plan.content.menuSurface or nil
+end
+
+-- Counts fresh host preparations and menu publications at the two
+-- seams the publication memoization must skip on unchanged ticks.
+---@param screen table
+---@return { host: integer, menu: integer } counters
+local function countPublications(screen)
+  local counters = { host = 0, menu = 0 }
+  local sessionPrepare = screen._session.prepare
+  screen._session.prepare = function(self, ...)
+    counters.host = counters.host + 1
+    return sessionPrepare(self, ...)
+  end
+  local interactionPrepare = screen._interaction.preparePublish
+  screen._interaction.preparePublish = function(self, ...)
+    counters.menu = counters.menu + 1
+    return interactionPrepare(self, ...)
+  end
+  return counters
+end
+
+-- Repeated unchanged ready ticks republish nothing: the exact host
+-- plan and menu token stand, neither seam runs again, and the fresh
+-- status view still advances its clocks.
+function T.tests.unchanged_ready_ticks_reuse_the_published_plan()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  local counters = countPublications(screen)
+  local plan = presentationOf(screen)
+  local token = menuTokenOf(screen)
+  local tickBefore = Drive.viewOf(screen:status()).tickCount
+  Drive.step(screen, 5)
+  Assert.equal(presentationOf(screen), plan, "unchanged ticks keep the exact host plan")
+  Assert.equal(menuTokenOf(screen), token, "unchanged ticks keep the exact menu token")
+  Assert.equal(screen._interaction:plan(), token, "the interaction still holds the reused token")
+  Assert.equal(screen._cachedPlan, plan, "the retained plan is the published plan")
+  Assert.equal(counters.host, 0, "no host plan is rebuilt on unchanged ticks")
+  Assert.equal(counters.menu, 0, "no menu publication is re-issued on unchanged ticks")
+  Assert.isTrue(
+    Drive.viewOf(screen:status()).tickCount > tickBefore,
+    "the status view still refreshes each tick"
+  )
+  screen:dispose()
+end
+
+-- Pending preparation ticks likewise reuse the preparing plan while
+-- the lease is still outstanding.
+function T.tests.unready_preparing_ticks_reuse_the_preparing_plan()
+  local world = Drive.makeWorld({ leaseKind = "pending" })
+  local screen = Drive.openScreen(world)
+  Drive.step(screen, 1)
+  local counters = countPublications(screen)
+  local plan = presentationOf(screen)
+  Drive.step(screen, 1)
+  Assert.isTrue(Drive.isPreparing(screen), "the planter still prepares")
+  Assert.equal(presentationOf(screen), plan, "pending ticks keep the preparing plan")
+  Assert.equal(counters.host, 0, "no host plan is rebuilt while preparation pends")
+  Assert.equal(counters.menu, 0, "no menu publication is re-issued while preparation pends")
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- Focus-only changes reuse the host plan while the interaction focus
+-- stays current: pot selection at idle and row focus in the menu
+-- both move without republishing a new plan.
+function T.tests.focus_only_changes_reuse_the_plan_but_track_focus()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  local idlePlan = presentationOf(screen)
+  Drive.navigate(screen, "right")
+  Assert.equal(presentationOf(screen), idlePlan, "selection movement reuses the idle plan")
+  Assert.equal(screen._interaction:focusId(), "pot1", "the interaction focus follows the selection")
+  Assert.equal(screen._interaction:plan(), menuTokenOf(screen), "the interaction holds the reused token")
+
+  Drive.pressConfirm(screen)
+  local contextPlan = presentationOf(screen)
+  Drive.navigate(screen, "down")
+  Assert.equal(presentationOf(screen), contextPlan, "row movement reuses the context plan")
+  Assert.equal(Drive.focusedRowOf(screen), 1, "down focuses the second row")
+  Assert.equal(screen._interaction:focusId(), "row1", "the interaction focus follows the row")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+end
+
+-- Plan-relevant changes republish: opening the context, a different
+-- context row count, and a pot crossing the tall/short threshold
+-- each stand a new plan, while idle and growth ticks between them
+-- share one.
+function T.tests.plan_relevant_changes_republish_a_new_plan()
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [2] = Drive.potRecord({ mulchKey = world.growthMulch, moisture = 0 }),
+  })
+  local screen = openWorld(world)
+  local idlePlan = presentationOf(screen)
+  Drive.pressConfirm(screen)
+  local threeRowPlan = presentationOf(screen)
+  Assert.isTrue(threeRowPlan ~= idlePlan, "opening the context republishes the plan")
+  Assert.equal(#MenuSurface.targets(menuTokenOf(screen)), 3, "the empty pot menu carries three rows")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Drive.navigate(screen, "right")
+  Drive.pressConfirm(screen)
+  Assert.isTrue(presentationOf(screen) ~= threeRowPlan, "a different row count republishes the plan")
+  Assert.equal(#MenuSurface.targets(menuTokenOf(screen)), 2, "the mulched pot menu carries two rows")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  screen:dispose()
+
+  local growing = Drive.makeWorld()
+  withPots(growing, { [1] = growingPot(growing, { stage = 2, minutesToNextStage = 100 }) })
+  local growingScreen = openWorld(growing)
+  local shortPlan = presentationOf(growingScreen)
+  Drive.setClockMinutes(growing, 180)
+  growingScreen:updateFixed({})
+  Assert.equal(world and growing.pots:pot(0).stage, 3, "the catch-up crosses the tall threshold")
+  Assert.isTrue(presentationOf(growingScreen) ~= shortPlan, "the tall geometry republishes the plan")
+  Drive.waitIdle(growingScreen)
+  Assert.equal(presentationOf(growingScreen), presentationOf(growingScreen), "the settled plan stands")
+  growingScreen:dispose()
+end
+
+-- A measurement change republishes even when nothing else moved,
+-- and the following unchanged tick reuses the new plan.
+function T.tests.a_measurement_change_republishes_the_plan()
+  local world = Drive.makeWorld()
+  local screen, runtime = Drive.openScreen(world)
+  Drive.waitIdle(screen)
+  local before = presentationOf(screen)
+  runtime.presentationDisplay.signature = runtime.presentationDisplay.signature .. "|resized"
+  Drive.step(screen, 1)
+  local resized = presentationOf(screen)
+  Assert.isTrue(resized ~= before, "the measurement change republishes the plan")
+  Drive.step(screen, 2)
+  Assert.equal(presentationOf(screen), resized, "unchanged measurements reuse the resized plan")
+  screen:dispose()
+end
+
+-- A Bag excursion clears the interaction plan; the return resyncs it
+-- to the standing token, and a later cleared interaction resyncs
+-- from the reused host plan without rebuilding it.
+function T.tests.a_bag_excursion_and_cleared_interaction_resync_the_menu_plan()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  Assert.isNil(screen._interaction:plan(), "the excursion clears the interaction plan")
+  Drive.pressCancel(screen)
+  Drive.waitIdle(screen)
+  Assert.equal(screen._interaction:plan(), menuTokenOf(screen), "the return resyncs the interaction plan")
+  Assert.equal(screen._interaction:focusId(), "pot0", "the return restores the pot focus")
+
+  local counters = countPublications(screen)
+  local hostPlan = presentationOf(screen)
+  local token = menuTokenOf(screen)
+  screen._interaction:publish(nil)
+  Assert.isNil(screen._interaction:plan(), "the cleared interaction holds no plan")
+  local menuAfterClear = counters.menu
+  Drive.step(screen, 1)
+  Assert.equal(presentationOf(screen), hostPlan, "the host plan is reused after the clear")
+  Assert.equal(screen._interaction:plan(), token, "the reused token is resynced into the interaction")
+  Assert.equal(screen._interaction:focusId(), "pot0", "the resync restores the desired focus")
+  Assert.equal(counters.host, 0, "resyncing rebuilds no host plan")
+  Assert.equal(counters.menu, menuAfterClear + 1, "resyncing republishes the menu exactly once")
+  Drive.step(screen, 2)
+  Assert.equal(counters.menu, menuAfterClear + 1, "settled ticks do not republish again")
+  screen:dispose()
+end
+
+-- A failed preparation never leaves the pre-failure plan standing:
+-- the failed snapshot carries its own plan and the retained cache
+-- holds that plan (or nothing), never the stale idle one.
+function T.tests.a_failed_preparation_never_reuses_the_stale_plan()
+  local world = Drive.makeWorld()
+  local screen = openWorld(world)
+  local idlePlan = presentationOf(screen)
+  local idleToken = menuTokenOf(screen)
+  world.lease.failNextPrepare = "injected plan failure"
+  screen:updateFixed({})
+  Assert.notNil(Drive.preparationErrorOf(screen), "the failure surfaces its diagnostic")
+  Assert.isTrue(presentationOf(screen) ~= idlePlan, "the failed snapshot does not stand the idle plan")
+  Assert.isTrue(menuTokenOf(screen) ~= idleToken, "the failed snapshot does not stand the idle token")
+  Assert.isTrue(screen._cachedPlan ~= idlePlan, "no stale idle plan is retained after the failure")
+  Assert.equal(screen._interaction:plan(), menuTokenOf(screen), "the interaction holds the failed token")
+  Drive.step(screen, 2)
+  Assert.isTrue(presentationOf(screen) ~= idlePlan, "failed ticks never resurrect the idle plan")
+  screen:dispose()
 end
 
 return T

@@ -289,4 +289,251 @@ function T.clip_preparation_and_sampling_reject_malformed_timing_and_indices()
   Assert.isFalse(pcall(MenuVisual.sample, nil, 0), "sampling without a prepared clip fails")
 end
 
+function T.manifest_visual_accepts_the_published_offset_spellings_and_rejects_mixed_ones()
+  local MenuVisual = menuVisualModule()
+  local flat = MenuVisual.manifestVisual(visualRecord("flat", -2, 3), "background top")
+  Assert.deepEqual(flat, visualRecord("flat", -2, 3), "a flat offsetX/offsetY record canonicalizes unchanged")
+
+  local nested = MenuVisual.manifestVisual({
+    image = "assets/generated/menu/nested.g4im",
+    width = 8,
+    height = 8,
+    offset = { x = 4, y = -5 },
+  }, "party frame")
+  Assert.deepEqual(
+    nested,
+    visualRecord("nested", 4, -5),
+    "a nested offset canonicalizes to the flat signed offsets"
+  )
+
+  local bare = MenuVisual.manifestVisual({
+    image = "assets/generated/menu/bare.g4im",
+    width = 8,
+    height = 8,
+  }, "party frame")
+  Assert.deepEqual(bare, visualRecord("bare", 0, 0), "an absent offset rides the documented zero origin")
+
+  local region = MenuVisual.manifestVisual({
+    image = "assets/generated/menu/atlas.g4im",
+    width = 8,
+    height = 8,
+    offset = { x = 1, y = 1 },
+    region = { x = 16, y = 0, width = 8, height = 8 },
+  }, "atlas frame")
+  Assert.deepEqual(region.region, { x = 16, y = 0, width = 8, height = 8 }, "a manifest region rides through")
+
+  local function rejected(record, why, label)
+    local ok, failure = pcall(MenuVisual.manifestVisual, record, label or "background top")
+    Assert.isFalse(ok, why)
+    Assert.isTrue(
+      tostring(failure):find(label or "background top", 1, true) ~= nil,
+      why .. " names its context: " .. tostring(failure)
+    )
+  end
+  rejected({
+    image = "assets/generated/menu/mix.g4im",
+    width = 8,
+    height = 8,
+    offsetX = 1,
+    offset = { x = 1, y = 2 },
+  }, "mixing nested and flat offset spellings fails")
+  rejected({
+    image = "assets/generated/menu/half.g4im",
+    width = 8,
+    height = 8,
+    offsetX = 1,
+  }, "half a flat offset pair fails")
+  rejected({
+    image = "assets/generated/menu/extra.g4im",
+    width = 8,
+    height = 8,
+    offsetX = 0,
+    offsetY = 0,
+    ticks = 2,
+  }, "a frame duration field on an image record fails")
+  rejected(nil, "a missing manifest visual fails", "plant clip oran stage ripe")
+  Assert.isFalse(pcall(MenuVisual.manifestVisual, visualRecord("x", 0, 0), nil), "a contextless manifest visual fails")
+  Assert.isFalse(pcall(MenuVisual.manifestVisual, visualRecord("x", 0, 0), ""), "an empty context fails")
+end
+
+---@param name string
+---@param ticks integer
+---@return table<string, unknown>
+local function berryFrame(name, ticks)
+  local frame = visualRecord(name, 1, -1)
+  frame.ticks = ticks
+  return frame
+end
+
+function T.manifest_clip_accepts_the_berry_pots_party_and_easy_chat_shapes()
+  local MenuVisual = menuVisualModule()
+
+  -- Berry Pots: flat frames with ticks, playback loop/once/static, a
+  -- one-based loopFrom, and a published totalTicks that must agree.
+  local soil = MenuVisual.manifestClip({
+    frames = { berryFrame("soil-1", 2), berryFrame("soil-2", 3) },
+    playback = "loop",
+    loopFrom = 2,
+    totalTicks = 5,
+  }, "common clip soil")
+  Assert.equal(soil.totalTicks, 5, "the Berry Pots total ticks survive")
+  Assert.equal(soil.suffixTicks, 3, "the loop suffix is frame 2 only")
+  Assert.equal(soil.loopFrom, 2, "the one-based loop start survives")
+  Assert.equal(select(1, sampledFrame(soil, 5)), 2, "Berry Pots loop re-enters at loopFrom")
+  Assert.equal(select(1, sampledFrame(soil, 2)), 2, "Berry Pots frame durations come from ticks")
+
+  local static = MenuVisual.manifestClip({
+    frames = { berryFrame("seed", 4) },
+    playback = "static",
+    loopFrom = 1,
+    totalTicks = 4,
+  }, "common clip seed")
+  Assert.equal(static.playback, "once", "static normalizes to one-frame once")
+  Assert.equal(select(1, sampledFrame(static, 9999)), 1, "a normalized static clip never drifts")
+
+  -- Party: nested offsets, durationTicks, playback, one-based loopFrom.
+  local party = MenuVisual.manifestClip({
+    frames = {
+      { image = "assets/generated/party/a.g4im", width = 8, height = 8, offset = { x = 2, y = 0 }, durationTicks = 2 },
+      { image = "assets/generated/party/b.g4im", width = 8, height = 8, durationTicks = 3 },
+    },
+    playback = "once",
+    loopFrom = 1,
+  }, "party cursor")
+  Assert.equal(party.totalTicks, 5, "Party durations come from durationTicks")
+  local _, secondVisual = sampledFrame(party, 2)
+  Assert.equal(secondVisual.offsetX, 0, "an absent Party offset rides the zero origin")
+  local _, firstVisual = sampledFrame(party, 0)
+  Assert.deepEqual({ firstVisual.offsetX, firstVisual.offsetY }, { 2, 0 }, "the nested Party offset applies")
+
+  -- Easy Chat: duration, source playMode, zero-based loopStartFrameIdx.
+  local modes = {
+    forward = { "forward", "once", 1, 3 },
+    forward_loop = { "forward", "loop", 1, 3 },
+    reverse = { "reverse", "once", 3, 1 },
+    reverse_loop = { "reverse", "loop", 3, 1 },
+  }
+  for playMode, expected in pairs(modes) do
+    local frames = {}
+    for index = 1, 3 do
+      local frame = visualRecord("seq-" .. index, index, 0)
+      frame.duration = index
+      frames[index] = frame
+    end
+    local clip = MenuVisual.manifestClip({
+      frames = frames,
+      playMode = playMode,
+      loopStartFrameIdx = 0,
+    }, "sprite sequence cursor")
+    Assert.equal(clip.direction, expected[1], playMode .. " maps its direction")
+    Assert.equal(clip.playback, expected[2], playMode .. " maps its playback")
+    Assert.equal(clip.loopFrom, 1, playMode .. " converts the zero-based loop index")
+    Assert.equal(clip.totalTicks, 6, playMode .. " sums the source durations")
+    Assert.equal(select(1, sampledFrame(clip, 0)), expected[3], playMode .. " starts on its first-pass frame")
+    Assert.equal(select(1, sampledFrame(clip, 5)), expected[4], playMode .. " ends its first pass on its terminal frame")
+  end
+
+  -- A nonzero zero-based loop index shifts by exactly one.
+  local shifted = MenuVisual.manifestClip({
+    frames = { berryFrame("a", 2), berryFrame("b", 2) },
+    playMode = "forward_loop",
+    loopStartFrameIdx = 1,
+  }, "sprite sequence arrow")
+  Assert.equal(shifted.loopFrom, 2, "loopStartFrameIdx 1 addresses frame 2")
+  Assert.equal(select(1, sampledFrame(shifted, 4)), 2, "the shifted loop re-enters at frame 2")
+end
+
+function T.manifest_clip_rejects_unsupported_combinations_with_its_context()
+  local MenuVisual = menuVisualModule()
+  local function rejected(record, why)
+    local ok, failure = pcall(MenuVisual.manifestClip, record, "common clip soil")
+    Assert.isFalse(ok, why)
+    Assert.isTrue(
+      tostring(failure):find("common clip soil", 1, true) ~= nil,
+      why .. " names its context: " .. tostring(failure)
+    )
+  end
+
+  rejected({
+    frames = { berryFrame("a", 2), berryFrame("b", 2) },
+    playback = "static",
+    loopFrom = 1,
+  }, "a static clip with more than one frame fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "loop",
+    loopFrom = 1,
+    totalTicks = 99,
+  }, "a totalTicks that disagrees with its frames fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "bounce",
+    loopFrom = 1,
+  }, "an unknown playback fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playMode = "sideways",
+    loopStartFrameIdx = 0,
+  }, "an unknown playMode fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "loop",
+    playMode = "forward_loop",
+    loopFrom = 1,
+  }, "carrying both playback spellings fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playMode = "forward_loop",
+    loopFrom = 1,
+  }, "a one-based loopFrom beside playMode fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "loop",
+    loopStartFrameIdx = 0,
+  }, "a zero-based loop index beside playback fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "loop",
+    loopFrom = 1,
+    hideAtFrame = 1,
+  }, "hideAtFrame fails instead of being silently dropped")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "loop",
+    loopFrom = 1,
+    direction = "forward",
+  }, "a canonical direction field on a manifest clip fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    loopFrom = 1,
+  }, "a clip with neither playback spelling fails")
+  rejected({
+    frames = { [2] = berryFrame("b", 2) },
+    playback = "loop",
+    loopFrom = 1,
+  }, "sparse manifest frames fail")
+
+  local twoDurations = berryFrame("a", 2)
+  twoDurations.durationTicks = 2
+  rejected({
+    frames = { twoDurations },
+    playback = "once",
+    loopFrom = 1,
+  }, "a frame with two duration spellings fails")
+  local noDuration = visualRecord("a", 0, 0)
+  rejected({
+    frames = { noDuration },
+    playback = "once",
+    loopFrom = 1,
+  }, "a frame without any duration spelling fails")
+  local indirection = { visual = "syn-lookup", durationTicks = 2 }
+  rejected({
+    frames = { indirection },
+    playback = "once",
+    loopFrom = 1,
+  }, "a frame naming its visual indirectly fails instead of guessing a lookup")
+
+  Assert.isFalse(pcall(MenuVisual.manifestClip, { frames = { berryFrame("a", 1) } }, nil), "a contextless manifest clip fails")
+end
+
 return { tests = T }
