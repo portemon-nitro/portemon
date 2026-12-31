@@ -625,6 +625,11 @@ function T.tests.prepared_selection_drives_the_leaf_and_warm_species_survive()
     quads = harness.graphicsState.quadAttempts,
   }
   local again = commitReady(lease:prepare(projection(), budget(0)), "the equivalent projection")
+  Assert.isTrue(again == warmAssets, "an equivalent preparation reuses the committed assets record")
+  Assert.isTrue(
+    again.texts.roles == warmAssets.texts.roles and again.texts.rows == warmAssets.texts.rows,
+    "an equivalent preparation reuses the committed text buckets"
+  )
   Assert.isTrue(again.visuals == warmAssets.visuals, "an equivalent selection reuses the committed tree")
   Assert.isTrue(again.renderer == renderer, "an equivalent selection keeps the renderer")
   Assert.equal(totalOf(state.requests), snapshot.requests, "an equivalent selection enrolls nothing")
@@ -640,6 +645,15 @@ function T.tests.prepared_selection_drives_the_leaf_and_warm_species_survive()
     "the yield-only change"
   )
   Assert.isTrue(yielded.visuals == warmAssets.visuals, "a text-only change reuses the visual tree")
+  Assert.isTrue(yielded ~= warmAssets, "a text-only change publishes a fresh assets record")
+  Assert.isTrue(
+    yielded.texts.roles == warmAssets.texts.roles and yielded.texts.rows == warmAssets.texts.rows,
+    "a text-only change reuses the untouched text buckets"
+  )
+  Assert.isTrue(
+    yielded.texts.combos ~= warmAssets.texts.combos,
+    "a text-only change copies only the written combo bucket"
+  )
   Assert.equal(totalOf(state.requests), snapshot.requests, "a text-only change enrolls no image")
   Assert.notNil(yielded.texts.combos["hasBerries|" .. ALPHA .. "|3"], "the new yield combo is prepared")
   Assert.isTrue(harness.text1.prepareCalls > snapshot.prepares, "the new combo lines are prepared once")
@@ -935,6 +949,119 @@ function T.tests.malformed_manifest_and_semantic_failure_fail_loudly()
     )
     lease:release()
   end
+end
+
+-- Omitted, holed, and malformed projections are admission errors
+-- that mutate nothing, and a superseding preparation that stops at
+-- the semantic gate kills the previous adoption closure.
+function T.tests.strict_projection_admission_and_semantic_supersession()
+  local harness = newHarness()
+  local lease = acquireLease(harness)
+  local alphaAssets = commitReady(
+    prepareUntilReady(lease, projection({ entry(ALPHA) }), "the alpha commit"),
+    "the alpha commit"
+  )
+
+  Assert.throws(function()
+    return lease:prepare(nil, budget(64))
+  end, "an omitted projection is rejected")
+  Assert.throws(function()
+    return lease:prepare(false, budget(64))
+  end, "a false projection is rejected")
+  local holed = projection()
+  holed.pots[2] = nil
+  Assert.throws(function()
+    return lease:prepare(holed, budget(64))
+  end, "a holed projection is rejected instead of omitting a pot")
+  local truncated = projection()
+  truncated.pots[4] = nil
+  truncated.pots[3] = nil
+  Assert.throws(function()
+    return lease:prepare(truncated, budget(64))
+  end, "a truncated projection is rejected")
+  local unnamed = projection({ { berryKey = ALPHA, yield = 0, mulchKey = false } })
+  Assert.throws(function()
+    return lease:prepare(unnamed, budget(64))
+  end, "a planted entry without its display name is rejected")
+  drawLeaf(alphaAssets.visuals.backgrounds.top, harness.graphics, 0, 0)
+
+  -- A staged candidate survives rejected admission untouched...
+  local staged = prepareUntilReady(lease, projection({ entry(BETA) }), "the beta staging")
+  Assert.throws(function()
+    return lease:prepare(nil, budget(64))
+  end, "an omitted projection is rejected after staging too")
+  local betaAssets = commitReady(staged, "the beta staging")
+  Assert.notNil(betaAssets.visuals.plants[BETA], "the staged candidate still adopts after rejections")
+
+  -- ...but a valid superseding preparation that stops at the
+  -- semantic gate revokes the previous closure.
+  local alphaAgain = prepareUntilReady(lease, projection({ entry(ALPHA, 1) }), "the alpha restaging")
+  harness.derived.ready = false
+  local pending = lease:prepare(projection({ entry(ALPHA, 2) }), budget(64))
+  Assert.equal(pending.kind, "pending", "pending semantics hold the superseding projection pending")
+  Assert.throws(function()
+    alphaAgain.adopt()
+  end, "a superseded candidate cannot be adopted after a semantic pending")
+  harness.derived.ready = true
+  local restaged = commitReady(
+    lease:prepare(projection({ entry(ALPHA, 2) }), budget(128)),
+    "the alpha retry"
+  )
+  Assert.notNil(restaged.visuals.plants[ALPHA], "the retry after semantic supersession prepares")
+  Assert.isNil(lease:release())
+  Assert.equal(harness.poolState.inner:stats().outstandingLeases, 0, "strict admission leaks no borrow")
+end
+
+-- A warm history of many species stays a cheap steady state: once
+-- every visited species is committed, equivalent polls reuse the
+-- assets record and text buckets and spend no physical work.
+function T.tests.warm_many_species_steady_state_reuses_records()
+  local harness = newHarness()
+  local lease = acquireLease(harness)
+  local state = harness.poolState
+
+  local species = { ALPHA, BETA }
+  for index = 3, 14 do
+    species[index] = "berry" .. index
+  end
+  local lastAssets = nil
+  for _, key in ipairs(species) do
+    lastAssets = commitReady(
+      prepareUntilReady(lease, projection({ entry(key) }), "the warm visit to " .. key),
+      "the warm visit to " .. key
+    )
+    Assert.notNil(lastAssets.visuals.plants[key], "the visited species is selected: " .. key)
+  end
+
+  local snapshot = {
+    requests = totalOf(state.requests),
+    acquires = totalOf(state.acquires),
+    prepares = harness.text1.prepareCalls,
+    lineWidths = harness.text4.lineWidthCalls,
+    quads = harness.graphicsState.quadAttempts,
+  }
+  local lastKey = species[#species]
+  for poll = 1, 5 do
+    local again = commitReady(
+      lease:prepare(projection({ entry(lastKey) }), budget(0)),
+      "the warm steady poll " .. poll
+    )
+    Assert.isTrue(again == lastAssets, "a warm steady poll reuses the committed assets record")
+    Assert.isTrue(again.texts == lastAssets.texts, "a warm steady poll reuses the committed text view")
+    Assert.isTrue(
+      again.texts.roles == lastAssets.texts.roles
+        and again.texts.rows == lastAssets.texts.rows
+        and again.texts.combos == lastAssets.texts.combos,
+      "a warm steady poll reuses every text bucket"
+    )
+    Assert.equal(totalOf(state.requests), snapshot.requests, "a warm steady poll enrolls nothing")
+    Assert.equal(totalOf(state.acquires), snapshot.acquires, "a warm steady poll acquires nothing")
+    Assert.equal(harness.text1.prepareCalls, snapshot.prepares, "a warm steady poll prepares no text line")
+    Assert.equal(harness.text4.lineWidthCalls, snapshot.lineWidths, "a warm steady poll measures nothing")
+    Assert.equal(harness.graphicsState.quadAttempts, snapshot.quads, "a warm steady poll creates no quad")
+  end
+  Assert.isNil(lease:release())
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "the warm steady state leaks no borrow")
 end
 
 return T

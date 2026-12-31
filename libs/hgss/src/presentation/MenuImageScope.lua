@@ -279,7 +279,9 @@ local function prepareScope(self, paths, allowance, gate)
         if not ok then
           return failCandidate(self, candidate, tostring(token))
         end
-        assert(token ~= nil, "image preparation request returns a token for " .. path)
+        if token == nil then
+          return failCandidate(self, candidate, "image preparation request returns no token for " .. path)
+        end
         candidate.tokens[path] = token
       end
     end
@@ -321,7 +323,10 @@ local function prepareScope(self, paths, allowance, gate)
       return failCandidate(self, candidate, tostring(lease))
     end
     candidate.tokens[path] = nil
-    candidate.held[path] = assert(lease, "image preparation acquires a lease for " .. path)
+    if lease == nil then
+      return failCandidate(self, candidate, "image preparation acquires no lease for " .. path)
+    end
+    candidate.held[path] = lease --[[@as table<string, unknown> ]]
   end
 
   for _, path in ipairs(candidate.paths) do

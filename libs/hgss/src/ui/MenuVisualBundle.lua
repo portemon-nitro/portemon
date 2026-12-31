@@ -16,8 +16,96 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@class MenuVisualDeclaration
 ---@class MenuClipDeclaration
 ---@class PreparedBundleVisual
+---@field draw fun(self: PreparedBundleVisual, graphics: love.graphics, x: integer, y: integer)
 ---@class PreparedBundleClip
+---@field sample fun(self: PreparedBundleClip, tick: integer): PreparedBundleVisual
+---@field frame fun(self: PreparedBundleClip, index: integer): PreparedBundleVisual
 ---@class MenuVisualBundleCandidate
+
+---@class MenuVisualBundleAllowance
+---@field remaining integer
+
+---@alias MenuVisualSelectionNode MenuVisualDeclaration|MenuClipDeclaration|false|table<string, MenuVisualSelectionNode>|MenuVisualSelectionNode[]
+---@alias PreparedMenuVisualNode PreparedBundleVisual|PreparedBundleClip|false|table<string, PreparedMenuVisualNode>|PreparedMenuVisualNode[]
+---@alias PreparedMenuVisualTree table<string, PreparedMenuVisualNode>|PreparedMenuVisualNode[]
+
+---@class MenuVisualBundlePendingResult
+---@field kind string
+---@class MenuVisualBundleFailedResult
+---@field kind string
+---@field error string
+---@class MenuVisualBundleReadyResult
+---@field kind string
+---@field candidate MenuVisualBundleCandidate
+---@field assets PreparedMenuVisualTree
+---@alias MenuVisualBundlePrepareResult MenuVisualBundlePendingResult|MenuVisualBundleFailedResult|MenuVisualBundleReadyResult
+
+---@class MenuVisualDeclarationRecord
+---@field kind string
+---@field visual MenuVisualRecord?
+---@field clip MenuVisualPreparedClip?
+
+---@class PreparedBundleRecord
+---@field scope MenuVisualBundleScope
+---@field kind string
+---@field state string
+---@field prepared PreparedMenuVisualRecord?
+---@field visual MenuVisualRecord?
+---@field quad unknown
+---@field clip MenuVisualPreparedClip?
+---@field frameTokens table[]?
+
+---@class MenuVisualSnapshotEntry
+---@field key string|integer
+---@field node MenuVisualSnapshotNode
+
+---@class MenuVisualSnapshotNode
+---@field type string
+---@field visual MenuVisualRecord?
+---@field clip MenuVisualPreparedClip?
+---@field isArray boolean?
+---@field entries MenuVisualSnapshotEntry[]?
+
+---@class MenuVisualBundleWork
+---@field kind string
+---@field visual MenuVisualRecord?
+---@field clip MenuVisualPreparedClip?
+---@field role string
+---@field holder table<string|integer, unknown>?
+---@field holderKey string|integer?
+---@field frameTokens table[]?
+
+---@class MenuVisualBundleStage
+---@field snapshot MenuVisualSnapshotNode
+---@field noop boolean
+---@field ready boolean
+---@field dropped boolean
+---@field tokens table[]
+---@field assets PreparedMenuVisualTree?
+---@field candidateToken MenuVisualBundleCandidate?
+---@field works MenuVisualBundleWork[]?
+---@field paths string[]?
+---@field newQuads table[]?
+---@field effectiveQuads table[]?
+---@field effectiveSet table<table, boolean>?
+---@field quadByLease table<table, table<string, unknown>>?
+---@field nextWork integer?
+---@field lowerCandidate MenuImageScopeCandidate?
+---@field images table<string, table<string, unknown>>?
+
+---@class MenuVisualBundleGeneration
+---@field snapshot MenuVisualSnapshotNode
+---@field assets PreparedMenuVisualTree
+---@field tokens table[]
+---@field quadByLease table<table, table<string, unknown>>
+---@field quadList table[]
+
+---@class MenuVisualBundleCandidateRecord
+---@field scope MenuVisualBundleScope
+---@field stage MenuVisualBundleStage?
+---@field noop boolean
+---@field consumed boolean
+---@field valid boolean
 
 ---@class MenuVisualBundleScope
 ---@field _graphics table<string, unknown>
@@ -25,17 +113,17 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@field _closed boolean
 ---@field _busy boolean
 ---@field _retirementOutstanding boolean
----@field _committed table<string, unknown>?
----@field _stage table<string, unknown>?
+---@field _committed MenuVisualBundleGeneration?
+---@field _stage MenuVisualBundleStage?
 ---@field _retiring table<string, unknown>?
 
 local MenuVisualBundle = {}
 
----@type table<table, table<string, unknown>>
+---@type table<table, MenuVisualDeclarationRecord>
 local declarationByToken = setmetatable({}, { __mode = "k" })
----@type table<table, table<string, unknown>>
+---@type table<table, PreparedBundleRecord>
 local preparedByToken = setmetatable({}, { __mode = "k" })
----@type table<table, table<string, unknown>>
+---@type table<table, MenuVisualBundleCandidateRecord>
 local candidateByToken = setmetatable({}, { __mode = "k" })
 
 local PreparedImage = {}
@@ -51,48 +139,17 @@ local function isInteger(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
 end
 
----@param visual MenuVisualRecord
----@return MenuVisualRecord
-local function copyVisual(visual)
-  local copy = {
-    image = visual.image,
-    width = visual.width,
-    height = visual.height,
-    offsetX = visual.offsetX,
-    offsetY = visual.offsetY,
-  }
-  if visual.region ~= nil then
-    copy.region = {
-      x = visual.region.x,
-      y = visual.region.y,
-      width = visual.region.width,
-      height = visual.region.height,
-    }
-  end
-  return copy
-end
-
----@param clip MenuVisualPreparedClip
----@return MenuVisualPreparedClip
-local function copyClip(clip)
-  local frames = {}
-  for index, frame in ipairs(clip.frames) do
-    frames[index] = { visual = copyVisual(frame.visual), durationTicks = frame.durationTicks }
-  end
-  return {
-    frames = frames,
-    direction = clip.direction,
-    playback = clip.playback,
-    loopFrom = clip.loopFrom,
-    totalTicks = clip.totalTicks,
-    suffixTicks = clip.suffixTicks,
-  }
-end
-
+-- Admitted snapshots reference the declaration's private canonical
+-- record directly: declaration construction already detached it from
+-- caller input, so identity is a sound fast path and content
+-- equality below still covers independently recreated declarations.
 ---@param left MenuVisualRecord
 ---@param right MenuVisualRecord
 ---@return boolean
 local function visualsEqual(left, right)
+  if left == right then
+    return true
+  end
   if
     left.image ~= right.image
     or left.width ~= right.width
@@ -117,6 +174,9 @@ end
 ---@param right MenuVisualPreparedClip
 ---@return boolean
 local function clipsEqual(left, right)
+  if left == right then
+    return true
+  end
   if
     left.direction ~= right.direction
     or left.playback ~= right.playback
@@ -134,10 +194,13 @@ local function clipsEqual(left, right)
   return true
 end
 
----@param left table<string, unknown>
----@param right table<string, unknown>
+---@param left MenuVisualSnapshotNode
+---@param right MenuVisualSnapshotNode
 ---@return boolean
 local function snapshotsEqual(left, right)
+  if left == right then
+    return true
+  end
   local leftType = left.type
   if leftType ~= right.type then
     return false
@@ -151,8 +214,8 @@ local function snapshotsEqual(left, right)
   if leftType == "clip" then
     return clipsEqual(left.clip --[[@as MenuVisualPreparedClip]], right.clip --[[@as MenuVisualPreparedClip]])
   end
-  local leftEntries = left.entries --[[@as table[] ]]
-  local rightEntries = right.entries --[[@as table[] ]]
+  local leftEntries = left.entries --[[@as MenuVisualSnapshotEntry[] ]]
+  local rightEntries = right.entries --[[@as MenuVisualSnapshotEntry[] ]]
   if #leftEntries ~= #rightEntries then
     return false
   end
@@ -175,7 +238,7 @@ end
 ---@param value unknown
 ---@param breadcrumb string
 ---@param active table<table, boolean>
----@return table<string, unknown>
+---@return MenuVisualSnapshotNode
 local function admitNode(value, breadcrumb, active)
   if value == false then
     return { type = "false" }
@@ -188,14 +251,17 @@ local function admitNode(value, breadcrumb, active)
     if declaration.kind == "clip" then
       return {
         type = "clip",
-        clip = copyClip(declaration.clip --[[@as MenuVisualPreparedClip]]),
+        clip = declaration.clip --[[@as MenuVisualPreparedClip]],
       }
     end
     return {
       type = "image",
-      visual = copyVisual(declaration.visual --[[@as MenuVisualRecord]]),
+      visual = declaration.visual --[[@as MenuVisualRecord]],
     }
   end
+  assert(candidateByToken[
+    value --[[@as table]]
+  ] == nil, "menu visual selection at " .. breadcrumb .. " cannot reuse a preparation candidate")
   assert(preparedByToken[
     value --[[@as table]]
   ] == nil, "menu visual selection at " .. breadcrumb .. " cannot reuse a prepared visual")
@@ -244,110 +310,119 @@ local function admitNode(value, breadcrumb, active)
 end
 
 ---@param selection unknown
----@return table<string, unknown>
+---@return MenuVisualSnapshotNode
 local function admitSelection(selection)
   assert(type(selection) == "table", "a menu visual selection is a root group")
   assert(declarationByToken[
     selection --[[@as table]]
   ] == nil and preparedByToken[
     selection --[[@as table]]
-  ] == nil, "a bare visual declaration cannot be the root group")
+  ] == nil and candidateByToken[
+    selection --[[@as table]]
+  ] == nil, "a bare visual declaration or preparation candidate cannot be the root group")
   local snapshot = admitNode(selection, "selection", {})
   assert(snapshot.type == "group", "a menu visual selection is a root group")
   return snapshot
 end
 
 ---@param allowance unknown
----@return { remaining: integer }
+---@return MenuVisualBundleAllowance
 local function admitAllowance(allowance)
   assert(
     type(allowance) == "table" and isInteger(allowance.remaining) and allowance.remaining --[[@as integer]] >= 0,
     "menu visual preparation allowance carries a nonnegative integer budget"
   )
-  return allowance --[[@as { remaining: integer } ]]
+  return allowance --[[@as MenuVisualBundleAllowance ]]
 end
 
--- Flattens a snapshot into deterministic work (ascending array index,
--- sorted map keys) and assigns one occurrence id per image or clip
--- leaf in the same order the prepared tree is built.
----@param snapshot table<string, unknown>
----@return table[] works
+-- Builds the staged prepared tree and its deterministic work list in
+-- one traversal (ascending array index, sorted map keys): every work
+-- item writes its token straight into its destination slot, so no
+-- second traversal or occurrence numbering can drift from the work.
+---@param snapshot MenuVisualSnapshotNode
+---@return PreparedMenuVisualTree assets the private staged tree
+---@return MenuVisualBundleWork[] works
 ---@return string[] paths sorted unique logical paths
-local function flattenWorks(snapshot)
+local function buildStagePlan(snapshot)
   local works = {}
   local pathSet = {}
-  local occurrence = 0
-  local function addVisualPath(visual)
-    pathSet[visual.image] = true
-  end
-  local function visit(node, breadcrumb)
-    if node.type == "false" then
-      return
-    end
-    if node.type == "image" then
-      occurrence = occurrence + 1
-      local visual = node.visual --[[@as MenuVisualRecord]]
-      addVisualPath(visual)
-      works[#works + 1] = { kind = "image", occurrence = occurrence, visual = visual, role = breadcrumb }
-      return
-    end
-    if node.type == "clip" then
-      occurrence = occurrence + 1
-      local clip = node.clip --[[@as MenuVisualPreparedClip]]
-      for frameIndex, frame in ipairs(clip.frames) do
-        addVisualPath(frame.visual)
-        works[#works + 1] = {
-          kind = "frame",
-          occurrence = occurrence,
-          frameIndex = frameIndex,
-          visual = frame.visual,
-          role = breadcrumb .. ".frame[" .. frameIndex .. "]",
-        }
-      end
-      works[#works + 1] = { kind = "clip", occurrence = occurrence, clip = clip, role = breadcrumb }
-      return
-    end
-    local entries = node.entries --[[@as table[] ]]
+  local root = {}
+  ---@param node MenuVisualSnapshotNode
+  ---@param out table<string|integer, unknown>
+  ---@param breadcrumb string
+  local function buildGroup(node, out, breadcrumb)
+    local entries = node.entries --[[@as MenuVisualSnapshotEntry[] ]]
     for _, entry in ipairs(entries) do
+      local child = entry.node
       local childBreadcrumb = node.isArray and (breadcrumb .. "[" .. tostring(entry.key) .. "]")
         or (breadcrumb .. "." .. tostring(entry.key))
       -- The root breadcrumb is "selection"; role text stays readable.
       if breadcrumb == "selection" then
         childBreadcrumb = node.isArray and ("[" .. tostring(entry.key) .. "]") or tostring(entry.key)
       end
-      visit(entry.node, childBreadcrumb)
+      if child.type == "false" then
+        out[entry.key] = false
+      elseif child.type == "image" then
+        local visual = child.visual --[[@as MenuVisualRecord]]
+        pathSet[visual.image] = true
+        works[#works + 1] = {
+          kind = "image",
+          visual = visual,
+          role = childBreadcrumb,
+          holder = out,
+          holderKey = entry.key,
+        }
+      elseif child.type == "clip" then
+        local clip = child.clip --[[@as MenuVisualPreparedClip]]
+        local frames = {}
+        for frameIndex, frame in ipairs(clip.frames) do
+          pathSet[frame.visual.image] = true
+          works[#works + 1] = {
+            kind = "frame",
+            visual = frame.visual,
+            role = childBreadcrumb .. ".frame[" .. frameIndex .. "]",
+            holder = frames,
+            holderKey = frameIndex,
+          }
+        end
+        works[#works + 1] = {
+          kind = "clip",
+          clip = clip,
+          role = childBreadcrumb,
+          holder = out,
+          holderKey = entry.key,
+          frameTokens = frames,
+        }
+      else
+        local childOut = {}
+        out[entry.key] = childOut
+        buildGroup(child, childOut, childBreadcrumb)
+      end
     end
   end
-  visit(snapshot, "selection")
+  buildGroup(snapshot, root, "selection")
   local paths = {}
   for path in pairs(pathSet) do
     paths[#paths + 1] = path
   end
   table.sort(paths)
-  return works, paths
+  return root, works, paths
 end
 
----@param snapshot table<string, unknown>
----@param tokenByOccurrence table<integer, unknown>
----@return unknown
-local function buildAssets(snapshot, tokenByOccurrence)
-  local occurrence = 0
-  local function build(node)
-    if node.type == "false" then
-      return false
-    end
-    if node.type == "image" or node.type == "clip" then
-      occurrence = occurrence + 1
-      return tokenByOccurrence[occurrence]
-    end
-    local out = {}
-    local entries = node.entries --[[@as table[] ]]
-    for _, entry in ipairs(entries) do
-      out[entry.key] = build(entry.node)
-    end
-    return out
+---@param quad unknown
+---@return function? release method when the quad meets the contract
+local function quadRelease(quad)
+  local quadType = type(quad)
+  if quadType ~= "table" and quadType ~= "userdata" then
+    return nil
   end
-  return build(snapshot)
+  local ok, release = pcall(function()
+    return (quad --[[@as table<string, unknown>]]).release
+  end)
+  if not ok or type(release) ~= "function" then
+    return nil
+  end
+  return release --[[@as function]]
 end
 
 ---@param quad unknown
@@ -356,9 +431,9 @@ local function releaseQuad(quad)
   if quad == nil then
     return nil
   end
-  local release = (quad --[[@as table<string, unknown>]]).release
-  if type(release) ~= "function" then
-    return nil
+  local release = quadRelease(quad)
+  if release == nil then
+    return "menu visual quad does not meet the release contract: " .. tostring(quad)
   end
   local ok, failure = pcall(release, quad)
   if not ok then
@@ -412,11 +487,15 @@ local function discardLower(scope)
 end
 
 ---@param scope MenuVisualBundleScope
----@param stage table<string, unknown>
+---@param stage MenuVisualBundleStage
 ---@return string? first cleanup failure
 local function dropStage(scope, stage)
-  invalidateTokens(stage.tokens --[[@as table[] ]])
-  local candidateToken = stage.candidateToken --[[@as table?]]
+  if stage.dropped == true then
+    return nil
+  end
+  stage.dropped = true
+  invalidateTokens(stage.tokens)
+  local candidateToken = stage.candidateToken
   if candidateToken ~= nil then
     local candidate = candidateByToken[candidateToken]
     if candidate ~= nil then
@@ -430,7 +509,7 @@ local function dropStage(scope, stage)
   if stage.noop == true then
     return nil
   end
-  local firstFailure = releaseQuads(stage.newQuads --[[@as table[] ]])
+  local firstFailure = releaseQuads(stage.newQuads --[[@as table[] ]] or {})
   local lowerFailure = discardLower(scope)
   if firstFailure == nil then
     firstFailure = lowerFailure
@@ -469,7 +548,7 @@ function PreparedImage:draw(graphics, x, y)
 end
 
 ---@param token PreparedBundleClip
----@return table<string, unknown>
+---@return PreparedBundleRecord
 local function clipRecordOf(token)
   local record = preparedByToken[
     token --[[@as table]]
@@ -546,9 +625,9 @@ function MenuVisualBundle.new(pool, graphics)
 end
 
 ---@param self MenuVisualBundleScope
----@param stage table<string, unknown>
+---@param stage MenuVisualBundleStage
 ---@param primary string
----@return table<string, unknown> failed outcome
+---@return MenuVisualBundleFailedResult failed outcome
 local function failStage(self, stage, primary)
   local cleanup = dropStage(self, stage)
   if cleanup ~= nil then
@@ -570,11 +649,11 @@ local function lookupQuadIn(quadByLease, lease, key)
 end
 
 ---@param self MenuVisualBundleScope
----@param stage table<string, unknown>
----@param allowance { remaining: integer }
----@return table<string, unknown> pending or ready outcome
+---@param stage MenuVisualBundleStage
+---@param allowance MenuVisualBundleAllowance
+---@return MenuVisualBundlePrepareResult pending or ready outcome
 local function processWork(self, stage, allowance)
-  local works = stage.works --[[@as table[] ]]
+  local works = stage.works --[[@as MenuVisualBundleWork[] ]]
   local images = stage.images --[[@as table<string, table<string, unknown>> ]]
   local committed = self._committed
   while
@@ -584,26 +663,21 @@ local function processWork(self, stage, allowance)
     local item = works[
       stage.nextWork --[[@as integer]]
     ]
+    local holder = item.holder --[[@as table<string|integer, unknown> ]]
+    local holderKey = item.holderKey --[[@as string|integer ]]
     if item.kind == "clip" then
-      local frames = stage
-        .clipFrames --[[@as table<integer, table[]>]]
-        [
-          item.occurrence --[[@as integer]]
-        ] or {}
       local token = setmetatable({}, PreparedClip) --[[@as PreparedBundleClip]]
       preparedByToken[token] = {
         scope = self,
         kind = "clip",
         state = "staged",
+        quad = nil,
         clip = item.clip,
-        frameTokens = frames,
+        frameTokens = item.frameTokens,
       }
-      local tokens = stage.tokens --[[@as table[] ]]
+      local tokens = stage.tokens
       tokens[#tokens + 1] = token
-      local byOccurrence = stage.tokenByOccurrence --[[@as table<integer, unknown> ]]
-      byOccurrence[
-        item.occurrence --[[@as integer]]
-      ] = token
+      holder[holderKey] = token
       stage.nextWork = stage.nextWork --[[@as integer]] + 1
     else
       local visual = item.visual --[[@as MenuVisualRecord]]
@@ -628,7 +702,7 @@ local function processWork(self, stage, allowance)
         local stageByLease = stage.quadByLease --[[@as table<table, table<string, unknown>> ]]
         quad = lookupQuadIn(stageByLease, lease, key)
         if quad == nil and committed ~= nil then
-          quad = lookupQuadIn(committed.quadByLease --[[@as table<table, table<string, unknown>> ]], lease, key)
+          quad = lookupQuadIn(committed.quadByLease, lease, key)
         end
         if quad == nil then
           if allowance.remaining <= 0 then
@@ -647,6 +721,21 @@ local function processWork(self, stage, allowance)
                 .. tostring(item.role)
                 .. "): "
                 .. tostring(created)
+            )
+          end
+          -- Refuse a host quad that cannot be released before it is
+          -- used as a cache key or recorded: a nil or primitive result
+          -- can never enter the owned set, and a releasable quad is
+          -- recorded before the fallible geometry validation below.
+          if quadRelease(created) == nil then
+            return failStage(
+              self,
+              stage,
+              "menu visual preparation failed at "
+                .. visual.image
+                .. " ("
+                .. tostring(item.role)
+                .. "): graphics host returned a quad without a release method"
             )
           end
           quad = created
@@ -694,32 +783,12 @@ local function processWork(self, stage, allowance)
         visual = visual,
         quad = quad,
       }
-      local tokens = stage.tokens --[[@as table[] ]]
+      local tokens = stage.tokens
       tokens[#tokens + 1] = token
-      if item.kind == "frame" then
-        local clipFrames = stage.clipFrames --[[@as table<integer, table[]>]]
-        local occurrence = item.occurrence --[[@as integer]]
-        local frames = clipFrames[occurrence]
-        if frames == nil then
-          frames = {}
-          clipFrames[occurrence] = frames
-        end
-        frames[
-          item.frameIndex --[[@as integer]]
-        ] = token
-      else
-        local byOccurrence = stage.tokenByOccurrence --[[@as table<integer, unknown> ]]
-        byOccurrence[
-          item.occurrence --[[@as integer]]
-        ] = token
-      end
+      holder[holderKey] = token
       stage.nextWork = stage.nextWork --[[@as integer]] + 1
     end
   end
-  stage.assets = buildAssets(
-    stage.snapshot --[[@as table<string, unknown>]],
-    stage.tokenByOccurrence --[[@as table<integer, unknown> ]]
-  )
   stage.ready = true
   local candidateToken = {} --[[@as MenuVisualBundleCandidate]]
   stage.candidateToken = candidateToken
@@ -733,24 +802,22 @@ local function processWork(self, stage, allowance)
   return {
     kind = "ready",
     candidate = candidateToken,
-    assets = stage.assets,
+    assets = stage.assets --[[@as PreparedMenuVisualTree]],
   }
 end
 
 ---@param self MenuVisualBundleScope
----@param snapshot table<string, unknown>
----@param allowance { remaining: integer }
----@return table<string, unknown>
+---@param snapshot MenuVisualSnapshotNode
+---@param allowance MenuVisualBundleAllowance
+---@return MenuVisualBundlePrepareResult
 local function prepareInternal(self, snapshot, allowance)
   local stage = self._stage
-  if
-    stage ~= nil and snapshotsEqual(stage.snapshot --[[@as table<string, unknown>]], snapshot)
-  then
+  if stage ~= nil and snapshotsEqual(stage.snapshot, snapshot) then
     if stage.ready == true then
       return {
         kind = "ready",
-        candidate = stage.candidateToken,
-        assets = stage.assets,
+        candidate = stage.candidateToken --[[@as MenuVisualBundleCandidate]],
+        assets = stage.assets --[[@as PreparedMenuVisualTree]],
       }
     end
   else
@@ -762,26 +829,16 @@ local function prepareInternal(self, snapshot, allowance)
       stage = nil
     end
     local committed = self._committed
-    if
-      committed ~= nil and snapshotsEqual(committed.snapshot --[[@as table<string, unknown>]], snapshot)
-    then
+    if committed ~= nil and snapshotsEqual(committed.snapshot, snapshot) then
       local candidateToken = {} --[[@as MenuVisualBundleCandidate]]
       local noopStage = {
         snapshot = snapshot,
         noop = true,
         ready = true,
+        dropped = false,
+        tokens = {},
         assets = committed.assets,
         candidateToken = candidateToken,
-        tokens = {},
-        works = {},
-        paths = {},
-        newQuads = {},
-        effectiveQuads = {},
-        effectiveSet = {},
-        quadByLease = {},
-        tokenByOccurrence = {},
-        clipFrames = {},
-        nextWork = 1,
       }
       candidateByToken[candidateToken] = {
         scope = self,
@@ -797,22 +854,21 @@ local function prepareInternal(self, snapshot, allowance)
         assets = committed.assets,
       }
     end
-    local works, paths = flattenWorks(snapshot)
+    local assets, works, paths = buildStagePlan(snapshot)
     stage = {
       snapshot = snapshot,
       noop = false,
       ready = false,
-      assets = nil,
-      candidateToken = nil,
+      dropped = false,
       tokens = {},
+      assets = assets,
+      candidateToken = nil,
       works = works,
       paths = paths,
       newQuads = {},
       effectiveQuads = {},
       effectiveSet = {},
       quadByLease = {},
-      tokenByOccurrence = {},
-      clipFrames = {},
       nextWork = 1,
       lowerCandidate = nil,
       images = nil,
@@ -820,27 +876,49 @@ local function prepareInternal(self, snapshot, allowance)
     self._stage = stage
   end
 
-  local activeStage = stage --[[@as table<string, unknown> ]]
-  local lower = self._inner:prepare(activeStage.paths --[[@as string[] ]], allowance)
-  if lower.kind == "pending" then
-    return { kind = "pending" }
-  end
-  if lower.kind == "failed" then
-    local primary = lower.error
-    if type(primary) ~= "string" or primary == "" then
-      primary = "menu visual image preparation failed"
+  local activeStage = stage --[[@as MenuVisualBundleStage]]
+  -- One stage-failure boundary after admission: a raised or malformed
+  -- lower-scope result and any other operational raise drop the stage
+  -- (releasing staged quads and lower interests) and report the
+  -- original cause instead of escaping with the stage half-owned.
+  local ok, outcome = pcall(function()
+    local lowerOk, lower = pcall(function()
+      return self._inner:prepare(activeStage.paths --[[@as string[] ]], allowance)
+    end)
+    if not lowerOk then
+      return failStage(self, activeStage, tostring(lower))
     end
-    return failStage(self, activeStage, primary)
+    if type(lower) ~= "table" then
+      return failStage(self, activeStage, "menu visual image preparation returned a malformed result")
+    end
+    local result = lower --[[@as table<string, unknown>]]
+    if result.kind == "pending" then
+      return { kind = "pending" }
+    end
+    if result.kind == "failed" then
+      local primary = result.error
+      if type(primary) ~= "string" or primary == "" then
+        primary = "menu visual image preparation failed"
+      end
+      return failStage(self, activeStage, primary)
+    end
+    local lowerCandidate = result.candidate --[[@as MenuImageScopeCandidate?]]
+    if result.kind ~= "ready" or type(lowerCandidate) ~= "table" or type(lowerCandidate.images) ~= "table" then
+      return failStage(self, activeStage, "menu visual image preparation returned a malformed result")
+    end
+    activeStage.lowerCandidate = lowerCandidate
+    activeStage.images = lowerCandidate.images
+    return processWork(self, activeStage, allowance)
+  end)
+  if not ok then
+    return failStage(self, activeStage, tostring(outcome))
   end
-  local lowerCandidate = lower.candidate --[[@as MenuImageScopeCandidate]]
-  activeStage.lowerCandidate = lowerCandidate
-  activeStage.images = lowerCandidate.images
-  return processWork(self, activeStage, allowance)
+  return outcome --[[@as MenuVisualBundlePrepareResult]]
 end
 
----@param selection unknown
----@param allowance unknown
----@return table<string, unknown>
+---@param selection table<string, MenuVisualSelectionNode>|MenuVisualSelectionNode[]
+---@param allowance MenuVisualBundleAllowance
+---@return MenuVisualBundlePrepareResult
 function Scope:prepare(selection, allowance)
   assert(not self._busy, "menu visual preparation is not reentrant")
   assert(not self._closed, "preparing menu visuals on a released scope is forbidden")
@@ -854,12 +932,16 @@ function Scope:prepare(selection, allowance)
   local ok, result = pcall(prepareInternal, self, snapshot, admittedAllowance)
   self._busy = false
   if not ok then
+    local stage = self._stage
+    if stage ~= nil and stage.noop ~= true then
+      return failStage(self, stage, tostring(result))
+    end
     error(result, 0)
   end
-  return result
+  return result --[[@as MenuVisualBundlePrepareResult]]
 end
 
----@param candidate unknown
+---@param candidate MenuVisualBundleCandidate
 ---@return fun(): string?
 function Scope:adopt(candidate)
   assert(not self._busy, "adopting menu visuals during preparation is forbidden")
@@ -870,7 +952,8 @@ function Scope:adopt(candidate)
   ] or nil
   assert(record ~= nil and record.scope == self, "only a candidate from this menu visual scope can be adopted")
   assert(record.valid == true and record.consumed == false, "a menu visual candidate can be adopted only once")
-  local stage = record.stage --[[@as table<string, unknown> ]]
+  local stage = record.stage --[[@as MenuVisualBundleStage ]]
+  assert(stage ~= nil, "only the current ready menu visual candidate can be adopted")
   assert(self._stage == stage and stage.ready == true, "only the current ready menu visual candidate can be adopted")
   record.consumed = true
   record.valid = false
@@ -929,10 +1012,10 @@ function Scope:adopt(candidate)
   end
   self._committed = {
     snapshot = stage.snapshot,
-    assets = stage.assets,
+    assets = stage.assets --[[@as PreparedMenuVisualTree]],
     tokens = newTokens,
-    quadByLease = stage.quadByLease,
-    quadList = stage.effectiveQuads,
+    quadByLease = stage.quadByLease --[[@as table<table, table<string, unknown>> ]],
+    quadList = stage.effectiveQuads --[[@as table[] ]],
   }
   self._stage = nil
   record.stage = nil

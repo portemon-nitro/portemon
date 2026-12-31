@@ -329,7 +329,11 @@ function BerryPotsScreenState:_refreshLogical()
       visible.yield = pot.yield
       visible.mulchKey = pot.mulchKey
       visible.soil = pot.stage == 0 and 2 or soilBucket(pot.moisture)
-      if self._effects[index] == nil then
+      if self._effects[index] == nil or pot.stage == 0 then
+        -- A cleared pot publishes its empty stage at once, even
+        -- while its growth effect runs: a species-specific visible
+        -- stage must always carry that species' identity, and a
+        -- cleared pot has none.
         visible.stage = pot.stage
       end
       if visible.stage ~= previousStage then
@@ -417,19 +421,30 @@ end
 
 ---@param cause unknown primary failure
 function BerryPotsScreenState:_failWith(cause)
+  -- Terminal state stands first; every owned cleanup is then
+  -- attempted, and each cleanup failure appends to the primary
+  -- diagnostic instead of replacing or losing it.
+  local combined = tostring(cause)
   self._publishedStatus = nil
   self._blocked = false
-  pcall(function()
-    self._interaction:publish(nil)
-  end)
-  pcall(function()
-    self._session:cancelPointers()
-  end)
-  self:_stopWaterCue()
   self._phase = "failed"
   self._assets = nil
   self._returnPending = nil
-  local combined = tostring(cause)
+  local function track(label, cleanup)
+    local ok, failure = pcall(cleanup)
+    if not ok then
+      combined = combined .. "; " .. label .. ": " .. tostring(failure)
+    end
+  end
+  track("interaction publish", function()
+    self._interaction:publish(nil)
+  end)
+  track("pointer cancel", function()
+    self._session:cancelPointers()
+  end)
+  track("watering cue stop", function()
+    self:_stopWaterCue()
+  end)
   if self._bagChild ~= nil then
     local child = assert(self._bagChild, "the failed screen owns its Bag child")
     self._bagChild = nil
@@ -954,9 +969,14 @@ function BerryPotsScreenState:_prepareAndPublish(allowance)
   local ok, failure, adopted = self:_publishReady(readyOutcome)
   if not ok then
     if not adopted and self._lease ~= nil then
-      pcall(function()
-        self._lease:discard()
+      local discardOk, discardResult = pcall(function()
+        return self._lease:discard()
       end)
+      if not discardOk then
+        failure = failure .. "; discard: " .. tostring(discardResult)
+      elseif discardResult ~= nil then
+        failure = failure .. "; discard: " .. tostring(discardResult)
+      end
     end
     self:_failWith(failure)
     self:_publishFailed()
@@ -1821,31 +1841,47 @@ function BerryPotsScreenState:dispose()
     return nil
   end
   self._disposed = true
-  local failure = nil
+  -- Every owned cleanup runs even when an earlier owner fails; each
+  -- failure is collected and reported once, and a repeated dispose
+  -- stays a harmless no-op.
+  local failures = {}
+  local function track(label, cleanup)
+    local ok, failure = pcall(cleanup)
+    if not ok then
+      failures[#failures + 1] = label .. ": " .. tostring(failure)
+    elseif failure ~= nil then
+      failures[#failures + 1] = label .. ": " .. tostring(failure)
+    end
+  end
   if self._bagChild ~= nil then
     local child = assert(self._bagChild, "the excursion owns its child")
     self._bagChild = nil
-    local ok, childFailure = pcall(child.dispose, child)
-    if not ok then
-      failure = tostring(childFailure)
-    elseif childFailure ~= nil and failure == nil then
-      failure = tostring(childFailure)
-    end
+    track("child dispose", function()
+      return child.dispose(child)
+    end)
   end
   self._publishedStatus = nil
   self._blocked = false
-  self:_stopWaterCue()
-  self._interaction:publish(nil)
-  self._session:dispose()
   self._assets = nil
+  track("watering cue stop", function()
+    self:_stopWaterCue()
+  end)
+  track("interaction publish", function()
+    return self._interaction:publish(nil)
+  end)
+  track("session dispose", function()
+    return self._session:dispose()
+  end)
   local leaseFailure = self:_releaseLease()
-  if failure == nil then
-    failure = leaseFailure
-  elseif leaseFailure ~= nil then
-    failure = failure .. "; release: " .. leaseFailure
+  if leaseFailure ~= nil then
+    failures[#failures + 1] = "release: " .. leaseFailure
   end
+  local failure = #failures > 0 and table.concat(failures, "; ") or nil
   if failure == nil and self._consumed and self._publishMode ~= nil and self._publishedMode ~= nil then
-    self._publishMode(self._publishedMode)
+    local okMode, modeFailure = pcall(self._publishMode, self._publishedMode)
+    if not okMode then
+      failure = "modality publish: " .. tostring(modeFailure)
+    end
   end
   self._published = nil
   return failure

@@ -27,6 +27,7 @@ local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 ---@field _frameIndex integer? selected player frame
 ---@field _itemIcons table<string, unknown> borrowed shared item icon provider
 ---@field _lease table<string, unknown>? the one active per-open lease
+---@field _committedAssets table<string, unknown>? last adopted assets record, reused when equivalent
 ---@field _released boolean
 local BerryPotsPresentationResources = {}
 BerryPotsPresentationResources.__index = BerryPotsPresentationResources
@@ -55,6 +56,53 @@ local COMMON_ROLES = {
   "cursorShort",
 }
 local PLANT_STAGES = { "growing", "bloom", "ripe" }
+
+---@param value unknown
+---@return boolean
+local function isIntegerValue(value)
+  return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value % 1 == 0
+end
+
+-- The producer projection contract (BerryPotsScreenState:_projection):
+-- a dense pot sequence; every entry names its berry and mulch keys
+-- (string, or false when absent) with display names for present keys
+-- and an integer yield for planted pots. Holes, truncated arrays,
+-- and missing names are admission errors, never silently omitted
+-- species.
+---@param projection unknown
+local function validateProjection(projection)
+  assert(type(projection) == "table", "planter preparation requires its projection")
+  local record = projection --[[@as table<string, unknown>]]
+  local pots = record.pots
+  assert(type(pots) == "table", "planter projections carry their pots")
+  local potList = pots --[[@as table<unknown, unknown>]]
+  local count = 0
+  for key in pairs(potList) do
+    count = count + 1
+    assert(
+      isIntegerValue(key) and key --[[@as integer]] >= 1 and key --[[@as integer]] <= #potList,
+      "planter projection pots are dense"
+    )
+  end
+  assert(count == #potList, "planter projection pots are dense")
+  assert(#potList >= 4, "planter projections carry every pot")
+  for index = 1, #potList do
+    local entry = potList[index]
+    assert(type(entry) == "table", "planter projection entries are records")
+    local pot = entry --[[@as table<string, unknown>]]
+    local berryKey = pot.berryKey
+    assert(type(berryKey) == "string" or berryKey == false, "planter projections name their berry keys")
+    if type(berryKey) == "string" then
+      assert(type(pot.berryName) == "string", "planter projections name their berries")
+      assert(isIntegerValue(pot.yield) and pot.yield --[[@as integer]] >= 0, "planter projections carry their yields")
+    end
+    local mulchKey = pot.mulchKey
+    assert(type(mulchKey) == "string" or mulchKey == false, "planter projections name their mulch keys")
+    if type(mulchKey) == "string" then
+      assert(type(pot.mulchName) == "string", "planter projections name their mulches")
+    end
+  end
+end
 
 ---@param opts BerryPotsPresentationResources.Options
 ---@return BerryPotsPresentationResources
@@ -115,6 +163,8 @@ local function releaseLeaseInterests(lease)
   lease._base = nil
   lease._plantDecls = nil
   lease._committedPlants = nil
+  lease._committedAssets = nil
+  lease._texts = nil
   return firstFailure
 end
 
@@ -265,27 +315,59 @@ local function plantDeclaration(lease, manifest, berryKey)
   return group
 end
 
+---@param bucket table<string, unknown>
+---@return table<string, unknown>
+local function copyBucket(bucket)
+  local copy = {}
+  for key, value in pairs(bucket) do
+    copy[key] = value
+  end
+  return copy
+end
+
 -- Lays out every message line one projection needs (plus the plain
--- roles and row labels) into the candidate text buckets. Cached
--- lines are reused before any measuring or formatting, and a line
--- key is published only after its quads prepare, so a failure
--- leaves the previously committed text view untouched.
+-- roles and row labels) into candidate text buckets. Cached lines
+-- are reused before any measuring or formatting; buckets are
+-- copy-on-write, so an unchanged projection returns the committed
+-- text view itself and a failure leaves it untouched.
 ---@param owner BerryPotsPresentationResources
----@param texts table<string, unknown> candidate text buckets
+---@param committedTexts table<string, unknown> committed text view
 ---@param manifest table<string, unknown>
 ---@param projection table<string, unknown>
-local function prepareTexts(owner, texts, manifest, projection)
+---@return table<string, unknown> candidate text view (the committed one when nothing changed)
+local function prepareTexts(owner, committedTexts, manifest, projection)
+  local texts = committedTexts
+  local copied = {}
+  local function ensureRecord()
+    if texts == committedTexts then
+      texts = {
+        roles = committedTexts.roles,
+        rows = committedTexts.rows,
+        combos = committedTexts.combos,
+        closeLabel = committedTexts.closeLabel,
+      }
+    end
+    return texts
+  end
+  local function writable(bucketName)
+    local record = ensureRecord()
+    if copied[bucketName] ~= true then
+      copied[bucketName] = true
+      record[bucketName] = copyBucket(committedTexts[bucketName] --[[@as table<string, unknown>]])
+    end
+    return record[bucketName] --[[@as table<string, unknown>]]
+  end
   local messages = assert(manifest.messages, "the manifest publishes its messages")
   local fontDef1 = assert(owner._text1.fontDef, "status text borrows the Font1 definition")
   local fontDef4 = assert(owner._text4.fontDef, "label text borrows the Font4 definition")
   local function layout(tokens, fontDef, width, x, y)
     return WindowTextLayout.layout(tokens, fontDef, { width = width, x = x, y = y })
   end
-  local function addLines(bucket, key, lines, font)
+  local function addLines(bucketName, key, lines, font)
     for _, line in ipairs(lines) do
       font:prepareLineQuads(line.tokens)
     end
-    bucket[key] = lines
+    writable(bucketName)[key] = lines
   end
   -- Plain status roles print through the wide window with no slots,
   -- except idle: retail prints TOUCH_POT through the narrow 152px
@@ -294,7 +376,7 @@ local function prepareTexts(owner, texts, manifest, projection)
     if texts.roles[role] == nil then
       local width = role == "idle" and 152 or 216
       addLines(
-        texts.roles,
+        "roles",
         role,
         layout(assert(messages[role], "message publishes: " .. role), fontDef1, width, 0, 0),
         owner._text1
@@ -306,13 +388,17 @@ local function prepareTexts(owner, texts, manifest, projection)
     if texts.rows[role] == nil then
       local tokens = assert(messages[role], "row label publishes: " .. role)
       local width = owner._text4:lineWidth(tokens)
-      addLines(texts.rows, role, layout(tokens, fontDef4, 112, math.floor((112 - width) / 2), 0), owner._text4)
+      addLines("rows", role, layout(tokens, fontDef4, 112, math.floor((112 - width) / 2), 0), owner._text4)
     end
   end
   if texts.closeLabel == nil then
     local closeTokens = assert(messages.close, "the close label publishes")
     local closeWidth = owner._text4:lineWidth(closeTokens)
-    addLines(texts, "closeLabel", layout(closeTokens, fontDef4, 48, math.floor((48 - closeWidth) / 2), 0), owner._text4)
+    local closeLines = layout(closeTokens, fontDef4, 48, math.floor((48 - closeWidth) / 2), 0)
+    for _, line in ipairs(closeLines) do
+      owner._text4:prepareLineQuads(line.tokens)
+    end
+    ensureRecord().closeLabel = closeLines
   end
   -- Substitution combos for every pot the projection names.
   for _, entry in ipairs(projection.pots) do
@@ -333,7 +419,7 @@ local function prepareTexts(owner, texts, manifest, projection)
         if texts.combos[key] == nil then
           local tokens =
             BerryPotsSurface.formatTemplate(assert(messages[role], "message publishes: " .. role), values, fontDef1)
-          addLines(texts.combos, key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
+          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
         end
       end
       local quantity = tostring(assert(entry.yield, "projections carry their yields"))
@@ -345,7 +431,7 @@ local function prepareTexts(owner, texts, manifest, projection)
             { [0] = berryName, [1] = quantity },
             fontDef1
           )
-          addLines(texts.combos, key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
+          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
         end
       end
     end
@@ -359,21 +445,12 @@ local function prepareTexts(owner, texts, manifest, projection)
             { [2] = mulchName },
             fontDef1
           )
-          addLines(texts.combos, key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
+          addLines("combos", key, layout(tokens, fontDef1, 216, 0, 0), owner._text1)
         end
       end
     end
   end
-end
-
----@param bucket table<string, unknown>
----@return table<string, unknown>
-local function copyBucket(bucket)
-  local copy = {}
-  for key, value in pairs(bucket) do
-    copy[key] = value
-  end
-  return copy
+  return texts
 end
 
 ---@param owner BerryPotsPresentationResources
@@ -383,6 +460,10 @@ end
 ---@return table<string, unknown> preparation outcome
 local function prepareLease(owner, lease, projection, allowance)
   assert(type(projection.pots) == "table", "planter projections carry their pots")
+  -- A new preparation supersedes any staged candidate before the
+  -- semantic gate: even a pending return must not leave the previous
+  -- adoption closure looking current.
+  lease._stage = nil
   local derived = owner._derivedAssets
   local request = assert(derived.requestBerryPots, "planter preparation requests through the semantic cache host")
   local ready, failure = request("required")
@@ -424,10 +505,23 @@ local function prepareLease(owner, lease, projection, allowance)
   end
 
   -- The selection: stable base groups overlaid with the warm
-  -- committed plant subtree and this projection's species.
-  local plants = {}
-  for berryKey, group in pairs(lease._committedPlants) do
-    plants[berryKey] = group
+  -- committed plant subtree and this projection's species. The
+  -- committed map itself is reused until a new species needs adding,
+  -- so a steady projection rebuilds no species map.
+  local plants = lease._committedPlants
+  local needsPlantCopy = false
+  for _, entry in ipairs(projection.pots) do
+    if type(entry.berryKey) == "string" and plants[entry.berryKey] == nil then
+      needsPlantCopy = true
+      break
+    end
+  end
+  if needsPlantCopy then
+    local copiedPlants = {}
+    for berryKey, group in pairs(plants) do
+      copiedPlants[berryKey] = group
+    end
+    plants = copiedPlants
   end
   for _, entry in ipairs(projection.pots) do
     assert(type(entry) == "table", "planter projection entries are records")
@@ -448,7 +542,6 @@ local function prepareLease(owner, lease, projection, allowance)
     plants = plants,
   }
 
-  lease._stage = nil
   local scope = assert(lease._scope, "a live planter lease owns its bundle scope")
   local result = scope:prepare(selection, allowance)
   if result.kind == "pending" then
@@ -460,24 +553,23 @@ local function prepareLease(owner, lease, projection, allowance)
   local candidate = assert(result.candidate, "a ready preparation carries its candidate")
   local visuals = assert(result.assets, "a ready preparation carries its prepared tree")
 
-  local committedTexts = lease._texts
-  local candidateTexts = {
-    roles = copyBucket(committedTexts.roles),
-    rows = copyBucket(committedTexts.rows),
-    combos = copyBucket(committedTexts.combos),
-    closeLabel = committedTexts.closeLabel,
-  }
-  local okTexts, textFailure = pcall(prepareTexts, owner, candidateTexts, manifest, projection)
+  local okTexts, candidateTexts = pcall(prepareTexts, owner, lease._texts, manifest, projection)
   if not okTexts then
-    return failStage(lease, tostring(textFailure))
+    return failStage(lease, tostring(candidateTexts))
   end
+  assert(type(candidateTexts) == "table", "text preparation publishes its candidate view")
 
-  local assets = {
-    growth = manifest.growth,
-    renderer = lease._renderer,
-    visuals = visuals,
-    texts = candidateTexts,
-  }
+  -- Equivalent preparations retain the committed assets record
+  -- itself: only a changed visual tree or text view allocates one.
+  local assets = lease._committedAssets
+  if assets == nil or assets.visuals ~= visuals or assets.texts ~= candidateTexts then
+    assets = {
+      growth = manifest.growth,
+      renderer = lease._renderer,
+      visuals = visuals,
+      texts = candidateTexts,
+    }
+  end
   assert(type(assets.growth) == "table", "the manifest publishes its growth facts")
   local adoptedStage = false
   local stage = {
@@ -492,10 +584,11 @@ local function prepareLease(owner, lease, projection, allowance)
     assert(not adoptedStage, "a planter candidate adopts exactly once")
     assert(lease._stage == stage, "a superseded or discarded planter candidate cannot be adopted")
     adoptedStage = true
-    local retire = scope:adopt(candidate)
+    local retire = scope:adopt(stage.candidate)
     lease._stage = nil
-    lease._committedPlants = plants
-    lease._texts = candidateTexts
+    lease._committedPlants = stage.plants
+    lease._texts = stage.texts
+    lease._committedAssets = stage.assets
     return retire
   end
   return { kind = "ready", assets = assets, adopt = adopt }
@@ -514,7 +607,6 @@ function BerryPotsPresentationResources:acquire(projection)
   local owner = self
   local lease = {
     _owner = owner,
-    _projection = projection,
     _released = false,
     _scope = MenuVisualBundle.new(self._imagePool, self._graphics),
     _manifest = nil,
@@ -524,8 +616,9 @@ function BerryPotsPresentationResources:acquire(projection)
     _renderer = nil,
     _stage = nil,
     _texts = { roles = {}, rows = {}, combos = {} },
+    _committedAssets = nil,
   }
-  ---@param nextProjection table<string, unknown>?
+  ---@param nextProjection table<string, unknown>
   ---@param allowance { remaining: integer }
   ---@return table<string, unknown>
   function lease:prepare(nextProjection, allowance)
@@ -539,9 +632,8 @@ function BerryPotsPresentationResources:acquire(projection)
         and allowance.remaining % 1 == 0,
       "planter preparation requires the caller's shared allowance"
     )
-    local effective = nextProjection or self._projection
-    assert(type(effective) == "table", "planter preparation resolves its projection")
-    local ok, outcome = pcall(prepareLease, owner, self, effective, allowance)
+    validateProjection(nextProjection)
+    local ok, outcome = pcall(prepareLease, owner, self, nextProjection, allowance)
     if not ok then
       return failStage(self, tostring(outcome))
     end

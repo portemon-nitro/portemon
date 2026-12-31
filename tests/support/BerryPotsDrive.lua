@@ -569,6 +569,8 @@ local function makeStrictLease(config)
     discards = 0,
     failNextPrepare = nil,
     failRetire = nil,
+    failDiscard = nil,
+    failDiscardRaise = nil,
     _released = false,
     _readySignature = nil,
     _pendingForSignature = 0,
@@ -686,7 +688,10 @@ local function makeStrictLease(config)
   end
   function lease:discard()
     self.discards = self.discards + 1
-    return nil
+    if self.failDiscardRaise ~= nil then
+      error(self.failDiscardRaise, 0)
+    end
+    return self.failDiscard
   end
   function lease:release()
     if self._released then

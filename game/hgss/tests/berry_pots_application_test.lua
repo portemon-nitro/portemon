@@ -1343,4 +1343,143 @@ function T.tests.retirement_failure_is_terminal_and_releases_once()
   Assert.equal(world.lease.releases, 2, "the reopened open releases its own lease once")
 end
 
+-- A ripe pot expiring at its regrowth limit during idle catch-up
+-- publishes the empty pot at once, even while its growth effect
+-- runs: the visible stage never claims a species the domain has
+-- cleared, on the first affected tick or any later one.
+function T.tests.idle_expiry_publishes_the_empty_pot_through_its_growth_effect()
+  local world = Drive.makeWorld()
+  withPots(world, {
+    [1] = ripePot(world, { regrowthCount = 9, minutesToNextStage = 10, yield = 4 }),
+  })
+  local screen = openWorld(world)
+  Assert.equal(Drive.potStageOf(screen, 0), 5, "the ripe pot stands before expiry")
+
+  Drive.setClockMinutes(world, 10)
+  screen:updateFixed({})
+  Assert.equal(world.pots:pot(0).berryKey, false, "the domain clears the pot at its regrowth limit")
+  Assert.equal(world.pots:pot(0).stage, 0, "the domain stage is empty after expiry")
+  Assert.isTrue(Drive.growthEffectsOf(screen)[0] == true, "the expiry launches its growth effect")
+  Assert.equal(
+    Drive.potStageOf(screen, 0),
+    0,
+    "the first effect frame already publishes the empty pot, not the expired species' stage"
+  )
+  local viewPot = Drive.potOf(screen, 0)
+  Assert.equal(viewPot.berryKey, false, "the visible pot carries no species after expiry")
+  Assert.isTrue(
+    viewPot.stage < 3 or type(viewPot.berryKey) == "string",
+    "a species-specific visible stage always carries its species"
+  )
+
+  Drive.step(screen, 20)
+  Assert.equal(Drive.potStageOf(screen, 0), 0, "the pot stays empty while the effect runs")
+  Assert.equal(Drive.potOf(screen, 0).berryKey, false, "the pot stays speciesless while the effect runs")
+  Drive.waitFor(screen, function(candidate)
+    return Drive.growthEffectsOf(candidate)[0] ~= true
+  end, "the expiry effect ends", 24)
+  Assert.equal(Drive.potStageOf(screen, 0), 0, "the pot settles empty after the effect")
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the expiry open releases its lease once")
+end
+
+-- A plan failure whose staged discard also fails keeps both causes:
+-- the primary plan diagnostic stands first, the discard cause is
+-- appended, publication is revoked, and the lease still drains once.
+function T.tests.plan_failure_keeps_the_discard_cause_and_drains_once()
+  local world = Drive.makeWorld()
+  local screen, runtime = Drive.openScreen(world)
+  Drive.waitIdle(screen)
+  local adoptionsBefore = world.lease.adoptions
+  world.lease.failDiscard = "injected discard failure"
+
+  runtime.presentationDisplay = {}
+  Drive.step(screen, 4)
+  local diagnostic = Drive.preparationErrorOf(screen)
+  Assert.notNil(diagnostic, "the combined plan/discard failure surfaces")
+  Assert.isTrue(
+    tostring(diagnostic):find("injected discard failure", 1, true) ~= nil,
+    "the discard cause survives beside the plan cause: " .. tostring(diagnostic)
+  )
+  Assert.isTrue(
+    tostring(diagnostic):find("; discard: injected discard failure", 1, true) ~= nil,
+    "the discard cause appends after the primary failure: " .. tostring(diagnostic)
+  )
+  Assert.isFalse(screen:status().open, "the combined failure reads closed")
+  Assert.isNil(screen:status().assets, "the combined failure exposes no assets")
+  Assert.equal(world.lease.adoptions, adoptionsBefore, "the failed plan validation adopts no candidate")
+  Assert.isTrue(world.lease.discards >= 1, "the failed candidate discard was attempted")
+  screen:dispose()
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the combined failure releases its lease exactly once")
+end
+
+-- A raised discard and a raised watering-cue stop during failure
+-- cleanup append their causes without losing the primary failure or
+-- skipping the lease drain.
+function T.tests.raised_cleanup_failures_append_and_still_drain()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen, runtime = Drive.openScreen(world)
+  Drive.waitIdle(screen)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the dwell waters before the plan fault", 120)
+  world.lease.failDiscardRaise = "injected discard raise"
+  local stopAttempts = 0
+  world.audio.stopSequenceWithFade = function()
+    stopAttempts = stopAttempts + 1
+    error("injected audio stop failure", 0)
+  end
+
+  runtime.presentationDisplay = {}
+  Drive.step(screen, 4)
+  local diagnostic = Drive.preparationErrorOf(screen)
+  Assert.notNil(diagnostic, "the raised-cleanup failure surfaces")
+  Assert.isTrue(
+    tostring(diagnostic):find("injected discard raise", 1, true) ~= nil,
+    "the raised discard cause survives: " .. tostring(diagnostic)
+  )
+  Assert.isTrue(
+    tostring(diagnostic):find("injected audio stop failure", 1, true) ~= nil,
+    "the raised audio-stop cause survives: " .. tostring(diagnostic)
+  )
+  Assert.isFalse(screen:status().open, "the raised-cleanup failure reads closed")
+  Assert.isNil(screen:status().assets, "the raised-cleanup failure exposes no assets")
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "raised cleanups never skip the lease drain")
+end
+
+-- Disposal mid-watering with a failing audio stop still drains the
+-- lease exactly once, attempts the cue stop exactly once, and a
+-- repeated dispose stays harmless.
+function T.tests.watering_disposal_with_a_failing_cue_stop_still_drains()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the dwell waters before disposal", 120)
+
+  local stopAttempts = 0
+  world.audio.stopSequenceWithFade = function()
+    stopAttempts = stopAttempts + 1
+    error("injected audio stop failure", 0)
+  end
+  local failure = screen:dispose()
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("injected audio stop failure", 1, true) ~= nil,
+    "the disposal diagnostic names the cue-stop failure: " .. tostring(failure)
+  )
+  Assert.equal(stopAttempts, 1, "the cue stop is attempted exactly once")
+  Assert.equal(world.lease.releases, 1, "the lease drains despite the cue-stop failure")
+  Assert.isNil(screen:dispose(), "a repeated dispose after failure is harmless")
+  Assert.equal(stopAttempts, 1, "a repeated dispose never retries the cue stop")
+  Assert.equal(world.lease.releases, 1, "a repeated dispose never re-releases the lease")
+end
+
 return T

@@ -10,6 +10,7 @@ local Assert = require("tests.support.Assert")
 local BagCache = require("libs.assets.src.BagCache")
 local BerryPots = require("libs.hgss.src.field.BerryPots")
 local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
+local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 local Drive = require("tests.support.BerryPotsDrive")
 local FieldState = require("game.hgss.src.field.FieldState")
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
@@ -205,6 +206,34 @@ local function cancelEdge(runtime, state)
   state:update(1 / 60)
 end
 
+local function directionEdge(runtime, state, direction)
+  runtime:press(direction)
+  state:update(1 / 60)
+  runtime:release(direction)
+  state:update(1 / 60)
+end
+
+-- The presented planter status carrying the live restricted Bag child.
+local function bagChildOf(runtime)
+  local planter = childOf(runtime)
+  if type(planter.child) == "table" then
+    return planter.child
+  end
+  local view = planter.view
+  if type(view) == "table" and type(view.child) == "table" then
+    return view.child
+  end
+  return planter
+end
+
+local function planterScreenOf(runtime)
+  return {
+    status = function()
+      return childOf(runtime)
+    end,
+  }
+end
+
 function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
   local versions = readyVersions()
   Assert.isTrue(#versions > 0, "the planter presentation needs a ready user-owned dump with staged planter assets")
@@ -255,6 +284,7 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
       local bag = assert(runtime.bagService, "the presented field owns its Bag")
       Assert.isTrue(bag:add(PLANTER, 1), "setup stocks the planter through the live Bag owner")
       Assert.isTrue(bag:add("CHERI_BERRY", 1), "setup stocks a berry through the live Bag owner")
+      Assert.isTrue(bag:add("ORAN_BERRY", 1), "setup stocks the species the later excursion selects")
       Assert.isTrue(bag:add("GROWTH_MULCH", 1), "setup stocks a mulch through the live Bag owner")
       Assert.notNil(bag:tryRegister(PLANTER), "the planter occupies a registered slot")
       -- Stage pots 1-3 at growth stages 2/3/5 (pot 0 stays empty for
@@ -421,12 +451,170 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         end),
         "the cancel button fills the lower-right corner at its retail sprite position"
       )
+      -- Dynamic species selection: reopen the first pot's context,
+      -- choose Plant, focus the previously unselected species in
+      -- the real restricted Bag child, take its slot-zero action,
+      -- and paint the returned planter.
+      confirmEdge(runtime, state)
+      advanceUntil(state, function()
+        return #Drive.menuRowsOf(planterScreenOf(runtime)) == 3
+      end, "the context menu reopens for the species selection")
+      directionEdge(runtime, state, "down")
+      confirmEdge(runtime, state)
+      waitPlan(runtime, state, "bag", "the selection excursion presents over the planter")
+      advanceUntil(state, function()
+        local bagChild = bagChildOf(runtime)
+        return type(bagChild.phase) ~= "string" or bagChild.phase ~= "opening"
+      end, "the selection Bag child settles interactive")
+      local walk = { "right", "down", "left", "down", "right", "up", "left", "up" }
+      local focused = false
+      local walkStep = 0
+      for _ = 1, 240 do
+        local bagChild = bagChildOf(runtime)
+        local selected = bagChild.selected
+        if selected ~= nil and selected.item == "ORAN_BERRY" then
+          focused = true
+          break
+        end
+        if bagChild.focus == "tabs" then
+          directionEdge(runtime, state, "down")
+        elseif bagChild.focus == "cancel" then
+          directionEdge(runtime, state, "up")
+        else
+          walkStep = walkStep + 1
+          directionEdge(runtime, state, walk[((walkStep - 1) % #walk) + 1])
+        end
+      end
+      Assert.isTrue(focused, "the restricted Bag focuses the newly stocked species")
+      confirmEdge(runtime, state)
+      advanceUntil(state, function()
+        return bagChildOf(runtime).state == "action_menu"
+      end, "the Bag action menu opens for the new species")
+      local actionNeighbors = {
+        [0] = { up = 2, down = 2, left = 1, right = 1 },
+        [1] = { up = 3, down = 3, left = 0, right = 0 },
+        [2] = { up = 0, down = 0, left = 4, right = 3 },
+        [3] = { up = 1, down = 1, left = 2, right = 4 },
+        [4] = { up = 4, down = 4, left = 3, right = 2 },
+      }
+      for _ = 1, 10 do
+        local bagChild = bagChildOf(runtime)
+        if bagChild.actionNode == 0 then
+          break
+        end
+        local queue = { { node = assert(bagChild.actionNode), path = {} } }
+        local seen = { [queue[1].node] = true }
+        local path
+        local head = 1
+        while head <= #queue and path == nil do
+          local current = queue[head]
+          head = head + 1
+          for direction, nextNode in pairs(actionNeighbors[current.node]) do
+            if not seen[nextNode] then
+              local nextPath = {}
+              for index, step in ipairs(current.path) do
+                nextPath[index] = step
+              end
+              nextPath[#nextPath + 1] = direction
+              if nextNode == 0 then
+                path = nextPath
+                break
+              end
+              seen[nextNode] = true
+              queue[#queue + 1] = { node = nextNode, path = nextPath }
+            end
+          end
+        end
+        directionEdge(runtime, state, assert(path and path[1], "the slot-zero action is reachable"))
+      end
+      Assert.equal(bagChildOf(runtime).actionNode, 0, "the slot-zero action holds focus")
+      confirmEdge(runtime, state)
+      waitPlan(runtime, state, "berry-pots", "selecting the new species returns to the pots")
+      advanceUntil(state, function()
+        return childOf(runtime).preparing ~= true
+      end, "the returned planter prepares the new species")
+      advanceUntil(state, function()
+        return Drive.isIdlePhase(planterScreenOf(runtime))
+      end, "the returned planter accepts input")
+      local selectedChild = childOf(runtime)
+      Assert.notNil(
+        selectedChild.assets.visuals.plants.ORAN_BERRY,
+        "the newly selected species group is prepared after the Bag return"
+      )
+      Assert.notNil(
+        selectedChild.assets.visuals.plants.CHERI_BERRY,
+        "the previously visited species stays warm after the selection"
+      )
+      Assert.equal(bag:quantity("ORAN_BERRY"), 0, "the excursion consumes exactly the selected berry")
+      local plantedPot = Drive.viewOf(planterScreenOf(runtime)).pots[1]
+      Assert.equal(plantedPot.berryKey, "ORAN_BERRY", "the returned pot names the selected species")
+      Assert.equal(plantedPot.stage, 1, "the returned pot stands at the planted seed stage")
+
+      -- Bundle-art steady state: unchanged ready updates enroll no
+      -- planter image work, and repeated planter paints create no
+      -- host quad. Only berry-pots pool paths and the planter paint
+      -- path itself are measured.
+      local pool = state.presentationResources and state.presentationResources._imagePool
+      local poolRequests = 0
+      local originalRequest = pool and pool.request
+      if pool ~= nil and originalRequest ~= nil then
+        pool.request = function(self, path, ...)
+          if type(path) == "string" and path:find("berry%-pots", 1) then
+            poolRequests = poolRequests + 1
+          end
+          return originalRequest(self, path, ...)
+        end
+      end
+      local quadAttempts = 0
+      local realNewQuad = love.graphics.newQuad
+      love.graphics.newQuad = function(...)
+        quadAttempts = quadAttempts + 1
+        return realNewQuad(...)
+      end
+      local okCounters, counterError = xpcall(function()
+        for _ = 1, 12 do
+          state:update(1 / 60)
+        end
+        local counterChild = childOf(runtime)
+        local counterCanvas = scope:own(love.graphics.newCanvas(width, height))
+        love.graphics.setCanvas(counterCanvas)
+        BerryPotsSurface.render({ graphics = love.graphics }, counterChild, counterChild.presentation)
+        BerryPotsSurface.render({ graphics = love.graphics }, counterChild, counterChild.presentation)
+        love.graphics.setCanvas()
+      end, debug.traceback)
+      love.graphics.newQuad = realNewQuad
+      if pool ~= nil and originalRequest ~= nil then
+        pool.request = originalRequest
+      end
+      if not okCounters then
+        error(counterError, 0)
+      end
+      Assert.equal(poolRequests, 0, "unchanged ready updates enroll no new planter image work")
+      Assert.equal(quadAttempts, 0, "unchanged updates and repeated planter paints create no quad")
+
       cancelEdge(runtime, state)
       advanceUntil(state, function()
         return not Drive.applicationOpen(runtime)
       end, "closing the presented planter returns to the field")
       Assert.isNil(runtime.errorText, "the presented field stays healthy after the planter")
       Assert.equal(bag:quantity(PLANTER), 1, "the presented visit consumes no key item")
+
+      -- Time passes off-screen: the berry planted above reaches
+      -- its growing stage in the same live domain owner, staged
+      -- exactly as the first visit's pots were.
+      local grownRecord = runtime.berryPots:capture()
+      local grownPot = grownRecord.pots[1]
+      grownPot.stage = 3
+      grownPot.minutesToNextStage = 100
+      grownPot.moisture = 100
+      grownPot.health = 5
+      grownPot.yield = 0
+      grownPot.drainMinutes = 0
+      runtime.berryPots = BerryPots.new(
+        grownRecord,
+        bag,
+        assert(runtime.gameStats, "the presented field owns its stats owner")
+      )
 
       -- Warm reopen: the staged family presents again through the
       -- same lane with no fault and no further preparation failure.
@@ -448,9 +636,19 @@ function T.the_registered_planter_presents_excursions_and_reopens_warm(scope)
         warmChild.assets and warmChild.assets.visuals and warmChild.assets.visuals.plants.CHERI_BERRY,
         "the warm reopen reselects the occupied species group"
       )
+      Assert.notNil(
+        warmChild.assets and warmChild.assets.visuals and warmChild.assets.visuals.plants.ORAN_BERRY,
+        "the warm reopen reselects the newly selected species group"
+      )
       Assert.isNil(warmChild.assets.images, "the warm reopen publishes no raw image map")
       local warm = render(scope, state, width, height)
       Assert.isTrue(changedPixels(before, warm) >= 500, "the warm pots replace the field pixels again")
+      Assert.isTrue(
+        anyNative(warm, mainPlacementOf(warmChild), 27, 90, function(p)
+          return plantBlue(p) or (p.g > p.r + 20 and p.g > 100)
+        end),
+        "the newly selected species paints its growing stage at the first pot anchor"
+      )
       render(scope, state, width, height)
       -- Drive plumbing: settle out of the entry fade before the
       -- cancel edge, exactly as the first close above does.

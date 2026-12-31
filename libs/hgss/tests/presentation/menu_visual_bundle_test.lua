@@ -96,6 +96,7 @@ local function instrumentedPool(events)
     failPoll = {},
     failAcquire = {},
     failRelease = {},
+    nilRequest = {},
     requests = {},
     acquires = {},
     cancels = {},
@@ -107,6 +108,10 @@ local function instrumentedPool(events)
   }
   local pool = {}
   function pool:request(path, sampler, priority)
+    if state.nilRequest[path] then
+      state.requests[path] = (state.requests[path] or 0) + 1
+      return nil
+    end
     local token = inner:request(path, sampler, priority)
     state.pathByToken[token] = path
     state.requests[path] = (state.requests[path] or 0) + 1
@@ -179,12 +184,22 @@ end
 ---@return table<string, unknown> state
 local function trackingGraphics(events)
   local graphics = FakeGraphics.new()
-  local state = { quads = {}, quadAttempts = 0, failQuadAt = nil, failQuadRelease = false }
+  local state = {
+    quads = {},
+    quadAttempts = 0,
+    failQuadAt = nil,
+    malformedQuadAt = nil,
+    malformedQuadValue = nil,
+    failQuadRelease = false,
+  }
   local originalNewQuad = graphics.newQuad
   graphics.newQuad = function(x, y, w, h, imgW, imgH)
     state.quadAttempts = state.quadAttempts + 1
     if state.failQuadAt ~= nil and state.quadAttempts == state.failQuadAt then
       error("injected newQuad failure", 0)
+    end
+    if state.malformedQuadAt ~= nil and state.quadAttempts == state.malformedQuadAt then
+      return state.malformedQuadValue
     end
     local quad = originalNewQuad(x, y, w, h, imgW, imgH)
     quad.releaseCount = 0
@@ -1004,6 +1019,61 @@ function T.atomic_replacement_supersession_and_lifetime_are_exactly_once()
   Assert.isTrue(eventIndex(events, "quad-create", nil, nil) > 0, "the harness recorded quad work")
 end
 
+-- A candidate token is never a selection: at the root or nested in
+-- a group, current, consumed, or foreign, admission rejects it
+-- before any stage mutation, and the staged candidate stays live.
+function T.candidate_tokens_are_rejected_at_any_selection_position()
+  local bundle, _pool, _state, graphics, _graphicsState, _events, scope = newHarness()
+  local committedAssets = commitSelection(scope, { background = bundle.image(fullRecord(SHARED, 0, 0)) }, 64)
+
+  local staged = readyResult(
+    scope,
+    {
+      background = bundle.image(fullRecord(SHARED, 0, 0)),
+      extra = bundle.image(regionRecord(B_PATH, 0, 0, 16, 8, 0, 0)),
+    },
+    64
+  )
+  local allowance = budget(64)
+  Assert.throws(function()
+    return scope:prepare(staged.candidate, allowance)
+  end, "a candidate cannot be the root selection")
+  Assert.equal(allowance.remaining, 64, "a rejected candidate spends no allowance")
+  Assert.throws(function()
+    return scope:prepare({ nested = { candidate = staged.candidate } }, budget(64))
+  end, "a candidate nested in a group is rejected")
+  Assert.throws(function()
+    return scope:prepare({ staged.candidate }, budget(64))
+  end, "a candidate in an array group is rejected")
+
+  -- The staged generation is untouched by every rejection.
+  drawLeaf(committedAssets.background, graphics, 0, 0)
+  Assert.isNil(scope:adopt(staged.candidate)(), "the staged candidate still adopts after rejections")
+
+  -- A consumed candidate is rejected the same way.
+  Assert.throws(function()
+    return scope:prepare({ again = staged.candidate }, budget(64))
+  end, "a consumed candidate is rejected as a selection")
+
+  -- A foreign scope's candidate is rejected at admission too.
+  local otherBundle, _otherPool, _otherState, _otherGraphics, _otherGraphicsState, _otherEvents, otherScope =
+    newHarness()
+  local foreign = readyResult(
+    otherScope,
+    { background = otherBundle.image(fullRecord(SHARED, 0, 0)) },
+    64
+  )
+  Assert.throws(function()
+    return scope:prepare({ foreign = foreign.candidate }, budget(64))
+  end, "a foreign candidate is rejected as a selection")
+  Assert.isNil(otherScope:adopt(foreign.candidate)(), "the foreign candidate still adopts on its own scope")
+  Assert.isNil(otherScope:release())
+
+  local resumed = commitSelection(scope, { background = bundle.image(fullRecord(SHARED, 0, 0)) }, 64)
+  drawLeaf(resumed.background, graphics, 0, 0)
+  Assert.isNil(scope:release())
+end
+
 function T.faults_cleanup_exactly_once_and_reentrancy_is_rejected()
   -- Pool poll failure: the candidate unwinds, the committed generation
   -- still paints, and a clean retry succeeds.
@@ -1136,6 +1206,75 @@ function T.faults_cleanup_exactly_once_and_reentrancy_is_rejected()
     drawLeaf(committed.background, graphics, 0, 0)
     state.failRelease[B_PATH] = nil
     Assert.isNil(scope:release())
+  end
+
+  -- Malformed host quads (nil, primitive, unreleasable table) after
+  -- one valid staged quad: the stage drops, the valid quad and the
+  -- staged leases drain, the committed generation still paints, and
+  -- a direct retry succeeds without closing the scope.
+  for _, malformed in ipairs({
+    { label = "a nil quad", value = nil },
+    { label = "a primitive quad", value = true },
+    { label = "an unreleasable quad", value = {} },
+  }) do
+    local bundle, _pool, state, graphics, graphicsState, _events, scope = newHarness()
+    local committed = commitSelection(scope, { background = bundle.image(fullRecord(SHARED, 0, 0)) }, 64)
+    local function selection()
+      return {
+        one = bundle.image(regionRecord(B_PATH, 0, 0, 16, 8, 0, 0)),
+        two = bundle.image(regionRecord(B_PATH, 16, 0, 16, 8, 0, 0)),
+      }
+    end
+    graphicsState.malformedQuadAt = graphicsState.quadAttempts + 2
+    graphicsState.malformedQuadValue = malformed.value
+    local failed = scope:prepare(selection(), budget(64))
+    Assert.equal(failed.kind, "failed", malformed.label .. " never reports ready")
+    Assert.isTrue(
+      tostring(failed.error):find("without a release method", 1, true) ~= nil,
+      malformed.label .. " is refused naming the release contract: " .. tostring(failed.error)
+    )
+    Assert.equal(#graphicsState.quads, 1, "only the valid quad before the malformed result exists")
+    Assert.equal(graphicsState.quads[1].releaseCount, 1, "the valid staged quad drains during cleanup")
+    Assert.equal(countOf(state.released, B_PATH), 1, "the staged borrow returns during cleanup")
+    Assert.equal(countOf(state.released, SHARED), 0, "the committed borrow survives cleanup")
+    drawLeaf(committed.background, graphics, 0, 0)
+    graphicsState.malformedQuadAt = nil
+    graphicsState.malformedQuadValue = nil
+    local retried = commitSelection(scope, selection(), 64)
+    drawLeaf(retried.one, graphics, 0, 0)
+    drawLeaf(retried.two, graphics, 0, 0)
+    Assert.isNil(scope:release())
+    Assert.equal(state.inner:stats().outstandingLeases, 0, malformed.label .. " cleanup leaks nothing")
+  end
+
+  -- A lower-scope malformed result (a request returning no token)
+  -- fails the stage whole: no quad is built, the committed
+  -- generation still paints, and a direct retry succeeds.
+  do
+    local bundle, _pool, state, graphics, graphicsState, _events, scope = newHarness()
+    local committed = commitSelection(scope, { background = bundle.image(fullRecord(SHARED, 0, 0)) }, 64)
+    state.nilRequest[B_PATH] = true
+    local failed = scope:prepare(
+      { extra = bundle.image(regionRecord(B_PATH, 0, 0, 16, 8, 0, 0)) },
+      budget(64)
+    )
+    Assert.equal(failed.kind, "failed", "a tokenless request never reports ready")
+    Assert.isTrue(
+      tostring(failed.error):find("no token", 1, true) ~= nil,
+      "the tokenless request names its cause: " .. tostring(failed.error)
+    )
+    Assert.equal(graphicsState.quadAttempts, 0, "no quad is built for a tokenless request")
+    Assert.equal(countOf(state.released, SHARED), 0, "the committed borrow survives the lower failure")
+    drawLeaf(committed.background, graphics, 0, 0)
+    state.nilRequest[B_PATH] = nil
+    local retried = commitSelection(
+      scope,
+      { extra = bundle.image(regionRecord(B_PATH, 0, 0, 16, 8, 0, 0)) },
+      64
+    )
+    drawLeaf(retried.extra, graphics, 0, 0)
+    Assert.isNil(scope:release())
+    Assert.equal(state.inner:stats().outstandingLeases, 0, "lower-failure cleanup leaks nothing")
   end
 
   -- Discard cleanup faults: quad release precedes lease return, every

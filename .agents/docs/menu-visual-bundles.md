@@ -60,6 +60,12 @@ local allowance = { remaining = 64 } -- one mutable budget per update
 local outcome = scope:prepare(selection, allowance)
 ```
 
+Groups in the returned prepared tree are read-only by contract:
+an equivalent preparation can return the identical tree object, so
+never store caller presentation state in them. A candidate token
+is not a selection — neither at the root nor nested in a group —
+and admission rejects it before touching any staged generation.
+
 `prepare` returns exactly one of:
 
 - `{ kind = "pending" }` — keep polling on later updates with fresh
