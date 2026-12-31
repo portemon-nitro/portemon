@@ -144,4 +144,23 @@ function T.file_drops_stay_out_while_the_update_owns_the_selector()
   end)
 end
 
+function T.recomplauncher_turns_the_updater_off()
+  local BuildInfo = require("app.src.BuildInfo")
+  local savedVersion, savedGetenv, savedOpts = BuildInfo.version, os.getenv, App.opts
+  BuildInfo.version, App.opts = "1.0.0", {}
+  local env = {}
+  os.getenv = function(name)
+    return env[name]
+  end
+  local ok, err = pcall(function()
+    Assert.isTrue(App._updaterAllowed(), "an installed release checks for updates")
+    env.RECOMPLAUNCHER = "1"
+    Assert.isFalse(App._updaterAllowed(), "RecompLauncher updates the game itself")
+  end)
+  BuildInfo.version, os.getenv, App.opts = savedVersion, savedGetenv, savedOpts
+  if not ok then
+    error(err, 0)
+  end
+end
+
 return { tests = T }

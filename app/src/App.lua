@@ -122,6 +122,7 @@ App.inputProfile = InputProfile.new({})
 ---@class AppOptions
 ---@field test boolean?
 ---@field dev boolean?
+---@field play string? version id named by --play
 
 ---@class AppSaveMetadata
 ---@field versionId string?
@@ -235,6 +236,18 @@ local function newestSave(entries, versionId)
   end
   local newestVersionId = assert(newest.versionId, "supported save metadata names its game")
   return { versionId = newestVersionId, entryLocation = copyLocation(newest.entryLocation) }
+end
+
+-- The game the boot goes to: the one --play names, else the newest save's.
+---@param entries AppSaveMetadata[]?
+---@return AppBootCandidate?
+local function bootCandidate(entries)
+  local requested = App.opts.play
+  local candidate = newestSave(entries, requested)
+  if candidate == nil and requested ~= nil then
+    candidate = { versionId = requested, ready = false }
+  end
+  return candidate
 end
 
 local function provisionerOptions(versionId)
@@ -1558,12 +1571,12 @@ function App._updaterAllowed()
   if os == nil or type(os.getenv) ~= "function" then
     return true
   end
-  local ok, flag = pcall(os.getenv, "PORTEMON_DISABLE_UPDATE_CHECK")
-  if not ok then
-    return true
-  end
-  if flag == "1" then
-    return false
+  -- RecompLauncher installs updates itself, so its games never offer one.
+  for _, name in ipairs({ "PORTEMON_DISABLE_UPDATE_CHECK", "RECOMPLAUNCHER" }) do
+    local ok, flag = pcall(os.getenv, name)
+    if ok and flag == "1" then
+      return false
+    end
   end
   return true
 end
@@ -2047,7 +2060,7 @@ function App._prepareBootCandidate()
     return App._bootCandidate
   end
   local metadata = readSaveMetadata()
-  local candidate = newestSave(metadata)
+  local candidate = bootCandidate(metadata)
   if candidate ~= nil then
     candidate.ready = managedInstalled(candidate.versionId)
     App._bootCandidate = candidate
@@ -2638,7 +2651,7 @@ end
 function App._bootExisting()
   App._bootPending = false
   local metadata = readSaveMetadata()
-  App._bootCandidate = newestSave(metadata)
+  App._bootCandidate = bootCandidate(metadata)
   App._finishBootIntro(false)
   App._routeBoot(App._bootCandidate)
 end
