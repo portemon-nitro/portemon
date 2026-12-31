@@ -108,8 +108,6 @@ runtime_library="$runtime_root/lib/libportemon_runtime.a"
   echo "build_macos: verified native runtime archive is missing" >&2
   exit 1
 }
-jit_patch="$repo/scripts/packaging/macos/jit.patch"
-patch -p1 -F0 -s -d "$apple_source" -i "$jit_patch" < /dev/null
 appiconset="$apple_source/platform/xcode/Images.xcassets/OS X AppIcon.appiconset"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform macos --output "$appiconset" || {
   echo "build_macos: application icon catalog population failed" >&2
@@ -241,65 +239,6 @@ smoke_err="$smoke_root/stderr.log"
   fi
   wait "$smoke_pid" || true
 )
-
-for probe_mode in default opt-out; do
-  (
-    if [[ "$probe_mode" == "opt-out" ]]; then
-      export PORTEMON_MACOS_JIT=0
-      wanted_mode="off"
-    else
-      unset PORTEMON_MACOS_JIT
-      wanted_mode="on"
-    fi
-    probe_root="$stage/probe-$probe_mode"
-    mkdir -p "$probe_root/home" "$probe_root/data" "$probe_root/cache" "$probe_root/unrelated-cwd"
-    probe_bundle="$probe_root/Portemon Nitro.app"
-    cp -R "$bundle" "$probe_bundle"
-    chmod -R u+w "$probe_bundle"
-    python3 - "$repo/scripts/packaging/macos/jit_probe.lua" "$probe_root/probe.love" <<'PY'
-import sys
-import zipfile
-from pathlib import Path
-probe_main, probe_archive = Path(sys.argv[1]), Path(sys.argv[2])
-with zipfile.ZipFile(probe_archive, "w") as archive:
-    archive.writestr("main.lua", probe_main.read_bytes())
-    archive.writestr("conf.lua", b'function love.conf(t)\n  t.identity = "portemon-macos-jit-probe"\n  t.window = false\n  t.modules.audio = false\nend\n')
-PY
-    cp "$probe_root/probe.love" "$probe_bundle/Contents/Resources/game.love"
-    codesign --force --sign - --entitlements "$entitlements" "$probe_bundle/Contents/MacOS/portemon"
-    codesign --force --sign - --entitlements "$entitlements" "$probe_bundle"
-    probe_out="$probe_root/stdout.log"
-    probe_err="$probe_root/stderr.log"
-    cd "$probe_root/unrelated-cwd"
-    bash "$repo/scripts/packaging/smoke.sh" macos "$probe_root" \
-      "$probe_bundle/Contents/MacOS/portemon" >"$probe_out" 2>"$probe_err" &
-    probe_pid=$!
-    deadline=$((SECONDS + 180))
-    while kill -0 "$probe_pid" 2>/dev/null && (( SECONDS < deadline )); do
-      sleep 2
-    done
-    if kill -0 "$probe_pid" 2>/dev/null; then
-      kill -KILL "$probe_pid" 2>/dev/null || true
-      wait "$probe_pid" || true
-      echo "build_macos: JIT probe ($probe_mode) timed out" >&2
-      exit 1
-    fi
-    probe_status=0
-    wait "$probe_pid" || probe_status=$?
-    if grep -E -i 'Error:|stack traceback|boot\.lua|\.lua:[0-9]+:' "$probe_out" "$probe_err"; then
-      echo "build_macos: JIT probe ($probe_mode) reported a Lua error" >&2
-      exit 1
-    fi
-    [[ $probe_status -eq 0 ]] || {
-      echo "build_macos: JIT probe ($probe_mode) exited with status $probe_status" >&2
-      exit 1
-    }
-    grep "MACOS_JIT_SMOKE_OK .*mode=$wanted_mode " "$probe_out" || {
-      echo "build_macos: JIT probe ($probe_mode) reported no $wanted_mode-mode trace evidence" >&2
-      exit 1
-    }
-  )
-done
 
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$temporary_output"
 

@@ -381,9 +381,6 @@ make_fixture_repo() {
   if [ -f "$REPO_ROOT/scripts/packaging/runtime.patch" ]; then
     copy_required "scripts/packaging/runtime.patch"
   fi
-  if [ -f "$REPO_ROOT/scripts/packaging/macos/jit.patch" ]; then
-    copy_required "scripts/packaging/macos/jit.patch"
-  fi
   if [ -f "$REPO_ROOT/scripts/packaging/producer-roots.txt" ]; then
     copy_required "scripts/packaging/producer-roots.txt"
   else

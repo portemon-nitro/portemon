@@ -232,7 +232,7 @@ _runtime_collect_tree() {
 
 # The single explicit native-input file list: is_native_input_path and
 # native_key both derive their census from this one variable.
-_runtime_native_input_files="Containerfile.runtime runtime/CMakeLists.txt runtime/digest_config.h scripts/lib/runtime-inputs.sh scripts/lib/runtime-build.sh scripts/lib/runtime-pins.cmake scripts/packaging/pins.json scripts/packaging/stage_apple.sh scripts/packaging/runtime.patch scripts/packaging/macos/jit.patch libs/assets/src/NativeAssetContract.lua"
+_runtime_native_input_files="Containerfile.runtime runtime/CMakeLists.txt runtime/digest_config.h scripts/lib/runtime-inputs.sh scripts/lib/runtime-build.sh scripts/lib/runtime-pins.cmake scripts/packaging/pins.json scripts/packaging/stage_apple.sh scripts/packaging/runtime.patch libs/assets/src/NativeAssetContract.lua"
 
 is_native_input_path() {
   local path="$1" file

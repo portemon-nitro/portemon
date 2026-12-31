@@ -65,9 +65,247 @@ jobs:
   # All native verification lives here, not in CI: format/tidy policy,
   # host contracts (Debug/Release, sanitizers, ThreadSanitizer), the
   # runtime shell contracts, and the Lua suite plus runner self-tests.
+  # Each gate is its own job so the six run in parallel and a failed
+  # gate retries alone instead of rerunning every preceding build; the
+  # `verify` aggregator below gates the platform builds on all of them.
   # The runtime changes rarely, and CI stays independent of the native
   # tooling by consuming the canonical artifact this flow publishes.
-  verify:
+  verify-shell:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Run runtime shell contract tests
+        run: bash scripts/runtime_test.sh
+
+  verify-check:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install LÖVE runtime shared libraries
+        run: |
+          sudo apt-get update
+          packages="libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libsdl2-2.0-0 libtheora0 libudev1 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libluajit-5.1-2 \
+            libxrandr2 libxxf86vm1 zlib1g xvfb"
+          if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
+          fi
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
+
+      - name: Start Xvfb for the graphics suites
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
+
+      - name: Check native source and tool policy
+        run: bash scripts/runtime.sh check
+
+  verify-host:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install LÖVE runtime shared libraries
+        run: |
+          sudo apt-get update
+          packages="libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libsdl2-2.0-0 libtheora0 libudev1 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libluajit-5.1-2 \
+            libxrandr2 libxxf86vm1 zlib1g xvfb"
+          if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
+          fi
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
+
+      - name: Start Xvfb for the graphics suites
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
+
+      - name: Run native host contracts in Debug and Release
+        run: bash scripts/runtime.sh test
+
+  verify-sanitizers:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install LÖVE runtime shared libraries
+        run: |
+          sudo apt-get update
+          packages="libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libsdl2-2.0-0 libtheora0 libudev1 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libluajit-5.1-2 \
+            libxrandr2 libxxf86vm1 zlib1g xvfb"
+          if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
+          fi
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
+
+      - name: Start Xvfb for the graphics suites
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
+
+      - name: Run native host contracts with sanitizers
+        run: bash scripts/runtime.sh test --sanitizers
+
+  verify-tsan:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install LÖVE runtime shared libraries
+        run: |
+          sudo apt-get update
+          packages="libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libsdl2-2.0-0 libtheora0 libudev1 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libluajit-5.1-2 \
+            libxrandr2 libxxf86vm1 zlib1g xvfb"
+          if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
+            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
+          fi
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
+            libsdl2-dev libogg-dev libluajit-5.1-dev
+
+      - name: Start Xvfb for the graphics suites
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
+
+      - name: Run native host contracts with ThreadSanitizer
+        run: bash scripts/runtime.sh test --thread-sanitizers
+
+  verify-lua:
     needs: preflight
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -119,27 +357,25 @@ jobs:
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
 
-      - name: Run runtime shell contract tests
-        run: bash scripts/runtime_test.sh
-
-      - name: Check native source and tool policy
-        run: bash scripts/runtime.sh check
-
-      - name: Run native host contracts in Debug and Release
-        run: bash scripts/runtime.sh test
-
-      - name: Run native host contracts with sanitizers
-        run: bash scripts/runtime.sh test --sanitizers
-
-      - name: Run native host contracts with ThreadSanitizer
-        run: bash scripts/runtime.sh test --thread-sanitizers
-
       - name: Run test suite
         run: scripts/test.sh
 
       - name: Run runner self-tests
         if: ${{ !cancelled() }}
         run: scripts/test.sh --self-test
+
+  # Aggregator gate: runs only when every verification job above
+  # succeeded, preserving the single `verify` need downstream.
+  verify:
+    needs: [verify-shell, verify-check, verify-host, verify-sanitizers, verify-tsan, verify-lua]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Report verification results
+        run: echo "All native verification gates passed."
 
   linux:
     needs: verify

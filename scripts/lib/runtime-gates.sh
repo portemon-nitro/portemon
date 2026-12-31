@@ -543,7 +543,7 @@ runtime_fuzz() {
       printf 'fuzz target was not built: portemon_runtime_fuzz_%s\n' "$target" >&2
       return 1
     fi
-    ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" \
+    ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:fast_unwind_on_malloc=0" UBSAN_OPTIONS="halt_on_error=1" \
       "$exe" -max_total_time="$seconds" "$repo/runtime/tests/fuzz/corpus/$target" || status=1
   done
   return $status

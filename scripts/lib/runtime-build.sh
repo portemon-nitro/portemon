@@ -728,7 +728,7 @@ _run_host_fixture() {
   (
     cd "$project" || exit 99
     if [ "$sanitizers" = "1" ]; then
-      ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" PORTEMON_RUNTIME_RUN_HOST_TESTS=1 XDG_DATA_HOME="$tmp/data" exec "$exe" "$project" >"$tmp/stdout.log" 2>"$tmp/stderr.log"
+      ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:fast_unwind_on_malloc=0" UBSAN_OPTIONS="halt_on_error=1" PORTEMON_RUNTIME_RUN_HOST_TESTS=1 XDG_DATA_HOME="$tmp/data" exec "$exe" "$project" >"$tmp/stdout.log" 2>"$tmp/stderr.log"
     else
       PORTEMON_RUNTIME_RUN_HOST_TESTS=1 XDG_DATA_HOME="$tmp/data" exec "$exe" "$project" >"$tmp/stdout.log" 2>"$tmp/stderr.log"
     fi
@@ -845,7 +845,10 @@ _build_linux() {
     if [ "$thread_sanitizers" = "ON" ]; then
       TSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
     elif [ "$sanitizers" = "ON" ]; then
-      ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
+      # fast_unwind_on_malloc=0 keeps leak stacks attributable through
+      # uninstrumented shared libraries (the fast unwinder truncates
+      # them to the realloc frame alone).
+      ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:fast_unwind_on_malloc=0" UBSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
     else
       _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
     fi
@@ -1053,29 +1056,23 @@ _stage_apple_source() {
   _LOVE_COMMIT_PIN="$_PIN_F2"
   rm -f -- "$_PIN_ROW_FILE"
   local runtime_patch="$repo/scripts/packaging/runtime.patch"
-  local jit_patch="$repo/scripts/packaging/macos/jit.patch"
-  local runtime_sha="" jit_sha="none"
+  local runtime_sha=""
   runtime_sha="$(sha256_file "$runtime_patch")" || return 1
-  if [ "$platform" = "macos" ]; then
-    jit_sha="$(sha256_file "$jit_patch")" || return 1
-  fi
-  local dest="$repo/tmp/runtime/build/apple-$platform/love-$_LOVE_COMMIT_PIN-$apple_commit-$jit_sha/source"
+  local dest="$repo/tmp/runtime/build/apple-$platform/love-$_LOVE_COMMIT_PIN-$apple_commit/source"
   local marker="$dest/.portemon-runtime-source"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ -L "$dest" ] || [ ! -d "$dest" ] || [ ! -f "$marker" ]; then
       printf 'staged Apple source at %s is invalid; remove it and retry\n' "$dest" >&2
       return 1
     fi
-    local m_platform="" m_love="" m_apple="" m_runtime="" m_jit=""
+    local m_platform="" m_love="" m_apple="" m_runtime=""
     m_platform="$(_builder_marker_get "$marker" platform)"
     m_love="$(_builder_marker_get "$marker" loveSha)"
     m_apple="$(_builder_marker_get "$marker" appleCommit)"
     m_runtime="$(_builder_marker_get "$marker" runtimePatch)"
-    m_jit="$(_builder_marker_get "$marker" jitPatch)"
     if [ "$m_platform" = "$platform" ] && [ "$m_love" = "$love_sha" ] && [ "$m_apple" = "$apple_commit" ] && \
-       [ "$m_runtime" = "$runtime_sha" ] && [ "$m_jit" = "$jit_sha" ] && \
-       _apply_patch_checked "$dest" "$runtime_patch" "reverse" && \
-       { [ "$platform" != "macos" ] || _apply_patch_checked "$dest" "$jit_patch" "reverse"; }; then
+       [ "$m_runtime" = "$runtime_sha" ] && \
+       _apply_patch_checked "$dest" "$runtime_patch" "reverse"; then
       _APPLE_SOURCE_DIR="$dest"
       return 0
     fi
@@ -1094,20 +1091,11 @@ _stage_apple_source() {
   if ! ( cd "$pristine" && patch --batch --forward --fuzz=0 -p1 -i "$runtime_patch" ) 1>&2; then
     rm -rf -- "$stage_tmp"; return 1
   fi
-  if [ "$platform" = "macos" ]; then
-    if ! ( cd "$pristine" && patch --dry-run --batch --forward --fuzz=0 -p1 -i "$jit_patch" ) 1>&2; then
-      rm -rf -- "$stage_tmp"; return 1
-    fi
-    if ! ( cd "$pristine" && patch --batch --forward --fuzz=0 -p1 -i "$jit_patch" ) 1>&2; then
-      rm -rf -- "$stage_tmp"; return 1
-    fi
-  fi
   {
     printf 'platform\t%s\n' "$platform"
     printf 'loveSha\t%s\n' "$love_sha"
     printf 'appleCommit\t%s\n' "$apple_commit"
     printf 'runtimePatch\t%s\n' "$runtime_sha"
-    printf 'jitPatch\t%s\n' "$jit_sha"
   } > "$pristine/.portemon-runtime-source"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     local trash=""

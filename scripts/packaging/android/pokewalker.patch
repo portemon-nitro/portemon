@@ -1,6 +1,6 @@
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -135,8 +135,10 @@
+@@ -135,8 +135,11 @@
  
          super.onCreate(savedInstanceState);
          metrics = getResources().getDisplayMetrics();
@@ -12,7 +12,7 @@
  
          // Set low-latency audio values
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
-@@ -300,5 +302,62 @@
+@@ -300,5 +303,62 @@
      }
  
 +    @Keep

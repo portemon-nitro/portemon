@@ -34,7 +34,7 @@ jobs:
         run: |
           scripts/lib/repo-setup.sh --yes
           echo "$GITHUB_WORKSPACE/scripts/bin" >> "$GITHUB_PATH"
-      - name: Install offscreen graphics dependencies
+      - name: Install graphics dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -44,7 +44,21 @@ jobs:
             libsdl2-2.0-0 libtheora0 libudev1 libvorbis0a libvorbisfile3 \
             libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
             libluajit-5.1-2 \
-            libxrandr2 libxxf86vm1 zlib1g
+            libxrandr2 libxxf86vm1 zlib1g xvfb
+      # The archive smoke needs a real GL context; the runner has no
+      # display and Ubuntu 22.04's SDL offscreen driver cannot provide
+      # one, so serve an X11 display from Xvfb (the ci.yml arrangement).
+      # The smoke honours a preset SDL_VIDEODRIVER instead of forcing
+      # offscreen, so this selection reaches the LÖVE process.
+      - name: Start Xvfb for the archive smoke
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
       - name: Build the portable payload
         env:
           VERSION: ${{ inputs.version }}
@@ -203,6 +217,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential \
             liblzma-dev liblzo2-dev libzstd-dev desktop-file-utils \
             xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libfuse2
+          # The canonical runtime identity probe executes the linux-x86_64
+          # love host before staging; it links the same system libraries
+          # the payload job installs for its archive smoke.
+          sudo apt-get install -y --no-install-recommends \
+            libasound2 libdbus-1-3 libdecor-0-0 libegl-mesa0 \
+            libfreetype6 libmodplug1 libmpg123-0 libopenal1 libphysfs1 \
+            libpulse0 libsdl2-2.0-0 libtheora0 libudev1 \
+            libvorbis0a libvorbisfile3 libx11-6 libxcursor1 libxext6 \
+            libxi6 libxinerama1 libluajit-5.1-2 libxrandr2 libxxf86vm1 zlib1g
       - name: Build the Linux AppImage
         env:
           VERSION: ${{ inputs.version }}

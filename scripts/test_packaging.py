@@ -65,7 +65,6 @@ RUNTIME_TARGETS = (
     "macos-universal",
     "windows-x86_64",
 )
-MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
 RUNTIME_INPUT_DIGEST = "1" * 64
 ASSET_CONTRACT_SOURCE_DIGEST = hashlib.sha256(
@@ -403,9 +402,12 @@ def smoke_payload(payload: Path, listing: Path | None = None) -> None:
                 Path(owned_root).mkdir(parents=True, exist_ok=True)
         environment = os.environ.copy()
         environment.update(owned_roots)
+        # Honour a caller-selected driver (e.g. Xvfb on the Ubuntu 22.04
+        # release runner, whose SDL offscreen driver cannot provide a GL
+        # context); offscreen remains the default everywhere else.
         environment.update(
             {
-                "SDL_VIDEODRIVER": "offscreen",
+                "SDL_VIDEODRIVER": os.environ.get("SDL_VIDEODRIVER") or "offscreen",
                 "LIBGL_ALWAYS_SOFTWARE": "1",
                 "PORTEMON_SMOKE_VERSION": version,
             }
@@ -1128,6 +1130,45 @@ class PokewalkerPackagingContractTest(unittest.TestCase):
         ):
             with self.subTest(fragment=required):
                 self.assertIn(required, patch_text)
+
+    def test_android_patches_have_well_formed_hunk_counts(self) -> None:
+        # GNU patch aborts on a hunk whose header counts disagree with
+        # its body ("malformed patch"); every shipped Android patch
+        # must declare exactly the old/new line counts it contains.
+        for patch_path in sorted((REPO_ROOT / "scripts" / "packaging" / "android").glob("*.patch")):
+            lines = patch_path.read_text().splitlines()
+            index = 0
+            while index < len(lines):
+                header = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", lines[index])
+                if header is None:
+                    index += 1
+                    continue
+                declared_old = int(header.group(2) or 1)
+                declared_new = int(header.group(4) or 1)
+                old_count = new_count = 0
+                index += 1
+                while (
+                    index < len(lines)
+                    and old_count <= declared_old
+                    and new_count <= declared_new
+                    and (old_count, new_count) != (declared_old, declared_new)
+                ):
+                    line = lines[index]
+                    if line.startswith("+"):
+                        new_count += 1
+                    elif line.startswith("-"):
+                        old_count += 1
+                    elif line.startswith("\\"):
+                        pass
+                    else:
+                        old_count += 1
+                        new_count += 1
+                    index += 1
+                self.assertEqual(
+                    (old_count, new_count),
+                    (declared_old, declared_new),
+                    f"{patch_path.name}: hunk header counts disagree with its body",
+                )
 
     def test_android_builder_wires_the_bridge_after_the_picker(self) -> None:
         builder = (REPO_ROOT / "scripts" / "build_android.sh").read_text(encoding="utf-8")
@@ -2494,98 +2535,6 @@ class AndroidReleaseContractTest(unittest.TestCase):
             self.assertIn(f"versionName='{RELEASE_VERSION}'", badging)
 
 
-MACOS_JIT_EXERCISE_BODY = """\
-  local status = jit.status()
-  assert(status == expected, "jit.status mismatch: expected " .. tostring(expected) .. ", saw " .. tostring(status))
-  local ffi = require("ffi")
-  local buffer = ffi.new("uint8_t[4]")
-  buffer[0], buffer[1], buffer[2], buffer[3] = 1, 2, 3, 4
-  assert(buffer[0] + buffer[1] + buffer[2] + buffer[3] == 10, "ffi round-trip failed")
-  local function hot(limit)
-    local total = 0
-    for i = 1, limit do total = total + (i % 7) end
-    return total
-  end
-  if expected then
-    jit.flush()
-    jit.opt.start("hotloop=1")
-  end
-  local result = 0
-  for _ = 1, 200 do result = hot(500) end
-  assert(result == 1497, "hot loop result mismatch: " .. tostring(result))
-  local util = require("jit.util")
-  local traces = 0
-  for id = 1, 256 do
-    if util.traceinfo(id) ~= nil then traces = traces + 1 end
-  end
-  if expected then
-    assert(traces >= 1, "expected at least one compiled trace on capable silicon")
-  else
-    assert(traces == 0, "interpreter mode must not compile traces")
-  end
-  return string.format("result=%d traces=%d", result, traces)
-"""
-
-MACOS_JIT_PROBE_MAIN_TEMPLATE = """\
-local CHANNEL = "macos_jit_probe_result"
-local mode = (os.getenv("PORTEMON_MACOS_JIT") == "0") and "off" or "on"
-local expected_on = (mode == "on")
-
-local DEFINITION = [==[
-local function exercise(expected)
-@BODY@
-end
-]==]
-
-local exercise = assert(loadstring(DEFINITION .. "\\nreturn exercise"))()
-
-function love.load()
-  assert(jit.arch == "arm64", "probe requires Apple Silicon, saw " .. tostring(jit.arch))
-  local main_detail = exercise(expected_on)
-  local channel = love.thread.getChannel(CHANNEL)
-  channel:clear()
-  local worker = love.thread.newThread(
-    DEFINITION
-    .. "\\nlocal channel = love.thread.getChannel('" .. CHANNEL .. "')"
-    .. "\\nchannel:push(exercise(" .. tostring(expected_on) .. "))"
-  )
-  worker:start()
-  local deadline = love.timer.getTime() + 60
-  while worker:isRunning() and love.timer.getTime() < deadline do
-    love.timer.sleep(0.05)
-  end
-  assert(not worker:isRunning(), "worker thread timed out")
-  local failure = worker:getError()
-  assert(failure == nil, "worker thread failed: " .. tostring(failure))
-  local worker_detail = channel:pop()
-  assert(worker_detail ~= nil, "worker thread produced no JIT evidence")
-  local main_result = tostring(main_detail):match("^result=(%d+)")
-  local worker_result = tostring(worker_detail):match("^result=(%d+)")
-  assert(main_result ~= nil and main_result == worker_result, "main and worker states disagreed")
-  print("@MARKER@ " .. string.format("mode=%s arch=%s main=%s worker=%s", mode, jit.arch, main_detail, tostring(worker_detail)))
-  love.event.quit(0)
-end
-"""
-
-
-def macos_jit_probe_main() -> bytes:
-    return MACOS_JIT_PROBE_MAIN_TEMPLATE.replace("@BODY@", MACOS_JIT_EXERCISE_BODY).replace(
-        "@MARKER@", MACOS_JIT_PROBE_MARKER
-    ).encode("utf-8")
-
-
-def macos_jit_probe_conf(original: bytes) -> bytes:
-    return original + b"\n" + textwrap.dedent(
-        """\
-        local packagedConf = love.conf
-        function love.conf(t)
-          packagedConf(t)
-          t.window = false
-          t.modules.audio = false
-        end
-        """
-    ).encode("utf-8")
-
 
 def run_apple_stage(
     arguments: list[str], *, environment: dict[str, str] | None = None
@@ -2655,14 +2604,6 @@ def workflow_job_sections(text: str) -> dict[str, str]:
             sections[current] += line + "\n"
     return sections
 
-
-def mac_jit_blocker() -> str | None:
-    if sys.platform != "darwin" or os.uname().machine != "arm64":
-        return "Mac JIT evidence requires Apple Silicon; this host cannot execute the universal bundle"
-    for command in ("xcodebuild", "lipo", "codesign"):
-        if shutil.which(command) is None:
-            return f"required Mac packaging tool is missing: {command}"
-    return None
 
 
 class AppleSourceContractTest(unittest.TestCase):
@@ -2773,169 +2714,6 @@ class AppleDispatchContractTest(unittest.TestCase):
             "the macOS package must build in both dispatch modes",
         )
 
-
-class MacShellJitContractTest(unittest.TestCase):
-    def build_universal_macos_package(self, root: Path) -> tuple[Path, Path]:
-        payload = make_payload(root)
-        output = root / f"portemon-nitro-{RELEASE_VERSION}-macos-universal.zip"
-        result = subprocess.run(
-            [
-                "bash",
-                str(MACOS_BUILDER),
-                "--love",
-                str(payload),
-                "--version",
-                RELEASE_VERSION,
-                "--output",
-                str(output),
-            ],
-            cwd=REPO_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(output.is_file())
-        return payload, output
-
-    def extract_bundle(self, archive: Path, directory: Path) -> Path:
-        with zipfile.ZipFile(archive) as package:
-            package.extractall(directory)
-        bundles = [path for path in directory.iterdir() if path.suffix == ".app"]
-        self.assertEqual(len(bundles), 1, "Mac ZIP must carry exactly one application bundle")
-        return bundles[0]
-
-    def bundle_executable(self, bundle: Path) -> Path:
-        macos = bundle / "Contents" / "MacOS"
-        candidates = [path for path in macos.iterdir() if path.is_file() and os.access(path, os.X_OK)]
-        self.assertEqual(len(candidates), 1, "Mac bundle must carry exactly one native executable")
-        return candidates[0]
-
-    def run_probe_in_a_copy(self, bundle: Path, root: Path, *, jit_env: str | None) -> subprocess.CompletedProcess[str]:
-        probe_root = root / ("probe-on" if jit_env is None else "probe-off")
-        home = probe_root / "home"
-        cwd = probe_root / "unrelated-cwd"
-        home.mkdir(parents=True)
-        cwd.mkdir(parents=True)
-        candidate = probe_root / bundle.name
-        shutil.copytree(bundle, candidate, symlinks=True)
-        game = candidate / "Contents" / "Resources" / "game.love"
-        self.assertTrue(game.is_file(), "product bundle must carry its payload beside the executable")
-        with zipfile.ZipFile(game) as archive:
-            original_conf = archive.read("conf.lua")
-            members = {
-                info.filename: archive.read(info.filename)
-                for info in archive.infolist()
-                if info.filename not in ("main.lua", "conf.lua")
-            }
-        with zipfile.ZipFile(game, "w") as archive:
-            for name, data in members.items():
-                archive.writestr(name, data)
-            archive.writestr("main.lua", macos_jit_probe_main())
-            archive.writestr("conf.lua", macos_jit_probe_conf(original_conf))
-        entitlements = probe_root / "entitlements.plist"
-        extracted = subprocess.run(
-            ["codesign", "-d", "--entitlements", str(entitlements), str(bundle)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        sign = ["codesign", "--force", "--sign", "-"]
-        if extracted.returncode == 0 and entitlements.is_file() and entitlements.stat().st_size > 0:
-            sign += ["--entitlements", str(entitlements)]
-        signed = subprocess.run(sign + [str(candidate)], check=False, capture_output=True, text=True)
-        self.assertEqual(signed.returncode, 0, signed.stdout + signed.stderr)
-        for name, owned_root in SMOKE_ENVIRONMENT_MODULE.environment("macos", home).items():
-            if name != "ALSOFT_DRIVERS":
-                Path(owned_root).mkdir(parents=True, exist_ok=True)
-        environment = os.environ.copy()
-        environment.update(SMOKE_ENVIRONMENT_MODULE.environment("macos", home))
-        environment.update({"SDL_VIDEODRIVER": "offscreen", "LIBGL_ALWAYS_SOFTWARE": "1"})
-        environment.pop("LUA_PATH", None)
-        environment.pop("LUA_CPATH", None)
-        environment.pop("PORTEMON_MACOS_JIT", None)
-        if jit_env is not None:
-            environment["PORTEMON_MACOS_JIT"] = jit_env
-        return subprocess.run(
-            [str(self.bundle_executable(candidate))],
-            cwd=cwd,
-            env=environment,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-
-    def probe_marker(self, result: subprocess.CompletedProcess[str]) -> str:
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        marker = next(
-            (line for line in result.stdout.splitlines() if line.startswith(MACOS_JIT_PROBE_MARKER)),
-            None,
-        )
-        self.assertIsNotNone(marker, "probe must report its main/worker JIT evidence\n" + result.stdout + result.stderr)
-        assert marker is not None
-        self.assertIn("arch=arm64", marker)
-        return marker
-
-    def test_application_and_worker_compile_real_traces_on_capable_silicon(self) -> None:
-        blocker = mac_jit_blocker()
-        if blocker is not None:
-            self.skipTest(f"unverified native Mac gate: {blocker}")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            _, artifact = self.build_universal_macos_package(root)
-            bundle = self.extract_bundle(artifact, root / "product")
-            result = self.run_probe_in_a_copy(bundle, root, jit_env=None)
-            marker = self.probe_marker(result)
-            self.assertIn("mode=on", marker)
-
-    def test_explicit_opt_out_restores_interpreter_mode_without_changing_the_product(self) -> None:
-        blocker = mac_jit_blocker()
-        if blocker is not None:
-            self.skipTest(f"unverified native Mac gate: {blocker}")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            payload, artifact = self.build_universal_macos_package(root)
-            bundle = self.extract_bundle(artifact, root / "product")
-            result = self.run_probe_in_a_copy(bundle, root, jit_env="0")
-            marker = self.probe_marker(result)
-            self.assertIn("mode=off", marker)
-            with zipfile.ZipFile(artifact) as package:
-                names = [name for name in package.namelist() if name.endswith("Contents/Resources/game.love")]
-                self.assertEqual(len(names), 1)
-                self.assertEqual(package.read(names[0]), payload.read_bytes())
-                info = plistlib.loads(package.read(next(
-                    name for name in package.namelist() if name.endswith("Contents/Info.plist")
-                )))
-            self.assertEqual(info["CFBundleIdentifier"], "io.github.portemonnitro.portemon")
-            self.assertEqual(info["CFBundleExecutable"], "portemon")
-            slices = subprocess.run(
-                ["lipo", "-archs", str(self.bundle_executable(bundle))],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(slices.returncode, 0, slices.stdout + slices.stderr)
-            self.assertIn("arm64", slices.stdout)
-            self.assertIn("x86_64", slices.stdout)
-
-
-def run_ios_builder(
-    arguments: list[str], *, environment: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    if environment:
-        env.update(environment)
-    return subprocess.run(
-        ["bash", str(IOS_BUILDER), *arguments],
-        cwd=REPO_ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        env=env,
-    )
 
 
 def ios_device_blocker() -> str | None:
@@ -3160,16 +2938,28 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
         linux = next(
             body for body in sections.values() if re.search(r"build[^\n]*--target\s+linux-x86_64\b", body)
         )
-        verify = sections["verify"]
-        for required in (
-            "runtime.sh check",
-            "runtime.sh test --sanitizers",
-            "scripts/runtime_test.sh",
-            "scripts/test.sh",
-            "--self-test",
-        ):
-            with self.subTest(command=required):
-                self.assertIn(required, verify)
+        # Each verification gate is its own job so a failed gate (e.g. a
+        # sanitizer flake) retries alone instead of rerunning every
+        # preceding build; the `verify` aggregator gates the builds.
+        gate_jobs = {
+            "verify-shell": ("scripts/runtime_test.sh",),
+            "verify-check": ("runtime.sh check",),
+            "verify-sanitizers": ("runtime.sh test --sanitizers",),
+            "verify-tsan": ("runtime.sh test --thread-sanitizers",),
+            "verify-lua": ("scripts/test.sh", "--self-test"),
+        }
+        for job, commands in gate_jobs.items():
+            with self.subTest(job=job):
+                self.assertIn(job, sections, f"{job} must be its own retryable job")
+                for command in commands:
+                    self.assertIn(command, sections[job])
+        self.assertIsNotNone(
+            re.search(r"(?m)^\s*run:.*runtime\.sh test\s*$", sections["verify-host"]),
+            "verify-host must run the plain Debug/Release host contracts",
+        )
+        for job in (*gate_jobs, "verify-host"):
+            with self.subTest(gated=job):
+                self.assertIn(job, sections["verify"], "the verify aggregator must need every gate job")
         self.assertIn("needs: verify", linux)
         final_name, final = next(
             (name, body) for name, body in sections.items() if "gh release create" in body
@@ -3216,6 +3006,21 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertIn(name, sections)
         self.assertIn("pack_love.py", sections["payload"])
+        # Ubuntu 22.04's SDL offscreen driver cannot provide a GL context
+        # for the archive smoke, so the payload job must serve X11 from
+        # Xvfb and select it explicitly (the ci.yml arrangement).
+        self.assertIn("Xvfb", sections["payload"], "payload smoke needs an Xvfb display on the Ubuntu 22.04 runner")
+        self.assertIn("SDL_VIDEODRIVER=x11", sections["payload"], "payload smoke must select the X11 video driver")
+        # The canonical linux-x86_64 love host links system libraries
+        # (starting with SDL2); the AppImage job's runtime identity probe
+        # exits 127 before staging when they are absent from the runner.
+        self.assertIn("libsdl2-2.0-0", sections["linux"], "Linux packaging must install the canonical host's shared libraries")
+        # Upstream LÖVE disables the LuaJIT trace compiler on arm64
+        # macOS; product and canonical builds must not override that.
+        for builder in (MACOS_BUILDER, REPO_ROOT / "scripts" / "lib" / "runtime-build.sh"):
+            builder_text = builder.read_text()
+            self.assertNotIn("jit.patch", builder_text, f"{builder.name} must not patch upstream JIT policy")
+            self.assertNotIn("PORTEMON_MACOS_JIT", builder_text, f"{builder.name} must not toggle upstream JIT policy")
         self.assertIn("PORTEMON_RUNTIME_CANONICAL_ONLY", text, "product jobs resolve only the canonical pre-built runtime")
         self.assertNotIn("runtime-release.sh", text)
         self.assertNotIn("runtime-v", text)
@@ -3293,7 +3098,6 @@ class RuntimeScriptContractTest(unittest.TestCase):
                 "scripts/packaging/pins.json",
                 "scripts/packaging/stage_apple.sh",
                 "scripts/packaging/runtime.patch",
-                "scripts/packaging/macos/jit.patch",
                 "scripts/packaging/producer-roots.txt",
                 "runtime/CMakeLists.txt",
                 "runtime/digest_config.h",
@@ -3345,6 +3149,7 @@ class RuntimeScriptContractTest(unittest.TestCase):
             custom_host.chmod(0o755)
             ensure_commands: list[list[str]] = []
             launch_commands: list[list[str]] = []
+            launch_environments: list[dict[str, str]] = []
 
             def run(command, **kwargs):
                 command = [str(part) for part in command]
@@ -3353,6 +3158,8 @@ class RuntimeScriptContractTest(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, f"{custom_root}\n", "")
                 launch_commands.append(command)
                 environment = kwargs.get("env") or {}
+                if environment:
+                    launch_environments.append(environment)
                 probe_output = environment.get("PORTEMON_RUNTIME_PROBE_OUTPUT")
                 if probe_output:
                     Path(probe_output).write_text(
@@ -3372,8 +3179,10 @@ class RuntimeScriptContractTest(unittest.TestCase):
             process = mock.Mock()
             process.poll.return_value = None
 
-            def popen(command, **_kwargs):
+            def popen(command, **kwargs):
                 launch_commands.append([str(part) for part in command])
+                if kwargs.get("env"):
+                    launch_environments.append(kwargs["env"])
                 return process
 
             real_which = shutil.which
@@ -3384,7 +3193,7 @@ class RuntimeScriptContractTest(unittest.TestCase):
                 return real_which(name, *args, **kwargs)
 
             with (
-                mock.patch.dict(os.environ, {"LOVE_BIN": ""}),
+                mock.patch.dict(os.environ, {"LOVE_BIN": "", "SDL_VIDEODRIVER": "x11"}),
                 mock.patch(f"{__name__}.host_smoke_platform", return_value="linux"),
                 mock.patch.object(shutil, "which", side_effect=which),
                 mock.patch(f"{__name__}.subprocess.run", side_effect=run),
@@ -3398,6 +3207,17 @@ class RuntimeScriptContractTest(unittest.TestCase):
             self.assertIn("linux-x86_64", ensure_commands[0])
             for command in launch_commands:
                 self.assertEqual(command[0], str(custom_host), "smoke launches must use the ensured custom host")
+            # A caller-selected video driver (Xvfb/X11 on the Ubuntu 22.04
+            # release runner) must reach every smoke launch; forcing
+            # offscreen there cannot provide a GL context.
+            smoke_environments = [
+                environment
+                for environment in launch_environments
+                if "PORTEMON_SMOKE_VERSION" in environment
+            ]
+            self.assertTrue(smoke_environments, "smoke launches must carry the smoke environment")
+            for environment in smoke_environments:
+                self.assertEqual(environment.get("SDL_VIDEODRIVER"), "x11")
 
 
 if __name__ == "__main__":

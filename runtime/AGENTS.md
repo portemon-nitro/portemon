@@ -59,8 +59,9 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   staged style and the index is never written). CI never touches the native tooling: the
   runtime changes rarely, so every native check (`check`, Debug/Release `test`,
   `test --sanitizers`, `test --thread-sanitizers`, the runtime shell contracts, and the
-  Lua suite) runs in the native build flow's `verify` job in
-  `.github/workflows/runtime.yml` before a canonical release is built, and the same
+  Lua suite) runs in the native build flow's parallel `verify-*` jobs (gated by
+  the `verify` aggregator) in `.github/workflows/runtime.yml` before a canonical
+  release is built, and the same
   commands remain the explicit local gates before certifying native work. CI consumes
   only the matching canonical pre-built artifact through the normal `scripts/test.sh`
   resolution; a committed diff with a mismatched or empty pin cannot be exercised by CI
