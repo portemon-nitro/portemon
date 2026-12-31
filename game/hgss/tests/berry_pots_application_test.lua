@@ -1142,4 +1142,205 @@ function T.tests.message_wait_times_out_on_the_sixty_first_poll()
   screen:dispose()
 end
 
+-- The ready status carries exactly the bundle-shaped assets: a
+-- prepared visual tree and text view over one renderer, with no raw
+-- image, prepared-record, manifest, or port alias.
+---@param screen table
+---@param label string
+local function assertStrictStatusAssets(screen, label)
+  local status = screen:status()
+  local assets = status.assets
+  Assert.notNil(assets, label .. " publishes its committed assets")
+  Assert.isNil(assets.images, label .. " publishes no raw image map")
+  Assert.isNil(assets.prepared, label .. " publishes no prepared record map")
+  Assert.isNil(assets.manifest, label .. " publishes no manifest")
+  Assert.isNil(assets.port, label .. " publishes no raw port")
+  Assert.equal(type(assets.visuals), "table", label .. " carries the prepared visual tree")
+  Assert.notNil(assets.visuals.backgrounds.top, label .. " selects the top pane")
+  Assert.notNil(assets.visuals.common.soil, label .. " selects the soil clip")
+  Assert.equal(type(assets.visuals.plants), "table", label .. " carries the plant groups")
+  Assert.notNil(assets.texts and assets.texts.roles and assets.texts.roles.idle, label .. " prepares text")
+  Assert.equal(type(assets.renderer), "table", label .. " carries its renderer")
+  Assert.equal(type(assets.renderer.drawPair), "function", label .. " renderer draws the pair")
+  Assert.equal(type(assets.growth), "table", label .. " carries growth facts")
+end
+
+-- A changed projection after a real Bag return gates every input until
+-- the new visuals are ready: the item applies and catches up exactly
+-- once, no stale bundle or new view is exposed while pending, no
+-- gameplay or animation clock advances, nothing replays on resume,
+-- and status reads never prepare.
+function T.tests.delayed_change_after_bag_return_gates_gameplay_until_ready()
+  local world = Drive.makeWorld({ leaseKind = "delayed-change", delayedChangePending = 12 })
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  assertStrictStatusAssets(screen, "the initial ready status")
+  local initialAdoptions = world.lease.adoptions
+  Assert.isTrue(initialAdoptions >= 1, "the initial candidate adopted exactly through its closure")
+
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Drive.focusBagItem(screen, world.cheri)
+  local actions = Drive.openBagActionMenu(screen)
+  local slotZero = nil
+  for _, action in ipairs(actions) do
+    if action.slot == 0 then
+      slotZero = action
+    end
+  end
+  Assert.notNil(slotZero, "a berry row offers the slot-zero choice")
+  Drive.chooseBagAction(screen, 0)
+
+  Assert.equal(world.bag:quantity(world.cheri), 0, "the return consumes exactly one berry")
+  Assert.equal(world.pots:pot(0).berryKey, world.cheri, "the chosen berry is planted before readiness")
+  Assert.equal(world.stats:bucket().berriesPlanted, 1, "the planting stat lands exactly once")
+  local pendingStatus = screen:status()
+  Assert.isTrue(pendingStatus.preparing, "the changed projection reports preparation while pending")
+  Assert.isNil(pendingStatus.assets, "pending publishes no stale or incomplete assets")
+  Assert.equal(Drive.viewOf(pendingStatus).phase, "preparing", "the pending view is the preparation view")
+  if pendingStatus.presentation ~= nil then
+    Assert.equal(
+      pendingStatus.presentation.inputKey,
+      "berry-pots-inactive",
+      "pending carries no active command target"
+    )
+  end
+
+  local preparesBeforeReads = world.lease.prepares
+  screen:status()
+  screen:status()
+  screen:status()
+  Assert.equal(world.lease.prepares, preparesBeforeReads, "status reads never prepare")
+
+  local elapsedBefore = Drive.viewOf(screen:status()).elapsed
+  Drive.pressConfirm(screen)
+  Drive.tapLogical(screen, 20, 100)
+  Drive.navigate(screen, "right")
+  Drive.step(screen, 3)
+  Assert.equal(Drive.selectedIndexOf(screen), 0, "input during preparation selects nothing")
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "input during preparation opens no menu")
+  Assert.isNil(screen:takeResult(), "input during preparation closes nothing")
+  Assert.equal(
+    Drive.viewOf(screen:status()).elapsed,
+    elapsedBefore,
+    "no animation clock advances while preparation is pending"
+  )
+  Assert.equal(world.bag:quantity(world.cheri), 0, "pending ticks never reapply the Bag item")
+  Assert.equal(world.stats:bucket().berriesPlanted, 1, "pending ticks never repeat the planting")
+
+  -- The readiness-completion tick itself publishes a coherent ready
+  -- snapshot: assets stand, neither status nor view still reports
+  -- preparation, and the plan carries the active input key.
+  Drive.waitFor(screen, function(s)
+    return s:status().assets ~= nil
+  end, "the changed projection becomes ready")
+  local completion = screen:status()
+  Assert.isFalse(completion.preparing, "the completion status is not preparing")
+  Assert.isFalse(Drive.viewOf(completion).preparing, "the completion view is not preparing")
+  Assert.equal(Drive.viewOf(completion).phase, "enter", "the completion view shows the entry fade")
+  Assert.equal(
+    completion.presentation and completion.presentation.inputKey,
+    "berry-pots",
+    "the completion plan carries the active input key"
+  )
+
+  Drive.waitIdle(screen)
+  assertStrictStatusAssets(screen, "the post-return ready status")
+  Assert.equal(world.bag:quantity(world.cheri), 0, "readiness never spends the berry twice")
+  Assert.isTrue(world.lease.adoptions > initialAdoptions, "the changed candidate adopted after validation")
+  Assert.isTrue(world.lease.retirements >= 2, "every adoption retired exactly once after publication")
+  Assert.equal(world.lease.discards, 0, "the clean changed flow discards no candidate")
+
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "water", "exit" }, "input resumes on the next ready update")
+  Drive.pressCancel(screen)
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the gated open releases exactly once")
+end
+
+-- Initial preparation publishes no assets and accepts no input until
+-- the first ready bundle commits whole.
+function T.tests.initial_preparation_publishes_no_assets_until_ready()
+  local world = Drive.makeWorld({ leaseKind = "pending" })
+  local screen = Drive.openScreen(world)
+  local status = screen:status()
+  Assert.isTrue(status.preparing, "the fresh screen reports preparation")
+  Assert.isNil(status.assets, "the fresh screen publishes no assets while pending")
+  Assert.equal(Drive.viewOf(status).phase, "preparing", "the fresh view is the preparation view")
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "a press during initial preparation opens nothing")
+  Assert.isNil(screen:takeResult(), "a press during initial preparation closes nothing")
+  Drive.waitIdle(screen)
+  assertStrictStatusAssets(screen, "the first ready status")
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the initial lease releases exactly once")
+end
+
+-- A host-plan validation failure discards the staged candidate without
+-- adopting it: the lease sees a discard, never a second adoption or
+-- retirement, and the terminal status exposes no assets or commands.
+function T.tests.plan_validation_failure_discards_the_candidate_and_releases_once()
+  local world = Drive.makeWorld()
+  local screen, runtime = Drive.openScreen(world)
+  Drive.waitIdle(screen)
+  assertStrictStatusAssets(screen, "the status before the plan fault")
+  local adoptionsBefore = world.lease.adoptions
+  local retirementsBefore = world.lease.retirements
+  local discardsBefore = world.lease.discards
+
+  runtime.presentationDisplay = {}
+  Drive.step(screen, 4)
+  Assert.notNil(Drive.preparationErrorOf(screen), "the plan failure surfaces its diagnostic")
+  Assert.isTrue(
+    type(Drive.preparationErrorOf(screen)) == "string" and Drive.preparationErrorOf(screen) ~= "",
+    "the plan failure retains a nonempty cause"
+  )
+  Assert.isFalse(screen:status().open, "the failed status reads closed")
+  Assert.isNil(screen:status().assets, "the failed status exposes no assets")
+  Assert.equal(world.lease.adoptions, adoptionsBefore, "a failed plan validation adopts no candidate")
+  Assert.equal(world.lease.retirements, retirementsBefore, "a failed plan validation retires nothing")
+  Assert.isTrue(world.lease.discards > discardsBefore, "the failed candidate is discarded")
+  screen:dispose()
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the failed open releases exactly once")
+
+  local reopened = Drive.openScreen(world)
+  Drive.waitIdle(reopened)
+  assertStrictStatusAssets(reopened, "the reopened status")
+  reopened:dispose()
+  Assert.equal(world.lease.releases, 2, "the reopened open releases its own lease once")
+end
+
+-- A retirement failure after adoption is terminal: the publication is
+-- revoked, the cause survives, and a later reopen works normally.
+function T.tests.retirement_failure_is_terminal_and_releases_once()
+  local world = Drive.makeWorld()
+  world.lease.failRetire = "injected retirement failure"
+  local screen = Drive.openScreen(world)
+  for _ = 1, 12 do
+    if Drive.preparationErrorOf(screen) ~= nil then
+      break
+    end
+    screen:updateFixed({})
+  end
+  local diagnostic = Drive.preparationErrorOf(screen)
+  Assert.notNil(diagnostic, "the retirement failure surfaces")
+  Assert.isTrue(
+    tostring(diagnostic):find("injected retirement failure", 1, true) ~= nil,
+    "the retirement cause survives: " .. tostring(diagnostic)
+  )
+  Assert.isFalse(screen:status().open, "the failed status reads closed")
+  Assert.isNil(screen:status().assets, "the failed status exposes no assets")
+  screen:dispose()
+  screen:dispose()
+  Assert.equal(world.lease.releases, 1, "the failed open releases exactly once")
+
+  world.lease.failRetire = nil
+  local reopened = Drive.openScreen(world)
+  Drive.waitIdle(reopened)
+  assertStrictStatusAssets(reopened, "the reopened status")
+  reopened:dispose()
+  Assert.equal(world.lease.releases, 2, "the reopened open releases its own lease once")
+end
+
 return T

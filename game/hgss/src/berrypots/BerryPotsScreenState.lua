@@ -28,9 +28,9 @@ local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 ---@field _interaction MenuInteraction per-open capture and command owner
 ---@field _commands table<string, unknown> the one executable command binding
 ---@field _assets table<string, unknown>? committed ready bundle
----@field _pendingAdopt (fun(): string?)? one-shot candidate adoption inside the protected publication
----@field _preparedSpecies table<string, boolean> species the committed bundle carries
----@field _preparedTexts table<string, boolean> message combos the committed bundle carries
+---@field _publishedStatus table<string, unknown>? last coherent published parent snapshot
+---@field _initialEntered boolean true once the one initial entry catch-up has run
+---@field _blocked boolean true while a changed projection awaits its ready bundle
 ---@field _growth table<string, unknown>? growth facts from the committed manifest
 ---@field _phase string preparing, enter, idle, growth, context, contextFeedback, wait, itemUsed, watering, harvest, harvestFanfare, harvestWait, leaving, bag, done, or failed
 ---@field _preparationError string? nonempty cause behind the failed phase
@@ -80,8 +80,6 @@ local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 ---@field _leavingTicks integer exit-fade ticks elapsed
 ---@field _leavingNext string? close or bag
 ---@field _closePressed boolean whether the close graphic shows pressed
----@field _pendingAdoptDone boolean
----@field _resolved boolean session plan resolved at least once
 ---@field _released boolean lease released
 ---@field _disposed boolean
 ---@field uiInput table<string, unknown> finite modal input profile for the host session
@@ -174,6 +172,7 @@ function BerryPotsScreenState.new(opts)
   )
   local lease = assert(opts.lease, "the planter screen requires its preparation lease")
   assert(type(lease.prepare) == "function", "the preparation lease prepares per fixed tick")
+  assert(type(lease.discard) == "function", "the preparation lease discards staged candidates")
   assert(type(lease.release) == "function", "the preparation lease releases exactly once")
   assert(type(opts.makeBagChild) == "function", "the planter screen borrows its Bag child factory")
   assert(type(opts.cursors) == "table", "the planter screen owns its private cursors")
@@ -200,9 +199,9 @@ function BerryPotsScreenState.new(opts)
     _interaction = nil,
     _commands = nil,
     _assets = nil,
-    _pendingAdopt = nil,
-    _preparedSpecies = {},
-    _preparedTexts = {},
+    _publishedStatus = nil,
+    _initialEntered = false,
+    _blocked = false,
     _growth = nil,
     _phase = "preparing",
     _preparationError = nil,
@@ -252,8 +251,6 @@ function BerryPotsScreenState.new(opts)
     _leavingTicks = 0,
     _leavingNext = nil,
     _closePressed = false,
-    _pendingAdoptDone = false,
-    _resolved = false,
     _released = false,
     _disposed = false,
     uiInput = UI_INPUT_PROFILE,
@@ -296,7 +293,7 @@ function BerryPotsScreenState.new(opts)
   self._session = ApplicationPresentation.new(BerryPotsSurface.defaults(commands))
 
   local ok, err = pcall(function()
-    self:_publish()
+    self:_publishPreparing()
   end)
   if not ok then
     self._interaction:publish(nil)
@@ -365,45 +362,25 @@ function BerryPotsScreenState:_projection()
   for index = 0, 3 do
     entries[index + 1] = entryFor(self._logical[index + 1])
   end
+  for index = 0, 3 do
+    local logical = self._logical[index + 1]
+    local visible = self._visible[index + 1]
+    if
+      visible ~= nil
+      and (
+        visible.berryKey ~= logical.berryKey
+        or visible.yield ~= logical.yield
+        or visible.mulchKey ~= logical.mulchKey
+      )
+    then
+      entries[#entries + 1] = entryFor(visible)
+    end
+  end
   local pending = self._returnPending
   if pending ~= nil and pending.applied and pending.pot ~= nil then
     entries[#entries + 1] = entryFor(pending.pot)
   end
   return { pots = entries }
-end
-
--- The species and message-combo keys the current pots need prepared.
----@return table<string, boolean> species, table<string, boolean> textKeys
-function BerryPotsScreenState:_neededSets()
-  local species, texts = {}, {}
-  local projection = self:_projection()
-  for _, entry in ipairs(projection.pots) do
-    if entry.berryKey ~= false then
-      species[entry.berryKey] = true
-      texts["hasBerries|" .. entry.berryKey .. "|" .. entry.yield] = true
-      texts["picked|" .. entry.berryKey .. "|" .. entry.yield] = true
-      for _, role in ipairs({ "planted", "sprouted", "growing", "bloom", "berryPlanted", "putAway", "bagFull" }) do
-        texts[role .. "|" .. entry.berryKey] = true
-      end
-    end
-    if entry.mulchKey ~= false then
-      texts["mulchLaid|" .. entry.mulchKey] = true
-      texts["mulchScattered|" .. entry.mulchKey] = true
-    end
-  end
-  return species, texts
-end
-
----@param needed table<string, boolean>
----@param prepared table<string, boolean>
----@return boolean
-local function setCovered(needed, prepared)
-  for key in pairs(needed) do
-    if not prepared[key] then
-      return false
-    end
-  end
-  return true
 end
 
 -- Releases the per-open lease exactly once; returns the first cleanup
@@ -440,13 +417,30 @@ end
 
 ---@param cause unknown primary failure
 function BerryPotsScreenState:_failWith(cause)
-  local releaseFailure = self:_releaseLease()
+  self._publishedStatus = nil
+  self._blocked = false
+  pcall(function()
+    self._interaction:publish(nil)
+  end)
+  pcall(function()
+    self._session:cancelPointers()
+  end)
   self:_stopWaterCue()
   self._phase = "failed"
   self._assets = nil
-  self._pendingAdopt = nil
   self._returnPending = nil
   local combined = tostring(cause)
+  if self._bagChild ~= nil then
+    local child = assert(self._bagChild, "the failed screen owns its Bag child")
+    self._bagChild = nil
+    local okDispose, disposeFailure = pcall(child.dispose, child)
+    if not okDispose then
+      combined = combined .. "; child dispose: " .. tostring(disposeFailure)
+    elseif disposeFailure ~= nil then
+      combined = combined .. "; child dispose: " .. tostring(disposeFailure)
+    end
+  end
+  local releaseFailure = self:_releaseLease()
   if releaseFailure ~= nil then
     combined = combined .. "; release: " .. tostring(releaseFailure)
   end
@@ -624,12 +618,15 @@ function BerryPotsScreenState:_view()
   if phase == "idle" and self:_anyGrowthTask() then
     phase = "growth"
   end
+  if phase == "preparing" or self._blocked then
+    phase = "preparing"
+  end
   local messageRole = self._messageRole
   local messageKey = self._messageKey
   local messageWide = self._messageWide
   if messageRole == nil then
     local pending = self._returnPending
-    if pending ~= nil and pending.applied and pending.key ~= nil and self._preparedTexts[pending.key] == true then
+    if pending ~= nil and pending.applied and pending.key ~= nil then
       messageRole = pending.role
       messageKey = pending.key
       messageWide = true
@@ -657,7 +654,7 @@ function BerryPotsScreenState:_view()
     cursorShape = self._cursorStage > 3 and "tall" or "short",
     cursorVisible = self._cursorVisible,
     cursorElapsed = self._cursorElapsed,
-    contextRows = self._contextRows,
+    contextRows = self._contextRows ~= nil and { unpack(self._contextRows) } or nil,
     focusedRow = self._focusedRow,
     feedbackRow = self._feedback ~= nil and self._feedback.row or nil,
     feedbackTicks = self._feedback ~= nil and self._feedback.ticks or 0,
@@ -683,10 +680,10 @@ function BerryPotsScreenState:_view()
   }
 end
 
--- The presentation snapshot: the published plan, the pots view, the
--- committed assets once whole, readiness, and any preparation
--- failure. While the Bag child owns the screen the parent forwards
--- the child's own status (with its plan) under the berry_pots page.
+-- The presentation snapshot: the last coherent parent publication,
+-- read without resolving plans or preparing anything. While the Bag
+-- child owns the screen the parent forwards the child's own status
+-- (with its plan) under the berry_pots page.
 ---@return table<string, unknown>
 function BerryPotsScreenState:status()
   if self._bagChild ~= nil then
@@ -708,28 +705,20 @@ function BerryPotsScreenState:status()
     end
     return status
   end
-  if not self._resolved and not self._disposed then
-    local measurement = self._measureDisplay()
-    self._session:resolve(measurement, {
-      preparing = self._phase == "preparing",
-      view = self:_view(),
-      assets = self._assets,
-    })
-    self._resolved = true
+  if self._publishedStatus ~= nil then
+    local status = {}
+    for key, value in pairs(self._publishedStatus) do
+      status[key] = value
+    end
+    return status
   end
   local status = {
     open = self._phase ~= "done" and self._phase ~= "failed",
     page = "berry_pots",
-    preparing = self._phase == "preparing",
+    preparing = self._phase == "preparing" or self._blocked == true,
     uiInput = self.uiInput,
+    view = self:_view(),
   }
-  if not self._disposed then
-    status.presentation = self._session:plan()
-  end
-  status.view = self:_view()
-  if self._assets ~= nil then
-    status.assets = self._assets
-  end
   if self._preparationError ~= nil then
     status.preparationError = self._preparationError
     status.preparing = false
@@ -737,36 +726,134 @@ function BerryPotsScreenState:status()
   return status
 end
 
--- Publishes one coherent candidate: the host plan and the menu token
--- validate before anything adopts.
----@param self BerryPotsScreenState
-function BerryPotsScreenState:_publish()
+-- Stages one host plan and its menu publication for a candidate
+-- status without adopting anything: the host candidate resolves
+-- against the candidate view, and the menu publication is prepared
+-- against the phases the candidate admits (a nil token clears).
+---@param candidateStatus table<string, unknown>
+---@return table<string, unknown> plan, fun(): table<string, unknown> adoptHost, fun(): MenuSurface.Plan? adoptMenu
+function BerryPotsScreenState:_preparePlan(candidateStatus)
+  local measurement = self._measureDisplay()
+  local plan, adoptHost = self._session:prepare(measurement, candidateStatus)
+  local token = plan.content ~= nil and plan.content.menuSurface or nil
+  local adoptMenu = self._interaction:preparePublish(token, {
+    allowedKinds = BerryPotsSurface.stageKinds(candidateStatus.view),
+  })
+  return plan, adoptHost, adoptMenu
+end
+
+-- Publishes the inactive preparing snapshot: current geometry, no
+-- assets, no commands, and no held pointer capture. The previously
+-- committed bundle stays leased privately.
+function BerryPotsScreenState:_publishPreparing()
   if self._bagChild ~= nil then
     return
   end
-  local measurement = self._measureDisplay()
-  local status = self:status()
-  local candidate, adopt = self._session:prepare(measurement, status)
-  local token = candidate.content.menuSurface
-  local adoptMenu = nil
-  if token ~= nil then
-    adoptMenu = self._interaction:preparePublish(token, {
-      allowedKinds = BerryPotsSurface.stageKinds(status.view),
-    })
-  end
-  local pendingAdopt = self._pendingAdopt
-  if pendingAdopt ~= nil then
-    self._pendingAdopt = nil
-    local retirementFailure = pendingAdopt()
-    if retirementFailure ~= nil then
-      error(retirementFailure, 0)
-    end
-  end
-  adopt()
-  if adoptMenu ~= nil then
+  self._session:cancelPointers()
+  local candidateStatus = {
+    open = true,
+    page = "berry_pots",
+    preparing = true,
+    uiInput = self.uiInput,
+    view = self:_view(),
+  }
+  local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
+  adoptHost()
+  adoptMenu()
+  candidateStatus.presentation = plan
+  self._publishedStatus = candidateStatus
+end
+
+-- Publishes one ready candidate: host and menu plans validate first,
+-- then the resource candidate adopts, the plans adopt, the matching
+-- status stands, and only then the previous generation retires.
+---@param outcome table<string, unknown> ready lease outcome
+---@return boolean ok, string? failure, boolean adopted
+function BerryPotsScreenState:_publishReady(outcome)
+  local assets = outcome.assets
+  local candidateStatus = {
+    open = self._phase ~= "done" and self._phase ~= "failed",
+    page = "berry_pots",
+    preparing = false,
+    uiInput = self.uiInput,
+    view = self:_view(),
+    assets = assets,
+  }
+  local adopted = false
+  local ok, failure = pcall(function()
+    local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
+    local retire = outcome.adopt()
+    adopted = true
+    adoptHost()
     adoptMenu()
+    candidateStatus.presentation = plan
+    self._publishedStatus = candidateStatus
+    self._assets = assets
+    local retireFailure = retire()
+    if retireFailure ~= nil then
+      error(retireFailure, 0)
+    end
+  end)
+  if not ok then
+    return false, tostring(failure), adopted
   end
-  self._resolved = true
+  return true, nil, adopted
+end
+
+-- Republishes the standing snapshot against fresh geometry without
+-- touching resource ownership (terminal phases).
+function BerryPotsScreenState:_publishStanding()
+  if self._bagChild ~= nil then
+    return
+  end
+  local candidateStatus = {
+    open = self._phase ~= "done" and self._phase ~= "failed",
+    page = "berry_pots",
+    preparing = self._blocked == true or self._phase == "preparing",
+    uiInput = self.uiInput,
+    view = self:_view(),
+  }
+  if self._assets ~= nil and not candidateStatus.preparing then
+    candidateStatus.assets = self._assets
+  end
+  if self._preparationError ~= nil then
+    candidateStatus.preparationError = self._preparationError
+    candidateStatus.preparing = false
+    candidateStatus.open = false
+  end
+  local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
+  adoptHost()
+  adoptMenu()
+  candidateStatus.presentation = plan
+  self._publishedStatus = candidateStatus
+end
+
+-- Best-effort terminal failed snapshot: when plan staging itself
+-- failed, the synthesized fallback status carries the primary cause.
+function BerryPotsScreenState:_publishFailed()
+  if self._bagChild ~= nil then
+    self._publishedStatus = nil
+    return
+  end
+  local ok = pcall(function()
+    local candidateStatus = {
+      open = false,
+      page = "berry_pots",
+      preparing = false,
+      uiInput = self.uiInput,
+      view = self:_view(),
+      preparationError = self._preparationError,
+    }
+    local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
+    adoptHost()
+    adoptMenu()
+    candidateStatus.presentation = plan
+    self._publishedStatus = candidateStatus
+    self._assets = nil
+  end)
+  if not ok then
+    self._publishedStatus = nil
+  end
 end
 
 -- The initial entry order: snapshots stand, the cursor shape comes
@@ -779,54 +866,101 @@ function BerryPotsScreenState:_initialEntry()
   self:_refreshLogical()
 end
 
--- One preparation poll against the lease. While preparing this is the
--- whole tick; afterwards it tops up species/message combos the
--- current pots newly need, keeping the committed bundle presented
--- until the replacement adopts.
----@param initial boolean
-function BerryPotsScreenState:_stepPrepare(initial)
-  local species, textKeys = self:_neededSets()
-  if not initial and setCovered(species, self._preparedSpecies) and setCovered(textKeys, self._preparedTexts) then
-    return
-  end
-  if self._pendingAdopt ~= nil then
-    return
-  end
+-- One lease poll against the current projection, funded by the
+-- caller's shared allowance.
+---@param allowance { remaining: integer }
+---@return string state ("pending"|"ready"|"failed")
+---@return table<string, unknown>? outcome ready lease outcome, nil unless ready
+---@return string? cause failure cause, nil unless failed
+function BerryPotsScreenState:_pollLease(allowance)
   local lease = assert(self._lease, "preparation steps resolve their lease")
-  local ok, outcome = pcall(lease.prepare, lease, self:_projection())
+  local ok, outcome = pcall(function()
+    return lease:prepare(self:_projection(), allowance)
+  end)
   if not ok then
-    self:_failWith(outcome)
-    return
+    return "failed", nil, tostring(outcome)
   end
   assert(type(outcome) == "table", "the preparation lease reports its state")
+  if outcome.kind == "pending" then
+    return "pending", nil, nil
+  end
   if outcome.kind == "failed" then
-    self:_failWith(outcome.error or "berry pots preparation failed")
-    return
+    local cause = outcome.error
+    if type(cause) ~= "string" or cause == "" then
+      cause = "berry pots preparation failed"
+    end
+    return "failed", nil, cause
   end
   if outcome.kind ~= "ready" then
+    return "failed", nil, "the preparation lease reports an unknown state: " .. tostring(outcome.kind)
+  end
+  local assets = outcome.assets
+  if
+    type(assets) ~= "table"
+    or type(assets.growth) ~= "table"
+    or type(assets.renderer) ~= "table"
+    or type(assets.visuals) ~= "table"
+    or type(assets.texts) ~= "table"
+    or type(outcome.adopt) ~= "function"
+  then
+    return "failed", nil, "a ready preparation carries its complete bundle and adoption"
+  end
+  return "ready", outcome, nil
+end
+
+-- Polls the current projection and publishes the outcome whole:
+-- pending gates on the inactive preparing snapshot, failure fails
+-- terminally, and ready publishes only after plan validation and
+-- resource adoption. The first ready bundle runs the one initial
+-- entry and re-prepares the post-entry projection on the same
+-- allowance before anything publishes.
+---@param allowance { remaining: integer }
+function BerryPotsScreenState:_prepareAndPublish(allowance)
+  local state, outcome, cause = self:_pollLease(allowance)
+  if state == "pending" then
+    self._blocked = true
+    self:_publishPreparing()
     return
   end
-  local assets = assert(outcome.assets, "the ready bundle carries its assets")
-  assert(type(assets) == "table", "the ready bundle is a record")
-  local manifest = assets.manifest
-  local growth = assets.growth or (type(manifest) == "table" and manifest.growth or nil)
-  if initial then
-    self._assets = assets
-    self._growth = assert(growth, "the ready bundle carries growth facts")
-    self._pendingAdopt = type(outcome.adopt) == "function" and outcome.adopt or nil
-    self._preparedSpecies, self._preparedTexts = species, textKeys
+  if state == "failed" then
+    self:_failWith(cause)
+    self:_publishFailed()
+    return
+  end
+  local readyOutcome = outcome --[[@as table<string, unknown>]]
+  if not self._initialEntered then
+    self._growth = readyOutcome.assets.growth
     self:_initialEntry()
+    self._initialEntered = true
     self._phase = "enter"
     self._entryTicks = 0
-  else
-    if assets == self._assets then
-      self._preparedSpecies, self._preparedTexts = species, textKeys
+    state, outcome, cause = self:_pollLease(allowance)
+    if state == "pending" then
+      self._blocked = true
+      self:_publishPreparing()
       return
     end
-    self._assets = assets
-    self._growth = assert(growth, "the ready bundle carries growth facts")
-    self._pendingAdopt = type(outcome.adopt) == "function" and outcome.adopt or nil
-    self._preparedSpecies, self._preparedTexts = species, textKeys
+    if state == "failed" then
+      self:_failWith(cause)
+      self:_publishFailed()
+      return
+    end
+    readyOutcome = outcome --[[@as table<string, unknown>]]
+  end
+  if type(readyOutcome.assets.growth) == "table" then
+    self._growth = readyOutcome.assets.growth
+  end
+  self._blocked = false
+  local ok, failure, adopted = self:_publishReady(readyOutcome)
+  if not ok then
+    if not adopted and self._lease ~= nil then
+      pcall(function()
+        self._lease:discard()
+      end)
+    end
+    self:_failWith(failure)
+    self:_publishFailed()
+    return
   end
 end
 
@@ -1443,7 +1577,6 @@ function BerryPotsScreenState:_stepLeaving()
   self._contextRows = nil
   self._bagChild = self._makeBagChild(pocket, assert(self._cursors[pocket], "the excursion borrows its private cursor"))
   self._phase = "bag"
-  self._resolved = false
 end
 
 -- Returns from the Bag excursion: a chosen intent applies before the
@@ -1458,7 +1591,6 @@ function BerryPotsScreenState:_returnFromBag(intent)
     error(disposeFailure, 0)
   end
   assert(disposeFailure == nil, "the Bag child releases cleanly on return")
-  self._resolved = false
   local applied, role, messageKey, appliedPot = false, nil, nil, nil
   if intent ~= nil then
     assert(intent.kind == "berry_pots_choose", "the excursion returns its planter choice or a close")
@@ -1508,7 +1640,6 @@ function BerryPotsScreenState:_returnFromBag(intent)
   self._phase = "enter"
   self._bagPocket = nil
   self._requestedAction = nil
-  self:_stepPrepare(false)
 end
 
 -- One Bag-excursion tick: raw events forward to the real child and
@@ -1551,10 +1682,12 @@ function BerryPotsScreenState:_stepBag(events)
   end
 end
 
--- One fixed tick of the parent: preparation alone while pending;
--- otherwise growth tasks step, the standing phase consumes one
--- mapped batch, idle catch-up runs when the tick stays in idle, and
--- the plan republishes whole. Status reads never tick.
+-- One fixed tick of the parent: while preparation is pending the
+-- tick polls only, discarding its input batch; on an ordinary ready
+-- tick the standing phase steps at most once and the resulting
+-- projection prepares before it can publish. The tick that first
+-- completes a blocked preparation publishes without stepping.
+-- Status reads never tick.
 ---@param events table[]
 function BerryPotsScreenState:updateFixed(events)
   assert(type(events) == "table", "the planter input must be an event list")
@@ -1563,12 +1696,18 @@ function BerryPotsScreenState:updateFixed(events)
   end
   self._tick = self._tick + 1
   local ok, failure = pcall(function()
-    if self._phase == "preparing" then
-      self:_stepPrepare(true)
-    elseif self._phase == "failed" or self._phase == "done" then
-      -- terminal phases consume nothing
-    elseif self._phase == "bag" or self._bagChild ~= nil then
+    local allowance = { remaining = 64 }
+    if self._phase == "failed" then
+      self:_publishFailed()
+    elseif self._phase == "done" then
+      self:_publishStanding()
+    elseif self._bagChild ~= nil or self._phase == "bag" then
       self:_stepBag(events)
+      if self._bagChild == nil and self._phase ~= "failed" then
+        self:_prepareAndPublish(allowance)
+      end
+    elseif self._phase == "preparing" or self._blocked then
+      self:_prepareAndPublish(allowance)
     else
       self._effectElapsed = self._effectElapsed + 1
       if not self._animFrozen then
@@ -1583,10 +1722,7 @@ function BerryPotsScreenState:updateFixed(events)
       if not self._cursorFrozen then
         self._cursorElapsed = self._cursorElapsed + 1
       end
-      self:_stepPrepare(false)
-      if self._phase == "failed" then
-        -- preparation failure recorded; publish the failed status below
-      elseif self._phase == "idle" or self._phase == "growth" then
+      if self._phase == "idle" or self._phase == "growth" then
         self:_stepGrowthTasks()
         local mapped = self._session:mapInput(events, self:status())
         self:_stepIdle(mapped)
@@ -1617,17 +1753,22 @@ function BerryPotsScreenState:updateFixed(events)
         local mapped = self._session:mapInput(events, self:status())
         self:_stepHarvestWait(mapped)
       end
+      if self._bagChild ~= nil then
+        -- The excursion owns the screen now: parent captures and
+        -- commands are revoked and no parent preparation runs.
+        self._session:cancelPointers()
+        self._interaction:publish(nil)
+      elseif self._phase ~= "failed" then
+        self:_prepareAndPublish(allowance)
+      end
     end
-    self:_publish()
   end)
   if not ok then
     if self._phase == "failed" then
       return
     end
     self:_failWith(failure)
-    pcall(function()
-      self:_publish()
-    end)
+    self:_publishFailed()
   end
 end
 
@@ -1691,10 +1832,12 @@ function BerryPotsScreenState:dispose()
       failure = tostring(childFailure)
     end
   end
+  self._publishedStatus = nil
+  self._blocked = false
   self:_stopWaterCue()
   self._interaction:publish(nil)
   self._session:dispose()
-  self._pendingAdopt = nil
+  self._assets = nil
   local leaseFailure = self:_releaseLease()
   if failure == nil then
     failure = leaseFailure

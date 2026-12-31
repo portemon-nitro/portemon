@@ -4263,14 +4263,14 @@ end
 ---@param status table<string, unknown> committed planter screen status
 function FieldPresentationResources:drawBerryPots(status)
   assert(type(status) == "table", "the planter application presents its status")
+  if status.preparationError ~= nil then
+    error("berry pots preparation failed: " .. tostring(status.preparationError), 0)
+  end
   local plan = assert(status.presentation, "the planter application presents its plan")
   local assets = status.assets
   local hostGraphics = love and love.graphics
   assert(type(hostGraphics) == "table", "planter drawing requires its host graphics namespace")
   if assets == nil then
-    if status.preparationError ~= nil then
-      error("berry pots preparation failed: " .. tostring(status.preparationError), 0)
-    end
     for _, pane in ipairs(plan.panes or {}) do
       LogicalSurface.draw(hostGraphics, pane.placement, function()
         hostGraphics.setColor(0, 0, 0, 1)
@@ -4282,7 +4282,6 @@ function FieldPresentationResources:drawBerryPots(status)
   end
   ApplicationPresentation.draw(hostGraphics, {
     graphics = hostGraphics,
-    images = assets.images,
   }, status, plan)
 end
 

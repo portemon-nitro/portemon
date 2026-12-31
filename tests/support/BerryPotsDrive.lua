@@ -510,50 +510,212 @@ local function makeAudio(world)
   return audio
 end
 
--- The headless per-open lease: ready whole (or pending a counted number
--- of demands, or failed), drawing through its port faults, and every
--- release is counted exactly once.
----@param world table
----@param kind string "ready"|"failed"|"pending"
+-- One inert headless leaf: drawing it proves the headless rig never
+-- paints bundle art, exactly as the production trap port did.
+---@return table leaf
+local function headlessLeaf()
+  local leaf = {}
+  function leaf:draw()
+    error("the headless Berry Pots screen never draws through its port", 0)
+  end
+  return leaf
+end
+
+---@return table clip
+local function headlessClip()
+  local leaf = headlessLeaf()
+  local clip = {}
+  function clip:sample()
+    return leaf
+  end
+  function clip:frame()
+    return leaf
+  end
+  return clip
+end
+
+-- The content signature a projection change is judged by at the port:
+-- every named pot's berry, yield, and mulch. A pending initial lease
+-- ignores it; a delayed-change lease holds each new signature pending
+-- for its configured count before reporting ready.
+---@param projection table?
+---@return string signature
+local function projectionSignature(projection)
+  if type(projection) ~= "table" or type(projection.pots) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  for index, entry in ipairs(projection.pots) do
+    parts[index] = tostring(entry.berryKey) .. "/" .. tostring(entry.yield) .. "/" .. tostring(entry.mulchKey)
+  end
+  return table.concat(parts, ",")
+end
+
+-- The strict headless per-open lease port shared by every binding:
+-- prepare(projection, allowance) reports pending/failed/ready only,
+-- ready carries bundle-shaped assets plus a mandatory single-use
+-- adopt() returning an idempotent retire(), and discard() drops only
+-- the current stage. Faults are injected at this port alone
+-- (failNextPrepare, failRetire); counters record every crossing and
+-- survive re-acquisition so a reopened world keeps its totals.
+---@param config { mode: string, growth: table, pendingCount: integer?, delayedPending: integer? }
 ---@return table lease
-function Drive.makeLease(world, kind)
-  local lease = { releases = 0, prepares = 0 }
-  function lease:prepare()
+local function makeStrictLease(config)
+  local lease = {
+    releases = 0,
+    prepares = 0,
+    adoptions = 0,
+    retirements = 0,
+    discards = 0,
+    failNextPrepare = nil,
+    failRetire = nil,
+    _released = false,
+    _readySignature = nil,
+    _pendingForSignature = 0,
+    _pendingSignature = nil,
+  }
+  local port = { headlessTrap = true }
+  function port.draw()
+    error("the headless Berry Pots screen never draws through its port", 0)
+  end
+  function port.drawPair()
+    error("the headless Berry Pots screen never draws through its port", 0)
+  end
+  function port.release() end
+  lease._port = port
+  local function visuals()
+    local common = {}
+    for _, role in ipairs({
+      "cancel",
+      "cancelPressed",
+      "soil",
+      "seed",
+      "sprout",
+      "growthEffect",
+      "canRest",
+      "canPour",
+      "cursorTall",
+      "cursorShort",
+    }) do
+      common[role] = headlessClip()
+    end
+    local tiles = {}
+    for index = 1, 27 do
+      tiles[index] = headlessLeaf()
+    end
+    return {
+      backgrounds = { top = headlessLeaf(), bottom = headlessLeaf() },
+      common = common,
+      listMenu = { tiles = tiles },
+      plants = {},
+    }
+  end
+  local function texts()
+    local roles = {}
+    for _, role in ipairs({ "idle", "noBerries", "noFertilizer", "wateringHelp", "watered", "softSoil" }) do
+      roles[role] = { { tokens = {}, x = 0, y = 0 } }
+    end
+    return { roles = roles, rows = {}, combos = {}, closeLabel = { { tokens = {}, x = 0, y = 0 } } }
+  end
+  function lease:_resetForOpen()
+    self._released = false
+    self.prepares = 0
+    self._readySignature = nil
+    self._pendingForSignature = 0
+    self._pendingSignature = nil
+  end
+  function lease:prepare(projection, allowance)
     self.prepares = self.prepares + 1
-    if kind == "failed" then
+    _ = allowance
+    if self._released then
+      return { kind = "failed", error = "berry pots headless lease is released" }
+    end
+    if self.failNextPrepare ~= nil then
+      local cause = self.failNextPrepare
+      self.failNextPrepare = nil
+      return { kind = "failed", error = cause }
+    end
+    if config.mode == "failed" then
       return { kind = "failed", error = "berry pots injected preparation failure" }
     end
-    if kind == "pending" and self.prepares <= 3 then
+    if config.mode == "pending" and self.prepares <= (config.pendingCount or 3) then
       return { kind = "pending" }
     end
-    local port = { headlessTrap = true }
-    function port.draw()
-      error("the headless Berry Pots screen never draws through its port", 0)
+    local signature = projectionSignature(projection)
+    if config.mode == "delayed-change" and self._readySignature ~= nil and signature ~= self._readySignature then
+      if self._pendingSignature ~= signature then
+        self._pendingSignature = signature
+        self._pendingForSignature = 0
+      end
+      self._pendingForSignature = self._pendingForSignature + 1
+      if self._pendingForSignature <= (config.delayedPending or 3) then
+        return { kind = "pending" }
+      end
     end
-    function port.release() end
+    self._readySignature = signature
+    self._pendingSignature = nil
+    self._pendingForSignature = 0
+    local adopted = false
+    ---@return fun(): string?
+    local function adopt()
+      assert(not adopted, "a headless ready candidate adopts exactly once")
+      adopted = true
+      lease.adoptions = lease.adoptions + 1
+      local retired = false
+      ---@return string?
+      local function retire()
+        if retired then
+          return nil
+        end
+        retired = true
+        lease.retirements = lease.retirements + 1
+        return lease.failRetire
+      end
+      return retire
+    end
     return {
       kind = "ready",
       assets = {
-        renderer = port,
-        port = port,
-        manifest = world.berryManifest,
-        growth = world.berryManifest.growth,
-        prepared = { manifest = world.berryManifest, growth = world.berryManifest.growth },
+        growth = config.growth,
+        renderer = lease._port,
+        visuals = visuals(),
+        texts = texts(),
       },
-      manifest = world.berryManifest,
-      growth = world.berryManifest.growth,
+      adopt = adopt,
     }
   end
+  function lease:discard()
+    self.discards = self.discards + 1
+    return nil
+  end
   function lease:release()
+    if self._released then
+      return nil
+    end
+    self._released = true
     self.releases = self.releases + 1
+    return nil
   end
   return lease
+end
+Drive._makeStrictLease = makeStrictLease
+
+-- The headless per-open lease over one world's synthetic manifest.
+---@param world table
+---@param kind string "ready"|"failed"|"pending"|"delayed-change"
+---@return table lease
+function Drive.makeLease(world, kind)
+  return makeStrictLease({
+    mode = kind,
+    growth = world.berryManifest.growth,
+    delayedPending = world.delayedChangePending or 3,
+  })
 end
 
 -- Builds one synthetic world: the real catalog, live Bag, live stats,
 -- and the real four-pot domain over both, with the controllable clock
 -- and the recording audio owner the composition borrows.
----@param opts table<string, unknown>? { pots: table[] dense overrides, reference: integer|false, leaseKind: string }
+---@param opts table<string, unknown>? { pots: table[] dense overrides, reference: integer|false, leaseKind: string, delayedChangePending: integer? }
 ---@return table world
 function Drive.makeWorld(opts)
   opts = opts or {}
@@ -585,6 +747,7 @@ function Drive.makeWorld(opts)
     assetsReady = true,
     requestCount = 0,
     leaseKind = opts.leaseKind or "ready",
+    delayedChangePending = opts.delayedChangePending,
   }
   world.berryManifest = Drive.berryManifest(world)
   world.growth = world.berryManifest.growth
@@ -678,6 +841,9 @@ function Drive.makeRuntime(world)
     uiManifest = FieldUiFixture.manifest(),
     _berryPotsPreparation = {
       acquire = function()
+        if type(world.lease._resetForOpen) == "function" then
+          world.lease:_resetForOpen()
+        end
         return world.lease
       end,
     },
@@ -1280,42 +1446,30 @@ end
 -- Binds the headless per-open preparation lease at the production seam
 -- when the runtime exposes the binding. Returns the binding id (or nil
 -- while the seam is missing, which the waits then name) and a release
--- counter.
+-- counter. opts.delayedChangePending holds each changed projection
+-- pending that many lease polls before it reports ready.
 ---@param runtime table
 ---@param world table?
+---@param opts table? { delayedChangePending: integer? }
 ---@return unknown bindingId, fun(): integer releases, table lease
-function Drive.bindHeadlessBerryPots(runtime, world)
+function Drive.bindHeadlessBerryPots(runtime, world, opts)
+  opts = opts or {}
   local lease
   if world ~= nil then
     lease = world.lease
   else
-    lease = { releases = 0 }
-    function lease:prepare()
-      local port = { headlessTrap = true }
-      function port.draw()
-        error("the headless Berry Pots screen never draws through its port", 0)
-      end
-      function port.release() end
-      local cacheFs = assert(runtime.cacheFs, "the headless planter lease borrows the runtime cache")
-      local manifest = BerryPotsCache.loadManifest(cacheFs)
-      return {
-        kind = "ready",
-        assets = {
-          renderer = port,
-          port = port,
-          manifest = manifest,
-          growth = manifest.growth,
-          prepared = { manifest = manifest, growth = manifest.growth },
-        },
-      }
-    end
-    function lease:release()
-      self.releases = self.releases + 1
-    end
+    local cacheFs = assert(runtime.cacheFs, "the headless planter lease borrows the runtime cache")
+    local manifest = BerryPotsCache.loadManifest(cacheFs)
+    lease = makeStrictLease({
+      mode = opts.delayedChangePending ~= nil and "delayed-change" or "ready",
+      growth = manifest.growth,
+      delayedPending = opts.delayedChangePending or 3,
+    })
   end
   local binding = nil
   if type(runtime.bindBerryPotsPreparation) == "function" then
     binding = runtime:bindBerryPotsPreparation(function()
+      lease:_resetForOpen()
       return lease
     end)
   end
@@ -1332,8 +1486,13 @@ end
 function Drive.bindFailingBerryPots(runtime, cause)
   local releases = 0
   local lease = {
+    discards = 0,
     prepare = function()
       return { kind = "failed", error = cause }
+    end,
+    discard = function(self)
+      self.discards = self.discards + 1
+      return nil
     end,
     release = function()
       releases = releases + 1

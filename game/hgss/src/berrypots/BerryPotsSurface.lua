@@ -8,8 +8,6 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuSurface = require("libs.ui.src.MenuSurface")
-local MenuVisual = require("libs.assets.src.MenuVisual")
-local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
 ---@class BerryPotsSurface
@@ -251,7 +249,7 @@ end
 
 -- Draws the committed whole bundle through the identical placements
 -- the pointer inverse uses.
----@param resources table<string, unknown> host graphics plus prepared images
+---@param resources table<string, unknown> host graphics namespace
 ---@param view table<string, unknown> committed screen status
 ---@param plan table<string, unknown> published application plan
 function BerryPotsSurface.render(resources, view, plan)
@@ -324,11 +322,6 @@ function BerryPotsSurface.formatTemplate(tokens, values, fontDef)
 end
 
 ---@class BerryPotsSurface.Renderer
----@field private _manifest table<string, unknown> borrowed semantic manifest
----@field private _prepared table<string, unknown> prepared records by image path
----@field private _texts table<string, unknown> prepared positioned lines by role and combo
----@field private _clips table<string, unknown> prepared MenuVisual clips by common role
----@field private _plants table<string, unknown> prepared plant clips by berry key
 ---@field private _text1 table<string, unknown> borrowed Font1 renderer
 ---@field private _text4 table<string, unknown> borrowed Font4 renderer
 ---@field private _window table<string, unknown> borrowed window renderer
@@ -365,29 +358,20 @@ local function paletteTriple(colors)
   }
 end
 
----@param opts table<string, unknown> { manifest, prepared, texts, clips, plants, text1, text4, window, frameIndex, itemIcons }
+---@param opts table<string, unknown> { textColors, text1, text4, window, frameIndex, itemIcons }
 ---@return BerryPotsSurface.Renderer
 local function newRenderer(opts)
   assert(type(opts) == "table", "pot renderer requires its options")
-  assert(type(opts.manifest) == "table", "pot renderer borrows its manifest")
-  assert(type(opts.prepared) == "table", "pot renderer borrows its prepared records")
-  assert(type(opts.texts) == "table", "pot renderer borrows its prepared positioned lines")
-  assert(type(opts.clips) == "table", "pot renderer borrows its prepared clips")
-  assert(type(opts.plants) == "table", "pot renderer borrows its prepared plant clips")
   assert(type(opts.text1) == "table", "pot renderer borrows its Font1 renderer")
   assert(type(opts.text4) == "table", "pot renderer borrows its Font4 renderer")
   assert(type(opts.window) == "table", "pot renderer borrows its window renderer")
-  local textColors = assert(opts.manifest.textColors, "pot renderer borrows its ink triples")
+  assert(opts.itemIcons == nil or type(opts.itemIcons) == "table", "pot renderer borrows its item icons")
+  local textColors = assert(opts.textColors, "pot renderer borrows its ink triples")
   assert(type(textColors) == "table", "pot ink triples are a record")
   for _, role in ipairs({ "status", "close", "listNormal", "listSelected" }) do
     assert(type(textColors[role]) == "table", "the manifest publishes the " .. role .. " ink triple")
   end
   return setmetatable({
-    _manifest = opts.manifest,
-    _prepared = opts.prepared,
-    _texts = opts.texts,
-    _clips = opts.clips,
-    _plants = opts.plants,
     _text1 = opts.text1,
     _text4 = opts.text4,
     _window = opts.window,
@@ -403,51 +387,13 @@ end
 
 ---@param self BerryPotsSurface.Renderer
 ---@param graphics love.graphics
----@param record table<string, unknown> prepared background record
----@param x number
----@param y number
-function Renderer:_drawPrepared(graphics, record, x, y)
-  local prepared = assert(self._prepared[record.image], "the renderer prepared every manifest image")
-  PreparedMenuVisual.drawPrepared(graphics, prepared, { x = x, y = y })
-end
-
--- Draws one prepared clip frame at its anchor, sampled from the
--- prepared clip at the elapsed ticks, with the frame's signed origin
--- riding the anchor once.
----@param self BerryPotsSurface.Renderer
----@param graphics love.graphics
----@param clip table<string, unknown> prepared clip
----@param anchorX number
----@param anchorY number
----@param elapsed integer ticks since the clip clock started
-function Renderer:_drawClip(graphics, clip, anchorX, anchorY, elapsed)
-  local visual = MenuVisual.sample(clip, elapsed)
-  local prepared = self._prepared[visual.image]
-  assert(prepared ~= nil, "the renderer prepared every clip frame")
-  PreparedMenuVisual.drawPrepared(graphics, prepared, {
-    x = anchorX + visual.offsetX,
-    y = anchorY + visual.offsetY,
-  })
-end
-
--- Draws one indexed frame of a prepared clip (the soil and seed
--- frames the logical soil bucket selects directly).
----@param self BerryPotsSurface.Renderer
----@param graphics love.graphics
----@param clip table<string, unknown> prepared clip
----@param frameIndex integer one-based frame index
----@param anchorX number
----@param anchorY number
-function Renderer:_drawFrame(graphics, clip, frameIndex, anchorX, anchorY)
-  local frame = clip.frames[frameIndex] or clip.frames[1]
-  assert(frame ~= nil, "pot clips carry their soil frames")
-  local visual = frame.visual
-  local prepared = self._prepared[visual.image]
-  assert(prepared ~= nil, "the renderer prepared every clip frame")
-  PreparedMenuVisual.drawPrepared(graphics, prepared, {
-    x = anchorX + visual.offsetX,
-    y = anchorY + visual.offsetY,
-  })
+---@param tiles table<string, unknown> prepared list tiles in source order
+---@param tileIndex integer one-based list tile index
+---@param x number tile origin x on the pane
+---@param y number tile origin y on the pane
+function Renderer:_drawTile(graphics, tiles, tileIndex, x, y)
+  local tile = assert(tiles[tileIndex], "list tile " .. tostring(tileIndex) .. " is selected")
+  tile:draw(graphics, x, y)
 end
 
 ---@param self BerryPotsSurface.Renderer
@@ -462,16 +408,6 @@ function Renderer:_drawLines(lines, text, palette, originX, originY)
   end
 end
 
----@param self BerryPotsSurface.Renderer
----@param graphics love.graphics
----@param tileIndex integer one-based list tile index
----@param x number tile origin x on the pane
----@param y number tile origin y on the pane
-function Renderer:_drawTile(graphics, tileIndex, x, y)
-  local tile = assert(self._manifest.listMenu.tiles[tileIndex], "list tiles publish in source order")
-  self:_drawPrepared(graphics, tile, x, y)
-end
-
 -- Draws the source list menu: top/separator/bottom three-tile groups
 -- with the focused row's highlight (+12) and the separator below it
 -- (+18), row fills and centered Font4 labels in the normal ink. The
@@ -480,7 +416,10 @@ end
 ---@param self BerryPotsSurface.Renderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown> pots view
-function Renderer:_drawListMenu(graphics, view)
+---@param visuals table<string, unknown> prepared visual tree
+---@param texts table<string, unknown> prepared text view
+function Renderer:_drawListMenu(graphics, view, visuals, texts)
+  local tiles = assert(visuals.listMenu and visuals.listMenu.tiles, "list tiles are selected")
   local rows = assert(view.contextRows, "the menu stands over its rows")
   local count = #rows
   if count == 0 then
@@ -499,11 +438,11 @@ function Renderer:_drawListMenu(graphics, view)
   end
   local function border(base, at, highlighted)
     local tileBase = base + (highlighted and 12 or 0)
-    self:_drawTile(graphics, tileBase + 1, 120, outerY + at)
+    self:_drawTile(graphics, tiles, tileBase + 1, 120, outerY + at)
     for column = 1, 14 do
-      self:_drawTile(graphics, tileBase + 2, 120 + 8 * column, outerY + at)
+      self:_drawTile(graphics, tiles, tileBase + 2, 120 + 8 * column, outerY + at)
     end
-    self:_drawTile(graphics, tileBase + 3, 240, outerY + at)
+    self:_drawTile(graphics, tiles, tileBase + 3, 240, outerY + at)
   end
   border(0, 0, focusedAt(0))
   for row = 0, count - 1 do
@@ -514,11 +453,11 @@ function Renderer:_drawListMenu(graphics, view)
     graphics.setColor(1, 1, 1, 1)
     local sideBase = 3 + (focusedAt(row) and 12 or 0)
     for step = 0, 1 do
-      self:_drawTile(graphics, sideBase + 1, 120, rectY + 8 * step)
-      self:_drawTile(graphics, sideBase + 3, 240, rectY + 8 * step)
+      self:_drawTile(graphics, tiles, sideBase + 1, 120, rectY + 8 * step)
+      self:_drawTile(graphics, tiles, sideBase + 3, 240, rectY + 8 * step)
     end
     local role = rows[row + 1]
-    local lines = assert(self._texts.rows[role], "menu rows publish their labels: " .. tostring(role))
+    local lines = assert(texts.rows and texts.rows[role], "menu rows publish their labels: " .. tostring(role))
     self:_drawLines(lines, self._text4, palette, 128, rectY)
     if row < count - 1 then
       local separatorBase = 6
@@ -528,11 +467,11 @@ function Renderer:_drawListMenu(graphics, view)
         separatorBase = separatorBase + 18
       end
       local separatorY = outerY + 24 + 24 * row
-      self:_drawTile(graphics, separatorBase + 1, 120, separatorY)
+      self:_drawTile(graphics, tiles, separatorBase + 1, 120, separatorY)
       for column = 1, 14 do
-        self:_drawTile(graphics, separatorBase + 2, 128 + 8 * (column - 1), separatorY)
+        self:_drawTile(graphics, tiles, separatorBase + 2, 128 + 8 * (column - 1), separatorY)
       end
-      self:_drawTile(graphics, separatorBase + 3, 240, separatorY)
+      self:_drawTile(graphics, tiles, separatorBase + 3, 240, separatorY)
     end
   end
   border(9, 24 * count, focusedAt(count - 1))
@@ -545,9 +484,10 @@ end
 function Renderer:drawPair(graphics, status, plan)
   assert(not self._released, "a released pot renderer draws nothing")
   local view = assert(status.view, "the pot renderer reads the pots view")
-  local manifest = self._manifest
-  local backgrounds = assert(manifest.backgrounds, "the pot manifest carries its panes")
-  local clips = self._clips
+  local assets = assert(status.assets, "the pot renderer reads its committed assets")
+  local visuals = assert(assets.visuals, "the committed assets carry their prepared visual tree")
+  local texts = assert(assets.texts, "the committed assets carry their prepared text view")
+  local common = assert(visuals.common, "the prepared visual tree carries its common clips")
   local elapsed = view.elapsed or 0
   local pots = assert(view.pots, "the pot renderer reads its projection")
   local effects = {}
@@ -566,84 +506,77 @@ function Renderer:drawPair(graphics, status, plan)
     end
   end
 
+  local function soilFrame(pot, role)
+    local soil = pot.soil or 0
+    assert(
+      type(soil) == "number" and soil % 1 == 0 and soil >= 0,
+      role .. " frame index is invalid: " .. tostring(soil)
+    )
+    return soil + 1
+  end
+
   for _, pane in ipairs(assert(plan.panes, "the pot plan carries its panes")) do
     if pane.id == "sub" then
       LogicalSurface.draw(graphics, pane.placement, function()
-        self:_drawPrepared(graphics, assert(backgrounds.top, "the top pane publishes"), 0, 0)
+        local top = assert(visuals.backgrounds and visuals.backgrounds.top, "the top pane is selected")
+        top:draw(graphics, 0, 0)
         drawBrightness()
       end)
     elseif pane.id == "main" then
       LogicalSurface.draw(graphics, pane.placement, function()
-        self:_drawPrepared(graphics, assert(backgrounds.bottom, "the bottom pane publishes"), 0, 0)
+        local bottom = assert(visuals.backgrounds and visuals.backgrounds.bottom, "the bottom pane is selected")
+        bottom:draw(graphics, 0, 0)
         -- Sprite priority back-to-front: close, soil, plant, growth
         -- effect, watering can, selection cursor.
-        local closeClip = view.closePressed and clips.cancelPressed or clips.cancel
+        local closeClip = view.closePressed and common.cancelPressed or common.cancel
         local closeTicks = view.closePressed and (view.closeElapsed or 0) or elapsed
-        self:_drawClip(graphics, assert(closeClip, "close clips publish"), 224, 176, closeTicks * 2)
+        assert(closeClip ~= nil, "close clips publish")
+        closeClip:sample(closeTicks * 2):draw(graphics, 224, 176)
+        local soilClip = assert(common.soil, "soil clips publish")
         for index = 0, 3 do
-          local anchorX = 27 + 27 * index
-          self:_drawFrame(
-            graphics,
-            assert(clips.soil, "soil clips publish"),
-            (pots[index + 1].soil or 0) + 1,
-            anchorX,
-            99
-          )
+          local pot = pots[index + 1]
+          soilClip:frame(soilFrame(pot, "soil")):draw(graphics, 27 + 27 * index, 99)
         end
         for index = 0, 3 do
           local pot = pots[index + 1]
           local stage = pot.stage or 0
+          assert(stage >= 0 and stage % 1 == 0, "plant stage is invalid: " .. tostring(stage))
           if stage == 1 then
-            self:_drawFrame(
-              graphics,
-              assert(clips.seed, "seed clips publish"),
-              (pot.soil or 0) + 1,
-              27 + 27 * index,
-              96
-            )
+            local seed = assert(common.seed, "seed clips publish")
+            seed:frame(soilFrame(pot, "seed")):draw(graphics, 27 + 27 * index, 96)
           elseif stage == 2 then
-            self:_drawClip(
-              graphics,
-              assert(clips.sprout, "sprout clips publish"),
-              27 + 27 * index,
-              96,
-              (pot.clipElapsed or 0) * 2
-            )
+            local sprout = assert(common.sprout, "sprout clips publish")
+            sprout:sample((pot.clipElapsed or 0) * 2):draw(graphics, 27 + 27 * index, 96)
           elseif stage >= 3 then
-            local plant = self._plants[pot.berryKey]
-            local clip = plant ~= nil and plant[stage == 3 and "growing" or stage == 4 and "bloom" or "ripe"]
-            if clip ~= nil then
-              self:_drawClip(graphics, clip, 27 + 27 * index, 96, (pot.clipElapsed or 0) * 2)
-            end
+            local stageRole = stage == 3 and "growing" or stage == 4 and "bloom" or stage == 5 and "ripe" or nil
+            assert(stageRole ~= nil, "plant stage is invalid: " .. tostring(stage))
+            local plants = assert(visuals.plants, "prepared plant groups publish")
+            local plant = assert(
+              plants[pot.berryKey],
+              "missing prepared plant: " .. tostring(pot.berryKey) .. " stage " .. stageRole
+            )
+            local clip = assert(plant[stageRole], "missing prepared plant stage: " .. stageRole)
+            clip:sample((pot.clipElapsed or 0) * 2):draw(graphics, 27 + 27 * index, 96)
           end
         end
         for index = 0, 3 do
           local effect = effects[index]
           if effect ~= nil then
-            self:_drawClip(
-              graphics,
-              assert(clips.growthEffect, "growth effect clips publish"),
-              27 + 27 * index,
-              88,
-              (view.growthEffectElapsed or 0) * 2
-            )
+            local growthEffect = assert(common.growthEffect, "growth effect clips publish")
+            growthEffect:sample((view.growthEffectElapsed or 0) * 2):draw(graphics, 27 + 27 * index, 88)
           end
         end
         local can = view.can
         if can ~= nil and can.visible ~= false then
-          local clip = can.mode == "pour" and clips.canPour or clips.canRest
-          self:_drawClip(graphics, assert(clip, "can clips publish"), can.x or 31, 56, (can.elapsed or 0) * 2)
+          local clip = can.mode == "pour" and common.canPour or common.canRest
+          assert(clip ~= nil, "can clips publish")
+          clip:sample((can.elapsed or 0) * 2):draw(graphics, can.x or 31, 56)
         end
         if view.cursorVisible ~= false then
           local selected = view.selectedIndex or 0
-          local clip = view.cursorTall and clips.cursorTall or clips.cursorShort
-          self:_drawClip(
-            graphics,
-            assert(clip, "cursor clips publish"),
-            27 + 27 * selected,
-            96,
-            (view.cursorElapsed or 0) * 2
-          )
+          local clip = view.cursorTall and common.cursorTall or common.cursorShort
+          assert(clip ~= nil, "cursor clips publish")
+          clip:sample((view.cursorElapsed or 0) * 2):draw(graphics, 27 + 27 * selected, 96)
         end
         local icons = self._itemIcons
         if icons ~= nil then
@@ -665,7 +598,7 @@ function Renderer:drawPair(graphics, status, plan)
         -- The close label sits over the close graphic on the lower
         -- pane, centered in its 48px window.
         self:_drawLines(
-          assert(self._texts.closeLabel, "the close label publishes"),
+          assert(texts.closeLabel, "the close label publishes"),
           self._text4,
           self._closePalette,
           200,
@@ -681,12 +614,19 @@ function Renderer:drawPair(graphics, status, plan)
             background.b / 255,
             1,
           })
-          local lines = self._texts.combos[view.messageKey] or self._texts.roles[role]
-          assert(lines ~= nil, "status messages publish their lines: " .. role)
+          local lines
+          if view.messageKey ~= nil then
+            lines = assert(
+              texts.combos and texts.combos[view.messageKey],
+              "status message " .. role .. " has no prepared lines for key " .. tostring(view.messageKey)
+            )
+          else
+            lines = assert(texts.roles and texts.roles[role], "status messages publish their lines: " .. role)
+          end
           self:_drawLines(lines, self._text1, self._statusPalette, rect.x, rect.y)
         end
         if view.contextRows ~= nil and #view.contextRows > 0 then
-          self:_drawListMenu(graphics, view)
+          self:_drawListMenu(graphics, view, visuals, texts)
         end
         drawBrightness()
       end)

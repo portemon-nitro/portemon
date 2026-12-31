@@ -18,6 +18,8 @@ Keep reviewer-facing mechanisms in these shallow domain subpackages:
 - `presentation` — field scene, camera, queue, and presentation composition.
 - `ui` — reusable HGSS runtime UI mechanisms, including HGSS input-binding authority;
   game-independent widgets and shared presentation mechanisms belong in `libs/ui`.
+  Authored menu visuals go through `MenuVisualBundle`; see
+  `.agents/docs/menu-visual-bundles.md` and the Berry Pots reference in `game/hgss`.
 - `save` — HGSS save schema, envelope normalization, supported migrations,
   and persistence. Each runtime domain owner restores and checks the nested
   state it actually uses; there is no whole-save semantic preflight.

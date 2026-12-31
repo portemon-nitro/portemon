@@ -357,6 +357,19 @@ function T.tests.the_registered_shortcuts_open_without_a_menu_and_restore_the_fi
 
     Drive.waitApplicationInputPhase(game)
     local screen = childScreen(game)
+    local committed = Drive.childStatusOf(game)
+    Assert.notNil(committed.assets, "the registered planter publishes its committed assets")
+    Assert.equal(type(committed.assets.visuals), "table", "the route carries the prepared visual tree")
+    Assert.notNil(
+      committed.assets.visuals.backgrounds.top,
+      "the route selects the top pane through the bundle"
+    )
+    Assert.notNil(committed.assets.visuals.common.soil, "the route selects the soil clip through the bundle")
+    Assert.equal(type(committed.assets.visuals.plants), "table", "the route carries the plant groups")
+    Assert.notNil(committed.assets.texts and committed.assets.texts.roles.idle, "the route prepares its text")
+    Assert.isNil(committed.assets.images, "the route publishes no raw image map")
+    Assert.isNil(committed.assets.prepared, "the route publishes no prepared record map")
+    Assert.isNil(committed.assets.manifest, "the route publishes no manifest")
     Assert.equal(Drive.selectedIndexOf(screen), 0, "the registered planter opens on the first pot")
     game.runtime:press("east")
     game:step()
@@ -500,7 +513,7 @@ function T.tests.a_planted_berry_survives_capture_and_reopening()
     bag:add(PLANTER, 1)
     bag:add("CHERI_BERRY", 2)
     Assert.equal(bag:tryRegister(PLANTER), "slot1", "setup registers the planter")
-    local binding, releases = Drive.bindHeadlessBerryPots(game.runtime)
+    local binding, releases = Drive.bindHeadlessBerryPots(game.runtime, nil, { delayedChangePending = 12 })
 
     local function openPlanter()
       pressShortcut(game, state, "y")
@@ -551,10 +564,20 @@ function T.tests.a_planted_berry_survives_capture_and_reopening()
     Assert.equal(game.runtime.berryPots:pot(0).berryKey, "CHERI_BERRY", "the chosen berry is planted")
     Assert.equal(bag:quantity("CHERI_BERRY"), 1, "planting takes exactly one berry")
     Assert.isNil(game.runtime:captureGameSave(), "no save captures while the planter still owns the field")
+    -- The post-return projection is still preparing: no assets stand,
+    -- and a confirm edge lands nowhere instead of replaying later.
+    local pendingChild = Drive.childStatusOf(game)
+    Assert.isTrue(pendingChild.preparing, "the post-return projection gates on preparation")
+    Assert.isNil(pendingChild.assets, "the pending return exposes no stale assets")
+    pressConfirmEdge(game)
+    Assert.deepEqual(Drive.menuRowsOf(childScreen(game)), {}, "a confirm during post-return preparation opens nothing")
+    Assert.equal(bag:quantity("CHERI_BERRY"), 1, "pending input never reapplies the planted berry")
 
     -- Drive plumbing: the planted message wait must settle (its ack
     -- or timeout) before a cancel edge can close from idle.
     Drive.waitApplicationInputPhase(game)
+    Assert.equal(bag:quantity("CHERI_BERRY"), 1, "readiness never spends the planted berry twice")
+    Assert.notNil(Drive.childStatusOf(game).assets, "the ready return publishes its assets")
     pressCancelEdge(game)
     game:advanceUntil("the planter closes", function()
       return not Drive.applicationOpen(game.runtime)
