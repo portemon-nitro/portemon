@@ -47,17 +47,24 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   (archive SHA-256 verified before extraction and probed on desktop hosts); a matching but
   unavailable or corrupt canonical artifact fails with the explicit recovery
   `scripts/runtime.sh build --target <id>` — never a stock or stale-runtime fallback.
+  `PORTEMON_RUNTIME_CANONICAL_ONLY=1` removes the source-build fallback from resolution:
+  a missing or mismatched pin is an explicit error, and the product release workflow sets
+  it on every job so releases only ever pull the pre-built canonical artifact.
   Ordinary Lua recipes never inline the native key, and the pin is never discovered by
   digest or `latest`.
 - Cheap gates stay cheap: `scripts/lint.sh` (and the pre-commit hook) first runs
   `scripts/runtime.sh changes [--base REV]`; with no relevant native or gate change it
   invokes no native tooling, hashing, or host. A relevant change runs only
   `format-changed` (aligned with lint's mode; staged bytes are always checked against the
-  staged style and the index is never written). Full `check`, Debug/Release `test`, and
-  `test --sanitizers` are the explicit/native-change gates, required in CI whenever the
-  committed diff is relevant and before certifying native work; a committed Lua-only diff
-  with a mismatched or empty pin source-builds for the Lua suite without running the full
-  analyzer solely because of the mismatch.
+  staged style and the index is never written). CI never touches the native tooling: the
+  runtime changes rarely, so every native check (`check`, Debug/Release `test`,
+  `test --sanitizers`, `test --thread-sanitizers`, the runtime shell contracts, and the
+  Lua suite) runs in the native build flow's `verify` job in
+  `.github/workflows/runtime.yml` before a canonical release is built, and the same
+  commands remain the explicit local gates before certifying native work. CI consumes
+  only the matching canonical pre-built artifact through the normal `scripts/test.sh`
+  resolution; a committed diff with a mismatched or empty pin cannot be exercised by CI
+  until a canonical release for those native inputs is published and pinned.
 - Canonical releases are manual: dispatch `.github/workflows/runtime.yml` from the default
   branch with a positive integer version. It builds all nine targets from the exact
   workflow commit, archives each verified installation, merges one complete

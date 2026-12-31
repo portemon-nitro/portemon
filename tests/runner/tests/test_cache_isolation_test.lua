@@ -128,11 +128,25 @@ local function readProductSentinel()
   return readFile(".cache/isolation_probe_sentinel")
 end
 
--- The real `love` binary, resolved outside the fake on PATH so plan answers
--- keep the runner's real selection semantics while preparation and execution
--- stay recorded fakes.
+-- The real `love` launcher, resolved outside the fake on PATH so plan
+-- answers keep the runner's real selection semantics while preparation and
+-- execution stay recorded fakes. The binary running this suite is the
+-- launcher's own executable: on Linux the parent process's `/proc/<pid>/exe`
+-- names `libexec/love` in the verified installation, whose sibling
+-- `bin/love` wrapper is the entry point that also sets up the library path.
 local function realLove()
-  local handle = popen("command -v love 2>/dev/null || echo /usr/bin/love")
+  local handle = popen("readlink /proc/$PPID/exe 2>/dev/null || true")
+  local exe = trim(handle:read("*l") or "")
+  handle:close()
+  local wrapper = exe:gsub("/libexec/love$", "/bin/love")
+  if wrapper ~= exe then
+    local probe = io.open(wrapper, "r")
+    if probe ~= nil then
+      probe:close()
+      return wrapper
+    end
+  end
+  handle = popen("command -v love 2>/dev/null || true")
   local path = trim(handle:read("*l") or "")
   handle:close()
   assert(path ~= "", "cannot locate the real love executable")

@@ -1157,6 +1157,17 @@ test_empty_and_mismatched_pin_build_from_source() {
   assert_eq 1 "$(log_count 'runtime_build')"
   assert_eq 0 "$(log_count 'curl')" "a mismatched pin must not trigger a release download"
 
+  # Canonical-only resolution refuses the mismatched pin instead of building.
+  rm -rf -- "$REPO/tmp/runtime/install"
+  reset_log
+  export PORTEMON_RUNTIME_CANONICAL_ONLY=1
+  run_runtime ensure --target "$HOST_TARGET"
+  unset PORTEMON_RUNTIME_CANONICAL_ONLY
+  assert_eq 2 "$RR_CODE" "canonical-only ensure must fail on a mismatched pin: $RR_ERR"
+  assert_contains "$RR_ERR" "canonical pre-built runtime required" "canonical-only failure must name the requirement"
+  assert_eq 0 "$(log_count 'runtime_build')" "canonical-only ensure must not source-build"
+  assert_eq 0 "$(log_count 'curl')" "canonical-only ensure must not download for a mismatched pin"
+
   # Explicit build bypasses a matching canonical pin entirely.
   rm -rf -- "$REPO/tmp/runtime/install"
   awk -F '\t' -v want="$key" 'BEGIN { OFS = "\t" } $1 == "input" { $2 = want } { print }' "$REPO/runtime/canonical.tsv" > "$TDIR/pin.tmp" && mv -- "$TDIR/pin.tmp" "$REPO/runtime/canonical.tsv"

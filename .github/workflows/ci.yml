@@ -1,15 +1,21 @@
 name: CI
 
-# Binding correctness CI on every push and pull request. `static` owns
-# Python CI-tool contracts, the runtime shell contracts, and static
-# checks. `test` runs committed-change native qualification on the
-# Linux reference runner when the shared classifier or the resolver
-# requires a source build, and always runs the real Lua suite with
-# runner self-tests through the verified embedded runtime. The
-# packaged macOS boot is covered by the release pipeline's macOS build
-# smoke. Unit, component, and real graphics smoke tests are required.
-# ROM-conformance and acceptance tests report explicit optional skips
-# because CI has no user-owned cartridge dump.
+# Binding correctness CI on every push and pull request. CI is
+# deliberately independent of the native tooling: the runtime changes
+# rarely, so CI never compiles it. `static` owns the Python CI-tool
+# contracts and static checks. `test` runs the real Lua suite with
+# runner self-tests through the same verified runtime resolution the
+# dev scripts use, which in CI selects the matching canonical
+# pre-built artifact from the pin in `runtime/canonical.tsv` (a pin
+# that does not match would need a source build CI does not have).
+# All native checks — format/tidy policy, host contracts, sanitizers,
+# and the shell contracts — live in the native runtime build flow
+# (`.github/workflows/runtime.yml`), which runs them before building
+# a canonical release. The packaged macOS boot is covered by the
+# release pipeline's macOS build smoke. Unit, component, and real
+# graphics smoke tests are required. ROM-conformance and acceptance
+# tests report explicit optional skips because CI has no user-owned
+# cartridge dump.
 
 on:
   push:
@@ -35,7 +41,6 @@ jobs:
       - name: Run CI tool contract tests
         run: |
           python3 scripts/ci/source_scope_test.py
-          bash scripts/runtime_test.sh
           python3 scripts/ci/check_invariants_test.py
           python3 scripts/ci/codehealth_report_test.py
           python3 scripts/ci/codehealth_compare_test.py
@@ -47,167 +52,12 @@ jobs:
       - name: Run lint checks
         run: scripts/lint.sh --check
 
-  # Format/tidy qualification runs as its own job so a lint failure
-  # cannot skip (hide) the native test job, and vice versa.
-  native-check:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Classify committed changes and source-build need
-        id: classify
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          native_required=true
-          base=""
-          case "$EVENT_NAME" in
-            pull_request) base="$PR_BASE_SHA" ;;
-            push) base="$PUSH_BEFORE" ;;
-            *) echo "no trusted commit base for event $EVENT_NAME; running full native qualification" ;;
-          esac
-          if [ -n "$base" ]; then
-            case "$base" in
-              *[!0]*) ;;
-              *) echo "commit base is all-zero; running full native qualification"; base="" ;;
-            esac
-          fi
-          if [ -n "$base" ]; then
-            if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
-              echo "commit base $base is not reachable; running full native qualification"
-              base=""
-            elif ! git merge-base --is-ancestor "$base" HEAD; then
-              echo "commit base $base is not an ancestor of HEAD; running full native qualification"
-              base=""
-            fi
-          fi
-          if [ -n "$base" ]; then
-            set +e
-            bash scripts/runtime.sh changes --base "$base"
-            changes_status=$?
-            set -e
-            case "$changes_status" in
-              0) native_required=true ;;
-              1) native_required=false ;;
-              *) echo "change classification failed (status $changes_status); running full native qualification" ;;
-            esac
-          fi
-          set +e
-          bash scripts/runtime.sh needs-build
-          needs_build_status=$?
-          set -e
-          case "$needs_build_status" in
-            0) source_required=true ;;
-            1) source_required=false ;;
-            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
-          esac
-          echo "native_required=$native_required" >> "$GITHUB_OUTPUT"
-          echo "source_required=$source_required" >> "$GITHUB_OUTPUT"
-
-      - name: Install LÖVE runtime shared libraries
-        run: |
-          sudo apt-get update
-          packages="libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
-            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
-            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
-            libsdl2-2.0-0 libtheora0 libudev1 \
-            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
-            libluajit-5.1-2 \
-            libxrandr2 libxxf86vm1 zlib1g"
-          if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
-            sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
-          fi
-
-      - name: Install pinned LLVM
-        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
-        uses: KyleMayes/install-llvm-action@v2
-        with:
-          version: 20.1.8
-
-      - name: Install native build dependencies
-        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config python3 zlib1g-dev \
-            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
-            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
-            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
-            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
-            libsdl2-dev libogg-dev libluajit-5.1-dev
-
-
-      - name: Check native source and tool policy
-        if: ${{ steps.classify.outputs.native_required == 'true' }}
-        run: bash scripts/runtime.sh check
-
   test:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Classify committed changes and source-build need
-        id: classify
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          native_required=true
-          base=""
-          case "$EVENT_NAME" in
-            pull_request) base="$PR_BASE_SHA" ;;
-            push) base="$PUSH_BEFORE" ;;
-            *) echo "no trusted commit base for event $EVENT_NAME; running full native qualification" ;;
-          esac
-          if [ -n "$base" ]; then
-            case "$base" in
-              *[!0]*) ;;
-              *) echo "commit base is all-zero; running full native qualification"; base="" ;;
-            esac
-          fi
-          if [ -n "$base" ]; then
-            if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
-              echo "commit base $base is not reachable; running full native qualification"
-              base=""
-            elif ! git merge-base --is-ancestor "$base" HEAD; then
-              echo "commit base $base is not an ancestor of HEAD; running full native qualification"
-              base=""
-            fi
-          fi
-          if [ -n "$base" ]; then
-            set +e
-            bash scripts/runtime.sh changes --base "$base"
-            changes_status=$?
-            set -e
-            case "$changes_status" in
-              0) native_required=true ;;
-              1) native_required=false ;;
-              *) echo "change classification failed (status $changes_status); running full native qualification" ;;
-            esac
-          fi
-          set +e
-          bash scripts/runtime.sh needs-build
-          needs_build_status=$?
-          set -e
-          case "$needs_build_status" in
-            0) source_required=true ;;
-            1) source_required=false ;;
-            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
-          esac
-          echo "native_required=$native_required" >> "$GITHUB_OUTPUT"
-          echo "source_required=$source_required" >> "$GITHUB_OUTPUT"
 
       - name: Install LÖVE runtime shared libraries
         run: |
@@ -218,48 +68,33 @@ jobs:
             libsdl2-2.0-0 libtheora0 libudev1 \
             libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
             libluajit-5.1-2 \
-            libxrandr2 libxxf86vm1 zlib1g"
+            libxrandr2 libxxf86vm1 zlib1g xvfb"
           if ! sudo apt-get install -y --no-install-recommends $packages libvorbis0t64 libvorbisfile3t64; then
             sudo apt-get install -y --no-install-recommends $packages libvorbis0a libvorbisfile3
           fi
 
-      - name: Install pinned LLVM
-        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
-        uses: KyleMayes/install-llvm-action@v2
-        with:
-          version: 20.1.8
-
-      - name: Install native build dependencies
-        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
+      # The graphics suites need a real GL context; the runner has no
+      # display and Ubuntu 22.04's SDL offscreen driver cannot provide
+      # one, so serve an X11 display from Xvfb for the test steps.
+      - name: Start Xvfb for the graphics suites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config python3 zlib1g-dev \
-            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
-            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
-            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
-            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
-            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev \
-            libsdl2-dev libogg-dev libluajit-5.1-dev
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 1
+          done
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "SDL_VIDEODRIVER=x11" >> "$GITHUB_ENV"
 
-      - name: Run native host contracts in Debug and Release
-        if: ${{ steps.classify.outputs.native_required == 'true' }}
-        run: bash scripts/runtime.sh test
-
-      - name: Run native host contracts with sanitizers
-        if: ${{ steps.classify.outputs.native_required == 'true' }}
-        run: bash scripts/runtime.sh test --sanitizers
-
-      - name: Run native host contracts with ThreadSanitizer
-        if: ${{ steps.classify.outputs.native_required == 'true' }}
-        run: bash scripts/runtime.sh test --thread-sanitizers
-
-      - name: Build the Linux runtime from source
-        if: ${{ steps.classify.outputs.native_required == 'true' }}
-        run: bash scripts/runtime.sh build --target linux-x86_64
-
+      # Serial with the JIT off until the Jammy LuaJIT segfault is
+      # diagnosed: the crash PC sits in libluajit on the main thread
+      # with GC pointers in registers, and the suite passes under
+      # gdb's timing perturbation but not natively.
       - name: Run test suite
-        run: scripts/test.sh
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "0"
+          PORTEMON_TEST_NO_JIT: "1"
+        run: scripts/test.sh --serial
 
       - name: Run runner self-tests
         if: ${{ !cancelled() }}

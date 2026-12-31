@@ -241,6 +241,9 @@ run_scoped_prepare() {
 plan_status=0
 plan="$(scripts/lib/love.sh app/ --test --plan "$@")" || plan_status=$?
 if [ "$plan_status" -ne 0 ]; then
+  # The plan launch's errors ride on stdout (captured above), so replay
+  # them on stderr instead of exiting silently.
+  printf '%s\n' "$plan" >&2
   exit "$plan_status"
 fi
 prepare=""

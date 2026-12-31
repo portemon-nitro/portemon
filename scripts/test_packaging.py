@@ -3160,9 +3160,17 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
         linux = next(
             body for body in sections.values() if re.search(r"build[^\n]*--target\s+linux-x86_64\b", body)
         )
-        for required in ("runtime.sh check", "runtime.sh test --sanitizers", "scripts/test.sh"):
+        verify = sections["verify"]
+        for required in (
+            "runtime.sh check",
+            "runtime.sh test --sanitizers",
+            "scripts/runtime_test.sh",
+            "scripts/test.sh",
+            "--self-test",
+        ):
             with self.subTest(command=required):
-                self.assertIn(required, linux)
+                self.assertIn(required, verify)
+        self.assertIn("needs: verify", linux)
         final_name, final = next(
             (name, body) for name, body in sections.items() if "gh release create" in body
         )
@@ -3179,7 +3187,7 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
         self.assertNotIn("--clobber", text)
         self.assertIsNone(re.search(r"(?<![\w-])--latest(?!\s*=\s*false)", create))
 
-    def test_ci_classifies_committed_changes_before_native_setup(self) -> None:
+    def test_ci_runs_the_lua_suite_without_native_tooling(self) -> None:
         text = CI_WORKFLOW.read_text()
         triggers = workflow_trigger_section(text)
         for retained in ("push", "pull_request", "workflow_call"):
@@ -3187,21 +3195,9 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
                 self.assertIsNotNone(re.search(rf"(?m)^\s+{retained}:\s*$", triggers))
         sections = workflow_job_sections(text)
         static = sections["static"]
-        self.assertIn("scripts/runtime_test.sh", static)
         self.assertIn("scripts/lint.sh", static)
         test = sections["test"]
-        self.assertIn("runtime.sh changes", test)
-        self.assertIn("needs-build", test)
-        self.assertIn("pull_request.base.sha", test)
-        self.assertIn("github.event.before", test)
-        self.assertIsNotNone(
-            re.search(r"(?m)^\s+if:.*(needs-build|source_required|native_required|changes|steps\.)", test),
-            "pinned LLVM and native build setup must be conditional",
-        )
-        self.assertIn("install-llvm", test)
-        for required in ("runtime.sh check", "runtime.sh test --sanitizers", "build --target linux-x86_64"):
-            with self.subTest(command=required):
-                self.assertIn(required, test)
+        self.assertIn("Xvfb", test)
         self.assertIn("scripts/test.sh", test)
         self.assertIn("--self-test", test)
         timeout = re.search(r"timeout-minutes:\s*(\d+)", test)
@@ -3216,37 +3212,13 @@ class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("apple_only", triggers)
         sections = workflow_job_sections(text)
-        for name in ("tests", "payload"):
+        for name in ("payload",):
             with self.subTest(job=name):
                 self.assertIn(name, sections)
         self.assertIn("pack_love.py", sections["payload"])
-        self.assertIn("needs-build", text, "product jobs install source-build prerequisites conditionally")
+        self.assertIn("PORTEMON_RUNTIME_CANONICAL_ONLY", text, "product jobs resolve only the canonical pre-built runtime")
         self.assertNotIn("runtime-release.sh", text)
         self.assertNotIn("runtime-v", text)
-
-    def test_product_linux_source_dependencies_are_conditional_on_source_build(self) -> None:
-        sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
-        linux = sections["linux"]
-        marker = "- name: Install native build dependencies"
-        self.assertIn(marker, linux, "the Linux job must install native build dependencies")
-        step = linux.split(marker, 1)[1].split("\n      - ", 1)[0]
-        self.assertIn(
-            "if: ${{ steps.needs-build.outputs.source_required == 'true' }}",
-            step,
-            "native build dependencies install only when a source build is required",
-        )
-        for required in (
-            "ninja-build",
-            "zlib1g-dev",
-            "libasound2-dev",
-            "libfreetype-dev",
-            "libopenal-dev",
-            "libpulse-dev",
-            "libvorbis-dev",
-            "libx11-dev",
-        ):
-            with self.subTest(package=required):
-                self.assertIn(required, step)
 
     def test_lint_runs_conditional_native_formatting(self) -> None:
         lint = (REPO_ROOT / "scripts" / "lint.sh").read_text()

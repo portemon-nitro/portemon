@@ -864,7 +864,11 @@ _runtime_source_build() {
 
 _runtime_canonical_failure() {
   local target="$1" detail="$2"
-  printf '%s; recover with an explicit source build: scripts/runtime.sh build --target %s\n' "$detail" "$target" >&2
+  if [ "${PORTEMON_RUNTIME_CANONICAL_ONLY:-}" = "1" ]; then
+    printf '%s; a matching canonical pre-built artifact is required (PORTEMON_RUNTIME_CANONICAL_ONLY=1)\n' "$detail" >&2
+  else
+    printf '%s; recover with an explicit source build: scripts/runtime.sh build --target %s\n' "$detail" "$target" >&2
+  fi
   return 1
 }
 
@@ -1096,6 +1100,10 @@ _runtime_resolve() {
     fi
     _runtime_canonical_install "$target" "$key" "$asset"
     return $?
+  fi
+  if [ "${PORTEMON_RUNTIME_CANONICAL_ONLY:-}" = "1" ]; then
+    printf 'canonical pre-built runtime required for target %s but the pin does not match the current native inputs; publish a canonical runtime release and commit its pin\n' "$target" >&2
+    return 2
   fi
   _runtime_source_build "$target" "$key" "$asset"
   return $?

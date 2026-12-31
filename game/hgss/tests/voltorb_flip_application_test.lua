@@ -16,6 +16,7 @@ local VoltorbFlip = require("libs.hgss.src.field.VoltorbFlip")
 local T = {
   metadata = {
     tags = { "voltorb_flip" },
+    capabilities = { "graphics" },
   },
   tests = {},
 }
@@ -1286,7 +1287,7 @@ local function openHarness(opts)
     end
     local owner = Resources.new({
       cacheFs = manifestCacheFs(manifestForFs),
-      graphics = opts.graphics or (love and love.graphics or nil),
+      graphics = opts.graphics or love.graphics,
       imagePool = harness.pool,
       derivedAssets = derived,
       uiManifest = opts.uiManifest or promptUiManifest(),
@@ -5591,20 +5592,18 @@ local function recordingPaintGraphics()
     end,
     newQuad = function(...)
       counts.newQuad = counts.newQuad + 1
-      local real = love and love.graphics or nil
+      local real = love.graphics
       assert(real ~= nil and real.newQuad ~= nil, "the host graphics namespace constructs quads")
       return real.newQuad(...)
     end,
     newImage = function(...)
       counts.newImage = counts.newImage + 1
-      local real = love and love.graphics or nil
+      local real = love.graphics
       assert(real ~= nil and real.newImage ~= nil, "the host graphics namespace constructs images")
       return real.newImage(...)
     end,
   }
-  if love and love.graphics then
-    setmetatable(graphics, { __index = love.graphics })
-  end
+  setmetatable(graphics, { __index = love.graphics })
   return { graphics = graphics, calls = calls, translates = translates, counts = counts }
 end
 
@@ -5830,9 +5829,7 @@ local function recordingQuadGraphics(failCursorAfter)
   graphics._cursorCreated = function()
     return cursorCreated
   end
-  if love and love.graphics then
-    setmetatable(graphics, { __index = love.graphics })
-  end
+  setmetatable(graphics, { __index = love.graphics })
   return graphics
 end
 

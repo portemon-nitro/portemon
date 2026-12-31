@@ -97,6 +97,11 @@ end
 ---@param argv string[]
 ---@return integer exitCode
 local function main(argv)
+  -- CI can disable the JIT to isolate LuaJIT trace crashes from
+  -- interpreter/GC faults; product launches never set this.
+  if os.getenv("PORTEMON_TEST_NO_JIT") == "1" and jit ~= nil then
+    jit.off()
+  end
   local ok, context = pcall(Parallel.context, ENV)
   if not ok then
     io.stderr:write("test: parallel infrastructure failure: " .. tostring(context) .. "\n")
