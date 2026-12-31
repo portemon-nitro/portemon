@@ -497,7 +497,10 @@ def _init_lint_repo(root: Path, fixtures: dict[str, str]) -> tuple[Path, Path]:
     Installs the repository's current ``lint.sh`` and its ``scripts/lib``
     collaborators into a fresh repo, then provides ``stylua`` and
     ``lua-language-server`` doubles that always succeed, so the lint
-    outcome is decided by the invariant checks alone.
+    outcome is decided by the invariant checks alone. The contract-version
+    gate and the native-change classifier are doubled the same way:
+    ``runtime.sh changes`` answers "no native changes" (exit 1), so lint
+    runs no native tooling in the fixture repo.
     """
     _init_repo(root, fixtures, with_lint_stub=False)
     lint_target = root / "scripts" / "lint.sh"
@@ -512,6 +515,17 @@ def _init_lint_repo(root: Path, fixtures: dict[str, str]) -> tuple[Path, Path]:
         target = lib / source.name
         target.write_bytes(source.read_bytes())
         target.chmod(0o755)
+    contract_stub = lib / "check-contract-versions.sh"
+    contract_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    contract_stub.chmod(0o755)
+    runtime_stub = root / "scripts" / "runtime.sh"
+    runtime_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "changes" ]; then\n  exit 1\nfi\n'
+        'echo "runtime double: unsupported command" >&2\nexit 2\n',
+        encoding="utf-8",
+    )
+    runtime_stub.chmod(0o755)
     bin_dir = root / "test-bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     for name in ("stylua", "lua-language-server"):
