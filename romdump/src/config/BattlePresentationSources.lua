@@ -2784,6 +2784,10 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/charged/SHADOW_FORCE/own"] = { bank = "scriptController", messageId = 1082 },
   ["battle/narration/charged/SHADOW_FORCE/wild"] = { bank = "scriptController", messageId = 1083 },
   ["battle/narration/charged/SHADOW_FORCE/foe"] = { bank = "scriptController", messageId = 1084 },
+  -- subscript_0232_TightenFocus (msg 497, TAG_NICKNAME) and
+  -- subscript_0146_Snatch (msg 580, TAG_NICKNAME_NICKNAME).
+  ["battle/narration/focus-preparation"] = { bank = "scriptController", messageId = 497 },
+  ["battle/narration/snatch-interception"] = { bank = "scriptController", messageId = 580 },
   ["battle/narration/substitute-broke/own"] = { bank = "scriptController", messageId = 357 },
   ["battle/narration/substitute-broke/wild"] = { bank = "scriptController", messageId = 358 },
   ["battle/narration/substitute-broke/foe"] = { bank = "scriptController", messageId = 359 },

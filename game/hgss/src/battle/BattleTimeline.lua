@@ -6213,6 +6213,63 @@ local function translateYawnDrowsy(self, event)
   )
 end
 
+---@param self BattleTimeline
+---@param event table<string, unknown>
+function Interrupts.focusPreparation(self, event)
+  -- subscript_0232_TightenFocus prints msg 497 (TAG_NICKNAME) with a
+  -- thirty-tick button wait after its preparation animation.
+  local actor = assert(explicitActor(event), "focus preparation names its battler")
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/focus-preparation", { combatName(self, actor) }),
+    false,
+    30,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown>
+function Interrupts.snatchOriginalAnnouncement(self, event)
+  -- subscript_0146_Snatch opens with PrintAttackMessage for the
+  -- original attacker and its move, held fifteen ticks, before the
+  -- attacker identity is reassigned to the snatcher.
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local originalAttacker = payload.originalAttacker
+  assert(type(originalAttacker) == "number", "snatch interception names the original attacker")
+  local originalMove = payload.originalMove
+  assert(type(originalMove) == "string" and originalMove ~= "", "snatch interception names the original move")
+  enqueueMessage(
+    self,
+    moveUseText(self, originalAttacker --[[@as integer]], originalMove --[[@as string]]),
+    false,
+    15,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown>
+function Interrupts.snatchInterception(self, event)
+  -- subscript_0146_Snatch prints msg 580 (TAG_NICKNAME_NICKNAME:
+  -- snatcher, then the original attacker) with a thirty-tick button
+  -- wait after the Snatch animation.
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local snatcher = assert(explicitActor(event), "snatch interception names its snatcher")
+  local originalAttacker = payload.originalAttacker
+  assert(type(originalAttacker) == "number", "snatch interception names the original attacker")
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/snatch-interception", {
+      combatName(self, snatcher),
+      combatName(self, originalAttacker --[[@as integer]]),
+    }),
+    false,
+    30,
+    true
+  )
+end
+
 local OTHER_TRANSLATORS = {
   blocked = Interrupts.blocked,
   ["health-cost"] = Interrupts.healthCost,
@@ -6228,11 +6285,8 @@ local OTHER_TRANSLATORS = {
   -- narrates through its status event (BATTLE_SUBSCRIPT_FALL_ASLEEP), and
   -- a running Encore counts down without a line until it ends.
   ["switch-ready"] = translateSilent,
-  -- Animation-only moments (their execution facts own the root):
-  -- the focus preparation and the snatch interception narrate
-  -- beside the move events that follow them.
-  ["focus-preparation"] = translateSilent,
-  ["snatch-interception"] = translateSilent,
+  ["focus-preparation"] = Interrupts.focusPreparation,
+  ["snatch-interception"] = Interrupts.snatchInterception,
   expire = Interrupts.expire,
   flee = translateFlee,
   missed = translateMissed,
@@ -6522,6 +6576,21 @@ local function translateOther(self, event, packet, narrated)
     assert(translate ~= nil, "throw events have a narration translator")
     translate(self, event, packet)
     enqueueNativeEffect(self, event, packet)
+    return
+  end
+  if kind == "focus-preparation" or kind == "snatch-interception" then
+    -- subscript 0232 plays its animation before printing its line,
+    -- so the execution root drains ahead of the translator instead
+    -- of behind it. subscript_0146 first announces the original
+    -- attacker and move, then plays the Snatch animation, then
+    -- prints the interception line.
+    local translate = OTHER_TRANSLATORS[kind]
+    assert(translate ~= nil, "preparation and interception moments have a narration translator")
+    if kind == "snatch-interception" then
+      Interrupts.snatchOriginalAnnouncement(self, event)
+    end
+    enqueueNativeEffect(self, event, packet)
+    translate(self, event, packet, narrated)
     return
   end
   local function isBeforeStage(request)

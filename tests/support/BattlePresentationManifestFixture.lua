@@ -2548,6 +2548,8 @@ local function fullManifest()
         ["battle/narration/charged/own"] = messageRecord({ false, " began charging power!" }),
         ["battle/narration/charged/wild"] = messageRecord({ "The wild ", false, " began charging power!" }),
         ["battle/narration/charged/foe"] = messageRecord({ "The foe’s ", false, " began charging power!" }),
+        ["battle/narration/focus-preparation"] = messageRecord({ false, " is tightening\nits focus!" }),
+        ["battle/narration/snatch-interception"] = messageRecord({ false, " snatched ", false, "’s move!" }),
         ["battle/narration/charged/RAZOR_WIND/own"] = messageRecord({ false, " whipped up a whirlwind!" }),
         ["battle/narration/charged/RAZOR_WIND/wild"] = messageRecord({ "The wild ", false, " whipped up a whirlwind!" }),
         ["battle/narration/charged/RAZOR_WIND/foe"] = messageRecord({

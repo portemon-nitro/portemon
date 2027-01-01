@@ -7596,10 +7596,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             "snatch interceptions read the Snatch power fact"
           )
           local role = { combatant = executionActorId, activation = snatcherActive.activation }
+          local originalAttacker = interception.target
+          assert(type(originalAttacker) == "number", "snatch interceptions name the original attacker")
+          assert(type(moveName) == "string" and moveName ~= "", "snatch interceptions name the original move")
           context:emit(
             "snatch-interception",
             { kind = "move", key = "SNATCH", combatant = executionActorId },
-            { user = executionActorId, target = executionActorId },
+            {
+              user = executionActorId,
+              target = executionActorId,
+              originalAttacker = originalAttacker,
+              originalMove = moveName,
+            },
             nil,
             {
               execution = {

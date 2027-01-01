@@ -4231,6 +4231,127 @@ function T.two_turn_phases_of_one_action_each_execute_their_own_cue()
   Assert.equal(#fx.starts, 2, "redelivery starts no further occurrence")
 end
 
+---@param sequence integer event sequence under test driving
+---@param kind string kernel event kind under test driving
+---@param payload table producer payload under test driving
+---@param execution table producer execution moment under test driving
+---@return table one preparation or interception event carrying its native moment identity
+local function momentEvent(sequence, kind, payload, execution)
+  local combatant = payload.combatant or payload.user
+  return {
+    sequence = sequence,
+    kind = kind,
+    cause = { kind = "move", key = payload.key or (kind == "focus-preparation" and "FOCUS_PUNCH" or "SNATCH"), combatant = combatant },
+    audience = "public",
+    actors = { { combatant = combatant, activation = combatant } },
+    targets = { { combatant = combatant, activation = combatant } },
+    payload = payload,
+    after = {
+      hp = { [1] = 52, [3] = 57 },
+      combatants = { [1] = checkpoint(1, 52, 52), [3] = checkpoint(3, 57, 57) },
+    },
+    presentation = { context = {}, execution = execution },
+  }
+end
+
+-- The Focus Punch preparation plays its animation before printing
+-- its line (subscript 0232). The Snatch interception first announces
+-- the original attacker and move, then plays its animation and line
+-- (subscript 0146), and the snatched move's own used announcement
+-- follows the interception line.
+function T.focus_preparation_and_snatch_interception_narrate_behind_their_roots()
+  local focusRole = { combatant = 1, activation = 1 }
+  local focusTimeline = BattleTimeline.new({ textSpeed = "fastest" })
+  local focus = momentEvent(11, "focus-preparation", { user = 1, target = 1 }, {
+    selectedMove = "FOCUS_PUNCH",
+    executedMove = "FOCUS_PUNCH",
+    moment = "focus-preparation",
+    branch = "default",
+    attacker = focusRole,
+    defender = focusRole,
+    targets = { focusRole },
+  })
+  Assert.isTrue(
+    focusTimeline:present(packet(1, { focus }, openingView())),
+    "the focus preparation is accepted"
+  )
+  local focusRoot, focusMessage = nil, nil
+  for index, cue in ipairs(focusTimeline._queue) do
+    if cue.kind == "native-effect" and cue.effectKey == "FOCUS_PUNCH" then
+      focusRoot = index
+    end
+    if cue.kind == "message" and type(cue.text) == "string" and cue.text:find("is tightening", 1, true) ~= nil then
+      focusMessage = index
+      Assert.isTrue(cue.text:find("LEAD is tightening", 1, true) ~= nil, "the preparation names its battler")
+      Assert.equal(cue.holdTicks, 30, "the preparation line holds for thirty ticks")
+      Assert.isTrue(cue.ackSkipsHold, "acknowledgement skips the preparation hold")
+    end
+  end
+  Assert.notNil(focusRoot, "the preparation drains its animation root")
+  Assert.notNil(focusMessage, "the preparation prints its line")
+  Assert.isTrue(focusRoot < focusMessage, "the preparation animation plays before its line")
+
+  local snatchRole = { combatant = 1, activation = 1 }
+  local snatchTimeline = BattleTimeline.new({ textSpeed = "fastest" })
+  local interception = momentEvent(
+    21,
+    "snatch-interception",
+    { user = 1, target = 1, originalAttacker = 3, originalMove = "DISABLE" },
+    {
+      selectedMove = "SNATCH",
+      executedMove = "SNATCH",
+      moment = "snatch-interception",
+      branch = "default",
+      attacker = snatchRole,
+      defender = snatchRole,
+      targets = { snatchRole },
+      damage = 0,
+      power = 0,
+      friendship = 70,
+    }
+  )
+  local snatchedUse = event("move-used", { user = 1, targets = 1 }, { [1] = 52, [3] = 57 })
+  snatchedUse.sequence = 22
+  Assert.isTrue(
+    snatchTimeline:present(packet(1, { interception, snatchedUse }, openingView())),
+    "the snatch interception is accepted"
+  )
+  local originalLine, snatchRoot, snatchedLine, usedLine = nil, nil, nil, nil
+  for index, cue in ipairs(snatchTimeline._queue) do
+    if cue.kind == "native-effect" and cue.effectKey == "SNATCH" then
+      snatchRoot = index
+    end
+    if cue.kind == "message" and type(cue.text) == "string" then
+      if cue.text:find("used Disable", 1, true) ~= nil then
+        originalLine = index
+        Assert.isTrue(
+          cue.text:find("FOE used Disable", 1, true) ~= nil,
+          "the opening announcement names the original attacker and its move"
+        )
+        Assert.equal(cue.holdTicks, 15, "the opening announcement holds for fifteen ticks")
+        Assert.isTrue(cue.ackSkipsHold, "acknowledgement skips the opening announcement hold")
+      elseif cue.text:find("snatched", 1, true) ~= nil then
+        snatchedLine = index
+        Assert.isTrue(
+          cue.text:find("LEAD snatched FOE", 1, true) ~= nil,
+          "the interception names the snatcher, then the original attacker"
+        )
+        Assert.equal(cue.holdTicks, 30, "the interception line holds for thirty ticks")
+        Assert.isTrue(cue.ackSkipsHold, "acknowledgement skips the interception hold")
+      elseif cue.text:find("used", 1, true) ~= nil then
+        usedLine = index
+      end
+    end
+  end
+  Assert.notNil(originalLine, "the original attacker announces its move")
+  Assert.notNil(snatchRoot, "the interception drains its animation root")
+  Assert.notNil(snatchedLine, "the interception prints its line")
+  Assert.notNil(usedLine, "the snatched move announces its execution")
+  Assert.isTrue(originalLine < snatchRoot, "the original announcement precedes the interception animation")
+  Assert.isTrue(snatchRoot < snatchedLine, "the interception animation plays before its line")
+  Assert.isTrue(snatchedLine < usedLine, "the interception line precedes the snatched move announcement")
+end
+
 -- Plays a timeline to rest, recording each narration page (by its final
 -- wording) and each drained sound in the order the player saw and heard them.
 ---@param timeline BattleTimeline

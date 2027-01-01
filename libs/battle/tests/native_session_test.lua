@@ -928,6 +928,16 @@ function T.magic_coat_reflects_a_flagged_move_and_snatch_uses_the_snatcher_as_ac
   Assert.equal(interceptionExecution.executedMove, "SNATCH", "the interception executes Snatch")
   Assert.equal(interceptionExecution.attacker.combatant, 1, "the interception animates on the snatcher")
   Assert.equal(interceptionExecution.defender.combatant, 1, "the interception targets the snatcher")
+  Assert.equal(
+    (interception.payload --[[@as table<string, unknown>]]).originalAttacker,
+    2,
+    "the interception names the original attacker for its narration"
+  )
+  Assert.equal(
+    (interception.payload --[[@as table<string, unknown>]]).originalMove,
+    "CALM_MIND",
+    "the interception names the original move for its opening announcement"
+  )
   snatched:dispose()
 end
 
