@@ -23,6 +23,8 @@
 ---@field fail fun(reason: string) tear down and fail the occurrence with provenance
 ---@field spawn fun(kind: unknown, group: string, args: table<string, unknown>): table<string, unknown>? construct and own one factory task
 ---@field lease fun(key: unknown): table<string, unknown>? stage one launch-owned resource lease
+---@field recordCreatedSprite fun(slot: unknown, resourceKeys: unknown): boolean record one script-created sprite's resource keys by slot
+---@field createdSpriteKeys fun(): table<integer, table<string, unknown>>? script-created sprite resource keys by slot, when carried
 ---@field play fun(key: unknown, extra: unknown?): string? start and own one voice
 ---@field playCry fun(values: table<integer, integer>): string? start and own one cry voice
 ---@field stopSound fun(sound: unknown) stop every owned unfinished voice behind one sound
@@ -32,6 +34,7 @@
 ---@field cryFinished fun(): boolean? true once owned cry voices need no further wait
 ---@field count fun(group: string): integer owned unretired tasks behind one native counter
 ---@field unretiredKinds fun(): table<integer, { kind: unknown, group: string }> kinds and groups behind every unretired owned task
+---@field backgroundSwitchState fun(): integer? latest background-switch state (1 switching, 2 loaded, 0 complete), nil when no switch spawned
 ---@field tickConfirmCombo boolean? host-polled L+R+X combo fact for the current source tick, absent when the host carries no button-combo seam
 ---@field getParam fun(slot: integer): integer read one scratch parameter
 ---@field setParam fun(slot: integer, value: integer) write one scratch parameter
@@ -56,10 +59,12 @@
 ---@field setSpriteManager fun(name: string, present: boolean): boolean record one sprite-manager lifetime transition
 ---@field activationFor fun(selector: integer): table<string, unknown>? resolve one battler identity
 ---@field contestMode fun(): integer retail-zeroed contest-mode indicator behind opcode-71 branches
----@field movePhase fun(): string? admitted occurrence move phase ("charge" or "direct"), when carried
+---@field battleContext? fun(): table<string, unknown>? admitted occurrence battle context behind context-selected branches, when carried
 ---@field topology fun(): table<string, unknown>? event-time semantic slots behind pair selection, when carried
 ---@field eventIdentity fun(): table<string, unknown>? event identity behind pair diagnostics, when carried
 ---@field note fun(entry: table<string, unknown>) journal one visual intent under ownership
+
+local MonCache = require("libs.assets.src.MonCache")
 
 ---@class BattleAnimationCommands
 local BattleAnimationCommands = {}
@@ -145,7 +150,6 @@ function BattleAnimationCommands.admit(instruction, index, count)
   local spawnersRequiringKind = {
     ["schedule-battle-task"] = true,
     ["start-visual-task"] = true,
-    ["update-battle-visual"] = true,
     ["start-sprite-effect"] = true,
     ["submit-sound-action"] = true,
     ["submit-battle-action"] = true,
@@ -519,27 +523,6 @@ local function handleWaitForConfirmInput(exec, instruction, index)
 end
 Handlers["wait-for-confirm-input"] = handleWaitForConfirmInput
 
--- Background switch work behind the phase waits: the constructors the
--- factory dispatches for background layers. The resource load settles
--- the loaded phase; any owned background layer or cleanup task holds
--- the complete phase. Kept beside the wait that classifies it because
--- the player stays task-kind agnostic by design.
-local BACKGROUND_LOAD_KINDS = {
-  ["battle-background-resource-load"] = true,
-}
-
----@param kind unknown task kind under classification
----@return boolean switch true while the kind owns background switch work
-local function isBackgroundSwitchKind(kind)
-  if type(kind) ~= "string" then
-    return false
-  end
-  if kind:sub(1, 18) == "battle-background-" then
-    return true
-  end
-  return kind == "battle-presentation-resource-cleanup"
-end
-
 local function handleWaitForBattlePhase(exec, instruction, index)
   local values = instruction.values --[[@as table<integer, integer>?]]
   local requested = type(values) == "table" and values[1] or 0
@@ -549,18 +532,19 @@ local function handleWaitForBattlePhase(exec, instruction, index)
     end
   end
   -- Native op19 polls bgSwitchState == 2 (loaded) while op20 polls == 0
-  -- (complete, battle_anim_system.c): the owned resource load settles
-  -- the loaded phase, any owned background switch task holds the
-  -- complete phase, and unrelated raw tasks never join either
-  -- condition. The source transition owns its own timing, so the wait
-  -- parks without a completion horizon instead of failing valid work.
+  -- (complete, battle_anim_system.c): only the occurrence's own
+  -- background-switch task joins either condition, so the wave,
+  -- shake, and sliding-background tasks never hold the wait. With no
+  -- switch task spawned yet, both phases already passed. The switch
+  -- owns its own timing, so the wait parks without a completion
+  -- horizon instead of failing valid work.
+  local switchState = exec.backgroundSwitchState()
   local pending = false
-  for _, record in ipairs(exec.unretiredKinds()) do
-    if isBackgroundSwitchKind(record.kind) then
-      if requested ~= 2 or BACKGROUND_LOAD_KINDS[record.kind] == true then
-        pending = true
-        break
-      end
+  if switchState ~= nil then
+    if requested == 2 then
+      pending = switchState ~= 2
+    else
+      pending = switchState ~= 0
     end
   end
   if not pending then
@@ -670,18 +654,17 @@ local function handleBranchOnBattleField(exec, instruction, index)
 end
 Handlers["branch-on-battle-field"] = handleBranchOnBattleField
 
--- Charge/strike dispatch behind native opcode 13 (ov07_0221D148 at
--- pret/pokeheartgold asm/overlay_07.s:2712-2737, dispatch index 13 at
--- asm/overlay_07.s:51439-51453): the handler tests bit 0 of the
--- battle-flag halfword and reads the first script word (the
--- compiler-lowered alternateTarget) when the bit is clear, the second
--- word (the branchTarget) when the bit is set. Charge-turn executions
--- observe the bit clear and strike-turn executions observe it set, so
--- the charge occurrence advances through the fallthrough charge half
--- and the direct (strike) occurrence jumps to the strike half. Opcode 87
--- (JumpIfAttackerActive) dispatches separately on the fielded attacker
--- below. Any other operand, or a missing or malformed move phase, fails
--- closed with provenance instead of guessing a presentation path.
+-- Two-arm dispatch behind native opcode 13
+-- (BattleAnimScriptCmd_JumpByVariantBit0 in
+-- src/battle/battle_anim_system.c): the handler tests bit 0 of the
+-- frozen animation variant the launch packet carries as
+-- animationVariant and reads the first script word (the
+-- compiler-lowered alternateTarget) when the bit is clear, the
+-- second word (the branchTarget) when the bit is set. Opcode 87
+-- (JumpIfAttackerActive) dispatches separately on the frozen
+-- attacker-active flag below. Any other operand, or a missing or
+-- non-numeric variant, fails closed with provenance instead of
+-- guessing a presentation path.
 local function handleBranchOnBattleFlag(exec, instruction, index)
   local _ = index
   local values = instruction.values --[[@as table<integer, integer>?]]
@@ -689,18 +672,17 @@ local function handleBranchOnBattleFlag(exec, instruction, index)
     return branchOnAttackerActive(exec, instruction)
   end
   if type(values) == "table" and #values == 1 and values[1] == 1 then
-    local phase = exec.movePhase()
-    if phase == nil then
+    local context = type(exec.battleContext) == "function" and exec.battleContext() or nil
+    local variant = type(context) == "table" and context.animationVariant or nil
+    if type(variant) ~= "number" then
       return failContextField(exec, "battle-flag branches")
     end
-    if phase == "charge" then
-      if instruction.alternateTarget ~= nil then
-        exec.jump(instruction.alternateTarget)
-      else
-        exec.advance()
-      end
-    else
+    if math.floor(variant) % 2 == 1 then
       exec.jump(instruction.branchTarget)
+    elseif instruction.alternateTarget ~= nil then
+      exec.jump(instruction.alternateTarget)
+    else
+      exec.advance()
     end
     return "continue"
   end
@@ -734,7 +716,13 @@ local function handleBranchOnWeatherCondition(exec, instruction, index)
   if context.noFieldConditions == true then
     selected = "clear"
   elseif type(context.effectiveWeather) == "string" and context.effectiveWeather ~= "none" then
-    selected = context.effectiveWeather --[[@as string]]
+    -- Only the five masked weathers own an arm; any other effective
+    -- weather (fog rides the field condition without matching a
+    -- mask) walks to the final other arm, as the source loop does.
+    local named = context.effectiveWeather --[[@as string]]
+    if named == "rain" or named == "sand" or named == "sun" or named == "hail" then
+      selected = named
+    end
   end
   local cases = instruction.branchCases --[[@as table<integer, table<string, unknown>>?]]
   if type(cases) ~= "table" then
@@ -805,27 +793,25 @@ local function lockedTopology(exec)
   return nil
 end
 
--- Opcode 87 jumps while the occurrence attacker is still the fielded
--- mon (BattleAnimScriptCmd_JumpIfAttackerActive reads
+-- Opcode 87 jumps while the occurrence attacker is the mon walking
+-- behind the player (BattleAnimScriptCmd_JumpIfAttackerActive reads
 -- context->attackerActive, set at admission from the follow slot
--- against the selected index). The live scene picture state behind the
--- frozen attacker identity answers: a pictured attacker is still
--- fielded, while an unknown activation already left. Missing topology
--- or scene detail fails closed instead of guessing a taken arm.
+-- against the attacker's party slot). The launch packet carries
+-- that frozen boolean; a missing or non-boolean flag fails closed
+-- instead of guessing a taken arm.
 ---@param exec BattleAnimationExec occurrence facade behind the branch
 ---@param instruction table<string, unknown> branch instruction under evaluation
 ---@return string "continue" behind the taken edge
 local function handleBranchOnAttackerActive(exec, instruction)
-  local topology = lockedTopology(exec)
-  local attacker = type(topology) == "table" and topology.attacker or nil
-  if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+  local context = type(exec.battleContext) == "function" and exec.battleContext() or nil
+  local active = nil
+  if type(context) == "table" then
+    active = (context --[[@as table<string, unknown>]]).attackerActive
+  end
+  if type(active) ~= "boolean" then
     return failContextField(exec, "attacker-active branches")
   end
-  if type(exec.pictureState) ~= "function" then
-    return failContextField(exec, "attacker-active branches")
-  end
-  local state = exec.pictureState({ combatant = attacker.combatant, activation = attacker.activation })
-  if state ~= nil then
+  if active then
     exec.jump(instruction.branchTarget)
   elseif instruction.alternateTarget ~= nil then
     exec.jump(instruction.alternateTarget)
@@ -1079,8 +1065,29 @@ local function spawnRaw(exec, instruction, index, group)
     runtimeSelection = instruction.runtimeSelection,
     backgroundResourceSets = instruction.backgroundResourceSets,
   }
+  local createdSprites = type(exec.createdSpriteKeys) == "function" and exec.createdSpriteKeys() or nil
+  if type(createdSprites) == "table" and next(createdSprites) ~= nil then
+    args.createdSpriteKeys = createdSprites
+  end
   if instruction.taskKind == "battle-background-resource-load" then
     args.screenFlipArg = exec.getParam(7)
+  end
+  if
+    instruction.taskKind == "battle-background-resource-load"
+    or instruction.taskKind == "battle-presentation-resource-cleanup"
+  then
+    -- The native switch snapshots all ten script arguments at spawn
+    -- (NewSwitchWork): fade color, blend mode, scroll registers,
+    -- and both flip selectors read from the copy, never live scratch.
+    local snapshot = {}
+    for slot = 0, 9 do
+      snapshot[slot + 1] = exec.getParam(slot) or 0
+    end
+    args.switchParams = snapshot
+    args.switchFunc = instruction.switchFunc
+    args.switchFadeWait = instruction.switchFadeWait
+    args.restoreFadeWait = instruction.restoreFadeWait
+    args.paletteCycle = instruction.paletteCycle
   end
   local record = exec.spawn(instruction.taskKind, group, args)
   if record == nil then
@@ -1116,11 +1123,6 @@ local function handleStartVisualTask(exec, instruction, index)
   return spawnRaw(exec, instruction, index, "general")
 end
 Handlers["start-visual-task"] = handleStartVisualTask
-
-local function handleUpdateBattleVisual(exec, instruction, index)
-  return spawnRaw(exec, instruction, index, "raw")
-end
-Handlers["update-battle-visual"] = handleUpdateBattleVisual
 
 -- StartBattlerSpriteDraw roles (resolveSpriteEffectMode's semantic
 -- names) and the battler types their draw-priority switch reads
@@ -1586,7 +1588,9 @@ local function handleCreateConfiguredSprite(exec, instruction, index)
   if not loadScratchWords(exec, instruction.args, "configured sprite creations") then
     return "done"
   end
-  local record = exec.spawn(instruction.taskKind, "raw", {
+  -- The native sprite functions create counted tasks, so the spawn
+  -- joins the general group the interpreter-counter wait polls.
+  local record = exec.spawn(instruction.taskKind, "general", {
     taskContext = instruction.taskContext,
     parameters = instruction.parameters,
     resourceKeys = instruction.resourceKeys,
@@ -1732,7 +1736,11 @@ local function vanishActivations(exec, pictureSets)
       return true
     end
     seen[key] = true
-    identities[#identities + 1] = { combatant = identity.combatant, activation = identity.activation }
+    identities[#identities + 1] = {
+      combatant = identity.combatant,
+      activation = identity.activation,
+      semiInvulnerable = identity.semiInvulnerable == true or identity.hidden == true or nil,
+    }
     return true
   end
   local function addRecord(record)
@@ -1750,7 +1758,22 @@ local function vanishActivations(exec, pictureSets)
   local attackerPartner = VanishRoles.partner(topology, attacker, "attackerPartner")
   local across = VanishRoles.opposing(topology, attacker) or defenderRecord
   local acrossPartner = VanishRoles.partner(topology, across, "defenderPartner")
+  -- Partner sets collect zero pictures when the base side fields no
+  -- partner (the native doubles gate), so a write naming only partner
+  -- sets whose bases resolved completes empty instead of failing.
+  local pairOnly = #pictureSets >= 1
   for _, set in ipairs(pictureSets) do
+    if set == "active-battler-pair-when-enabled" then
+      if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+        pairOnly = false
+      end
+    elseif set == "opposing-battler-pair-when-enabled" then
+      if type(defenderRecord) ~= "table" or type(defenderRecord.combatant) ~= "number" then
+        pairOnly = false
+      end
+    else
+      pairOnly = false
+    end
     if set == "all-battler-positions" then
       if not add(exec.activationFor(0)) then
         exec.fail("vanished pictures need an attacker the packet does not carry")
@@ -1783,7 +1806,7 @@ local function vanishActivations(exec, pictureSets)
       return nil
     end
   end
-  if #identities == 0 then
+  if #identities == 0 and not pairOnly then
     exec.fail("vanished pictures resolve no battler activation")
     return nil
   end
@@ -1855,6 +1878,48 @@ local function handleCreatePokemonSprite(exec, instruction, index)
 end
 Handlers["create-pokemon-sprite"] = handleCreatePokemonSprite
 
+-- Whether the frozen topology marks this battler semi-invulnerable
+-- (mid-Fly, Dig, Dive, or Shadow Force): a reveal must not show it.
+---@param exec BattleAnimationExec player capability facade behind one occurrence
+---@param identity table<string, unknown> battler identity behind the write
+---@return boolean semiInvulnerable true while the battler is semi-invulnerable
+local function identitySemiInvulnerable(exec, identity)
+  if identity.semiInvulnerable == true or identity.hidden == true then
+    return true
+  end
+  local topology = exec.topology()
+  if type(topology) ~= "table" then
+    return false
+  end
+  local records = {}
+  for _, field in ipairs({ "attacker", "defender", "attackerPartner", "defenderPartner" }) do
+    if type(topology[field]) == "table" then
+      records[#records + 1] = topology[field]
+    end
+  end
+  if type(topology.targets) == "table" then
+    for _, target in ipairs(topology.targets) do
+      records[#records + 1] = target
+    end
+  end
+  if type(topology.sourceBattlers) == "table" then
+    for _, source in ipairs(topology.sourceBattlers) do
+      records[#records + 1] = source
+    end
+  end
+  for _, record in ipairs(records) do
+    if
+      type(record) == "table"
+      and record.combatant == identity.combatant
+      and (identity.activation == nil or record.activation == identity.activation)
+      and (record.semiInvulnerable == true or record.hidden == true)
+    then
+      return true
+    end
+  end
+  return false
+end
+
 local function handleSetPokemonPictureVanished(exec, instruction, index)
   if type(instruction.vanished) ~= "boolean" then
     exec.fail("vanished pictures carry a visibility flag")
@@ -1869,7 +1934,10 @@ local function handleSetPokemonPictureVanished(exec, instruction, index)
     return "done"
   end
   for _, identity in ipairs(identities) do
-    if not exec.writePicture(identity, { vanished = instruction.vanished }) then
+    if instruction.vanished == false and identitySemiInvulnerable(exec, identity) then
+      -- skipped: revealing a semi-invulnerable battler would show it
+      -- mid-flight; vanishing it stays allowed.
+    elseif not exec.writePicture(identity, { vanished = instruction.vanished }) then
       return "done"
     end
   end
@@ -2002,7 +2070,44 @@ local function handleSubmitPresentationLayout(exec, instruction, index)
   if identity == nil then
     return "done"
   end
-  if not exec.writePicture(identity, { layoutMode = values[1] }) then
+  local patch ---@type table<string, unknown>
+  if values[1] == 0 then
+    -- The other-mon layout loads the defender's mon into the
+    -- attacker picture in the attacker's facing; the staged
+    -- selector rides the frozen attacker binding.
+    local topology = exec.topology()
+    local attacker = type(topology) == "table" and topology.attacker or nil
+    local selector = type(attacker) == "table" and attacker.otherPortraitSelector or nil
+    if type(selector) ~= "string" or selector == "" then
+      exec.fail("other-mon layouts carry their staged portrait selector")
+      return "done"
+    end
+    patch = { portraitSelector = selector }
+  elseif values[1] == 2 then
+    -- The substitute layout loads the doll portrait for the
+    -- attacker's side: enemy side types are odd, player side types
+    -- even, matching the native battler-type enemy bit.
+    local topology = exec.topology()
+    local attacker = type(topology) == "table" and topology.attacker or nil
+    local sideType = type(attacker) == "table" and attacker.sideType or nil
+    local slot = type(attacker) == "table" and attacker.slot or nil
+    local back = nil ---@type boolean?
+    if type(sideType) == "number" then
+      back = sideType % 2 == 0
+    elseif slot == "solo-player" or slot == "player-side-slot-1" or slot == "player-side-slot-2" then
+      back = true
+    elseif slot == "solo-enemy" or slot == "enemy-side-slot-1" or slot == "enemy-side-slot-2" then
+      back = false
+    end
+    if back == nil then
+      exec.fail("substitute layouts name the attacker side")
+      return "done"
+    end
+    patch = { portraitSelector = MonCache.substituteDollSelector(back) }
+  else
+    patch = { layoutMode = values[1] }
+  end
+  if not exec.writePicture(identity, patch) then
     return "done"
   end
   exec.note({ op = "submit-presentation-layout", index = index })
@@ -2254,6 +2359,17 @@ end
 Handlers["load-sprite-animation"] = handleLoadSpriteAnimation
 
 local function handleCreateManagedSprite(exec, instruction, index)
+  local values = instruction.values --[[@as table<integer, integer>?]]
+  local slot = type(values) == "table" and values[2] or nil
+  if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 0 then
+    exec.fail("created sprites carry a sprite slot")
+    return "done"
+  end
+  if type(exec.recordCreatedSprite) == "function" then
+    if not exec.recordCreatedSprite(slot, instruction.resourceKeys) then
+      return "done"
+    end
+  end
   return stageResourceKeys(exec, instruction, index)
 end
 Handlers["create-managed-sprite"] = handleCreateManagedSprite

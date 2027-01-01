@@ -103,6 +103,7 @@ InputValue battle_effect_sources() {
     std::vector<InputValue> values;
     for (const char* name : {"BAS.ANIMATION_NARCS",
                              "BAS.BACKGROUND_MEMBER_ROWS",
+                             "BAS.BACKGROUND_PALETTE_CYCLE_MEMBERS",
                              "BAS.BATTLER_PICTURE_TARGETS",
                              "BAS.CONFIGURED_SPRITE_TASK_COUNT",
                              "BAS.DISPATCH_ENTRIES",
@@ -138,8 +139,6 @@ InputValue battle_effect_sources() {
                              "BAS.SPRITE_EFFECT_MODES",
                              "BAS.SUPPORTING_OVERLAYS",
                              "BAS.TRANSITION_NARC",
-                             "BAS.VISUAL_TASK_KINDS",
-                             "BAS.VISUAL_UPDATE_KINDS",
                              "BPS.FEEDBACK_DISPLAY_POLICY",
                              "BPS.MAIN_OBJ_PALETTE_BASE",
                              "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",
@@ -377,7 +376,6 @@ void battle_lowering_synthetic_tests() {
         labels.push_back(str("handler-" + std::to_string(opcode)));
     const Lit sources = rec({{"BAS.HANDLER_LABELS", literal_array(std::move(labels))},
                              {"BAS.SOURCE_INPUTS", literal_record({})},
-                             {"BAS.VISUAL_TASK_KINDS", literal_array({str("visual-task")})},
                              {"SNDSEQ.byId", literal_record({})}});
     const auto stream_of = [](const std::vector<std::uint32_t>& words) {
         std::vector<std::byte> bytes;
@@ -395,6 +393,24 @@ void battle_lowering_synthetic_tests() {
             PORTEMON_CHECK(operands.size() == 3U);
             resolved.value =
                 rec({{"resourceKeys", rec({{"particle", str("battle/particle/ex-resource")}})}});
+        } else if (role == "battle-background-palette-cycle") {
+            PORTEMON_CHECK(operands.size() == 1U);
+            const auto cycle_colors = [&rec](std::int64_t red) {
+                std::vector<Lit> colors;
+                for (std::uint32_t slot = 0; slot < 16U; ++slot)
+                    colors.push_back(rec({{"r", literal_number(red)},
+                                          {"g", literal_number(0)},
+                                          {"b", literal_number(0)}}));
+                return literal_array(std::move(colors));
+            };
+            resolved.value = rec({{"paletteCycle", literal_array({
+                                                       rec({{"offset", literal_number(4)},
+                                                            {"duration", literal_number(50)},
+                                                            {"colors", cycle_colors(40)}}),
+                                                       rec({{"offset", literal_number(0)},
+                                                            {"duration", literal_number(15)},
+                                                            {"colors", cycle_colors(80)}}),
+                                                   })}});
         } else if (role == "battle-background") {
             resolved.value =
                 rec({{"runtimeSelection", str("battle-background-screen-selection")},
@@ -411,6 +427,28 @@ void battle_lowering_synthetic_tests() {
     const auto field_of = [](const Lit& instruction, const char* name) {
         return fx::lit_string(fx::lit_get(instruction, name));
     };
+    // Opcode 1 falls through to its next word even when an earlier
+    // weather branch target points inside the preceding wait instruction.
+    {
+        auto program = fx::lower_stream(
+            sources, "synthetic", stream_of({70U, 6U, 10U, 9U, 8U, 7U, 2U, 0U, 9U, 1U, 0U, 7U, 4U}),
+            resolver);
+        PORTEMON_CHECK(program);
+        if (program) {
+            const auto& instructions = program.value().instructions;
+            std::size_t waiting = instructions.size();
+            for (std::size_t index = 0; index < instructions.size(); ++index) {
+                if (field_of(instructions[index], "op") ==
+                    std::optional<std::string>("wait-interpreter-counter"))
+                    waiting = index;
+            }
+            PORTEMON_CHECK(waiting != instructions.size());
+            if (waiting != instructions.size())
+                PORTEMON_CHECK(waiting + 1U < instructions.size() &&
+                               field_of(instructions[waiting + 1U], "op") ==
+                                   std::optional<std::string>("interpreter-wait"));
+        }
+    }
     // Opcode 23 lowers to set-effect-pan carrying one signed pan value.
     {
         auto program = fx::lower_stream(sources, "synthetic", stream_of({23U, 0x80U}), resolver);
@@ -451,6 +489,8 @@ void battle_lowering_synthetic_tests() {
                            std::optional<std::string>("start-visual-task"));
             PORTEMON_CHECK(field_of(instruction, "taskKind") ==
                            std::optional<std::string>("battle-background-resource-load"));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFunc")) ==
+                           std::optional<std::int64_t>(0));
             const Lit* sets = fx::lit_get(instruction, "backgroundResourceSets");
             PORTEMON_CHECK(sets != nullptr);
             if (sets != nullptr) {
@@ -462,6 +502,84 @@ void battle_lowering_synthetic_tests() {
                                        std::optional<std::string>("character"));
                 }
             }
+        }
+    }
+    // Opcodes 16/18 emit the switch func (restore adds three) with
+    // the flag word, and opcode 86 lowers to the same switch record
+    // with its fade-wait adjustment instead of a visual update.
+    {
+        auto faded = fx::lower_stream(sources, "synthetic",
+                                      stream_of({16U, 26U, 1U | (128U << 16U)}), resolver);
+        PORTEMON_CHECK(faded);
+        if (faded && faded.value().instructions.size() == 1U) {
+            const Lit& instruction = faded.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "taskKind") ==
+                           std::optional<std::string>("battle-background-resource-load"));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFunc")) ==
+                           std::optional<std::int64_t>(1));
+            const Lit* values = fx::lit_get(instruction, "values");
+            PORTEMON_CHECK(
+                values != nullptr &&
+                fx::lit_int(fx::lit_idx(*values, 1)) == std::optional<std::int64_t>(26) &&
+                fx::lit_int(fx::lit_idx(*values, 2)) == std::optional<std::int64_t>(128));
+            const Lit* cycle = fx::lit_get(instruction, "paletteCycle");
+            PORTEMON_CHECK(cycle != nullptr && fx::lit_array_size(*cycle) == 2U);
+            if (cycle != nullptr) {
+                const Lit* first = fx::lit_idx(*cycle, 1);
+                PORTEMON_CHECK(first != nullptr &&
+                               fx::lit_int(fx::lit_get(*first, "offset")) ==
+                                   std::optional<std::int64_t>(4) &&
+                               fx::lit_int(fx::lit_get(*first, "duration")) ==
+                                   std::optional<std::int64_t>(50));
+                const Lit* colors = fx::lit_get(*first, "colors");
+                PORTEMON_CHECK(colors != nullptr && fx::lit_array_size(*colors) == 16U);
+            }
+        }
+        auto restored = fx::lower_stream(sources, "synthetic", stream_of({18U, 9U, 1U}), resolver);
+        PORTEMON_CHECK(restored);
+        if (restored && restored.value().instructions.size() == 1U) {
+            const Lit& instruction = restored.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "taskKind") ==
+                           std::optional<std::string>("battle-presentation-resource-cleanup"));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFunc")) ==
+                           std::optional<std::int64_t>(4));
+            PORTEMON_CHECK(fx::lit_get(instruction, "paletteCycle") == nullptr);
+        }
+        auto zap = fx::lower_stream(sources, "synthetic", stream_of({86U, 26U, 1U, 1U}), resolver);
+        PORTEMON_CHECK(zap);
+        if (zap && zap.value().instructions.size() == 1U) {
+            const Lit& instruction = zap.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "op") ==
+                           std::optional<std::string>("start-visual-task"));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFunc")) ==
+                           std::optional<std::int64_t>(1));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFadeWait")) ==
+                           std::optional<std::int64_t>(0));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "restoreFadeWait")) ==
+                           std::optional<std::int64_t>(0));
+            PORTEMON_CHECK(fx::lit_get(instruction, "paletteCycle") == nullptr);
+        }
+        auto superpower =
+            fx::lower_stream(sources, "synthetic", stream_of({86U, 3U, 0x800001U, 3U}), resolver);
+        PORTEMON_CHECK(superpower);
+        if (superpower && superpower.value().instructions.size() == 1U) {
+            const Lit& instruction = superpower.value().instructions.front();
+            const Lit* values = fx::lit_get(instruction, "values");
+            PORTEMON_CHECK(values != nullptr &&
+                           fx::lit_int(fx::lit_idx(*values, 1)) == std::optional<std::int64_t>(3) &&
+                           fx::lit_int(fx::lit_idx(*values, 2)) ==
+                               std::optional<std::int64_t>(128));
+            PORTEMON_CHECK(fx::lit_get(instruction, "paletteCycle") != nullptr);
+        }
+        auto waits = fx::lower_stream(sources, "synthetic",
+                                      stream_of({86U, 26U, 1U, 1U | (200U << 16U)}), resolver);
+        PORTEMON_CHECK(waits);
+        if (waits && waits.value().instructions.size() == 1U) {
+            const Lit& instruction = waits.value().instructions.front();
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "switchFadeWait")) ==
+                           std::optional<std::int64_t>(-56));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "restoreFadeWait")) ==
+                           std::optional<std::int64_t>(0));
         }
     }
     // Callback selector 65 without its offset/duration operands fails

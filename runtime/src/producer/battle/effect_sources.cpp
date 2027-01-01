@@ -368,16 +368,6 @@ bool is_tile_plane_slot(const std::string& role, const std::string& slot) {
            slot.compare(14U, 4U, "Char") == 0;
 }
 
-std::optional<std::string> resolve_task_kind(const Literal& sources, std::int64_t selector) {
-    const Literal* kinds = source_table(sources, "BAS.VISUAL_TASK_KINDS");
-    return lit_string(kinds != nullptr ? lit_idx(*kinds, selector) : nullptr);
-}
-
-std::optional<std::string> resolve_update_kind(const Literal& sources, std::int64_t selector) {
-    const Literal* kinds = source_table(sources, "BAS.VISUAL_UPDATE_KINDS");
-    return lit_string(kinds != nullptr ? lit_idx(*kinds, selector) : nullptr);
-}
-
 std::string resolve_sprite_effect_mode(const Literal& sources, std::uint32_t selector) {
     const Literal* modes = source_table(sources, "BAS.SPRITE_EFFECT_MODES");
     auto mode = lit_string(modes != nullptr ? lit_idx(*modes, selector) : nullptr);

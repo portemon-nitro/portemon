@@ -21,7 +21,26 @@ local KEYS = {
 local ATTACKER = { combatant = 1, activation = 1 }
 local DEFENDER = { combatant = 3, activation = 3 }
 
-local function occurrenceContext()
+local function occurrenceContext(attackerSideType, options)
+  options = options or {}
+  local attackerRecord = {
+    combatant = 1,
+    activation = 1,
+    slot = options.attackerSlot or (attackerSideType == 1 and "solo-enemy" or "solo-player"),
+    sideType = attackerSideType or 0,
+    pictureY = 120,
+    pictureHeight = 8,
+    shadowHeight = 4,
+  }
+  local defenderRecord = {
+    combatant = 3,
+    activation = 3,
+    slot = options.defenderSlot or "solo-enemy",
+    sideType = options.defenderSideType ~= nil and options.defenderSideType or 1,
+    pictureY = options.defenderPictureY or 58,
+    pictureHeight = 8,
+    shadowHeight = 4,
+  }
   return {
     launchId = "configured-sprite-probe",
     packetId = 1,
@@ -33,8 +52,9 @@ local function occurrenceContext()
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
+      attacker = attackerRecord,
+      targets = { defenderRecord },
+      sourceBattlers = options.sourceBattlers or { attackerRecord, defenderRecord },
     },
     event = { sequence = 1, actionId = 1, hitIndex = 1, effectKey = "configured-sprite-probe" },
   }
@@ -70,10 +90,11 @@ local function servicesWith(options)
     return true
   end
   local scene = BattleScene.new()
-  scene:observe({
+  local observed = options.observed or {
     { combatant = 1, activation = 1, visible = true },
     { combatant = 3, activation = 3, visible = true },
-  })
+  }
+  scene:observe(observed)
   return { scene = scene, audio = {}, resources = resources }, scene, journal
 end
 
@@ -83,7 +104,7 @@ local function spawn(kind, parameters, options)
     taskContext = "battle-sprite",
     parameters = parameters or {},
     resourceKeys = KEYS,
-  }, occurrenceContext(), services))
+  }, occurrenceContext(options and options.attackerSideType, options), services))
   return task, scene, journal
 end
 
@@ -115,13 +136,33 @@ function T.sprite_orbit_walks_the_pinned_step_table_then_swings()
   Assert.notNil(first, "the orbit sprite publishes on its first tick")
   Assert.equal(first.centerX, 192 + 5 + 4, "the first authored step moves five pixels right")
   Assert.equal(first.centerY, 48 + 12 + 4, "the orbit starts twelve pixels below the defender")
-  step(task, 41)
+  Assert.equal(first.oamPriority, 1, "the orbit crosses in front until the authored back-pass step")
+  step(task, 9)
+  Assert.equal(picturesFor(scene, 1)[1].oamPriority, 1, "the orbit keeps the front priority through tick ten")
+  step(task)
+  Assert.equal(picturesFor(scene, 1)[1].oamPriority, 3, "the zero step sends the orbit behind the picture")
+  step(task, 20)
+  Assert.equal(picturesFor(scene, 1)[1].oamPriority, 3, "the orbit stays behind through tick thirty-one")
+  step(task)
+  Assert.equal(picturesFor(scene, 1)[1].oamPriority, 1, "the second zero step returns the orbit to the front")
+  step(task, 10)
   local settled = picturesFor(scene, 1)[1]
   Assert.equal(settled.centerX, 192 + 4, "the full step table returns the sprite to the defender column")
-  step(task, 2)
-  local swinging = picturesFor(scene, 1)[1]
-  Assert.notNil(swinging.rotationZ, "the swing begins its affine rotation")
-  Assert.isTrue(swinging.rotationZ > 0, "the first swing angle is positive")
+  local wrapped = {}
+  for _ = 1, 24 do
+    step(task)
+    local current = picturesFor(scene, 1)[1]
+    if current ~= nil and current.rotationZ ~= nil then
+      wrapped[#wrapped + 1] = current.rotationZ
+    end
+  end
+  local sawNegativeSwing = false
+  for _, angle in ipairs(wrapped) do
+    if angle == 63716 or angle == 61896 then
+      sawNegativeSwing = true
+    end
+  end
+  Assert.isTrue(sawNegativeSwing, "the negative swing publishes wrapped 16-bit angles, never a clamped zero")
   task:dispose()
 end
 
@@ -144,25 +185,113 @@ function T.sprite_throw_arc_follows_the_compiled_path_and_rotation()
   task:dispose()
 end
 
-function T.sprite_crossing_scales_the_defender_picture_through_three_rounds()
+function T.sprite_crossing_scales_the_attacker_picture_through_three_rounds()
   local task, scene = spawn("sprite-crossing", { spriteCount = 2 })
   step(task, 9)
-  local picture = scene:pictureState(DEFENDER)
-  Assert.notNil(picture, "the crossing body scales the defender picture")
+  local picture = scene:pictureState(ATTACKER)
+  Assert.notNil(picture, "the crossing body scales the attacker picture")
   Assert.equal(picture.affineHeight, 179, "the first scale round ends at the authored 70/100 height")
-  step(task, 120)
+  Assert.equal(picture.affineWidth, 256, "the crossing squash leaves the attacker width alone")
+  Assert.equal(picture.pictureYOffset, 9, "the squashed attacker picture stays bottom aligned")
+  local defenderPicture = scene:pictureState(DEFENDER)
+  Assert.isTrue(
+    defenderPicture == nil or defenderPicture.affineHeight == nil,
+    "the crossing squash never patches the defender"
+  )
+  Assert.equal(#views(scene), 0, "the crossing copies stay hidden through the scale rounds")
+  step(task, 38)
+  Assert.equal(#views(scene), 0, "the crossing copies stay hidden while lowering into view")
+  step(task)
+  local arriving = views(scene)
+  Assert.equal(#arriving, 2, "both crossing copies arrive on the fade-in tick")
+  Assert.equal(arriving[1].picture.alpha, 1, "translucent copies publish full alpha; the blend registers carry the fade")
+  step(task)
+  local landed = picturesFor(scene, 1)[1]
+  Assert.notNil(landed, "the first crossing copy draws after the fade-in")
+  Assert.equal(landed.alpha, 1, "the first crossing copy lands fully opaque")
+  Assert.equal(landed.centerX, 104, "the first crossing copy lands on its lowered column")
+  Assert.equal(landed.centerY, 110, "the first crossing copy lands on its lowered row")
+  Assert.equal(landed.oamPriority, 2, "the lowered copy below the midline and left of center passes behind the picture")
+  Assert.equal(picturesFor(scene, 2)[1].oamPriority, 1, "the copy right of center keeps the front priority")
+  step(task, 80)
   Assert.equal(task:status(), "complete", "the five crossing rounds retire on their own boundary")
   Assert.equal(#views(scene), 0, "completion releases both copies")
   task:dispose()
 end
 
+function T.sprite_throw_arc_to_an_ally_keeps_the_signed_endpoint_and_flips_only_rotation()
+  local task, scene = spawn("sprite-throw-arc", {
+    offsetX = -15,
+    offsetY = -5,
+    durationTicks = 10,
+    arcHeight = 10,
+  }, {
+    attackerSlot = "player-side-slot-2",
+    defenderSlot = "player-side-slot-1",
+    defenderSideType = 0,
+    defenderPictureY = 112,
+  })
+  step(task)
+  local first = picturesFor(scene, 1)[1]
+  Assert.notNil(first, "the ally throw publishes after the setup step")
+  Assert.equal(first.rotationZ, 48424, "the ally throw rotates through the flipped negative branch")
+  local last = first
+  for _ = 1, 20 do
+    step(task)
+    local current = picturesFor(scene, 1)[1]
+    if current ~= nil then
+      last = current
+    end
+    if task:status() == "complete" then
+      break
+    end
+  end
+  Assert.equal(last.centerX, 26, "the ally throw path ends at the signed offset endpoint")
+  Assert.equal(last.centerY, 99, "the ally throw path keeps the signed vertical endpoint")
+  task:dispose()
+end
+
+function T.sprite_throw_arc_from_an_enemy_rotates_through_negative_angles()
+  local task, scene = spawn("sprite-throw-arc", {
+    offsetX = 10,
+    offsetY = 20,
+    durationTicks = 10,
+    arcHeight = 10,
+  }, { attackerSideType = 1 })
+  step(task)
+  local first = picturesFor(scene, 1)[1]
+  Assert.notNil(first, "the enemy throw publishes after the setup step")
+  Assert.equal(first.rotationZ, 48424, "the first enemy rotation step wraps -17112 into the 16-bit angle word")
+  task:dispose()
+end
+
+function T.sprite_arc_publishes_behind_the_pictures()
+  local task, scene = spawn("sprite-arc")
+  step(task)
+  local first = picturesFor(scene, 1)[1]
+  Assert.notNil(first, "the arc sprite publishes on its first tick")
+  Assert.equal(first.oamPriority, 3, "the arc sprite sits behind the battler pictures")
+  task:dispose()
+end
+
 function T.sprite_grow_rock_shrink_grows_rocks_and_shrinks()
   local task, scene = spawn("sprite-grow-rock-shrink")
-  step(task)
-  local tiny = picturesFor(scene, 1)[1]
-  Assert.notNil(tiny, "the grown sprite publishes from its first tick")
-  Assert.isTrue(tiny.scaleX < 0.3, "the served scale starts near one tenth")
-  step(task, 7)
+  local growCenters = {
+    { 95, 122 },
+    { 97, 121 },
+    { 99, 121 },
+    { 101, 120 },
+    { 103, 119 },
+    { 104, 118 },
+    { 106, 117 },
+    { 108, 116 },
+  }
+  for tick = 1, 8 do
+    step(task)
+    local grown = picturesFor(scene, 1)[1]
+    Assert.equal(grown.centerX, growCenters[tick][1], "the grow pivot stays fixed in X on tick " .. tick)
+    Assert.equal(grown.centerY, growCenters[tick][2], "the grow pivot stays fixed in Y on tick " .. tick)
+  end
   local grown = picturesFor(scene, 1)[1]
   Assert.isTrue(grown.scaleX > 0.9, "eight ticks grow the sprite to its authored 1/1 scale")
   step(task, 2)
@@ -179,15 +308,31 @@ function T.sprite_stack_on_defender_shows_one_copy_every_four_ticks()
   Assert.equal(#views(scene), 0, "the stack waits four ticks before its first copy")
   step(task)
   Assert.isTrue(#picturesFor(scene, 1) > 0, "the first copy appears on tick five")
+  Assert.equal(
+    picturesFor(scene, 1)[1].centerY,
+    58 + 16 + 4,
+    "the first copy starts sixteen pixels below the defender picture row"
+  )
   step(task, 4)
   Assert.isTrue(#picturesFor(scene, 2) > 0, "the second copy appears four ticks later")
   step(task, 4)
   Assert.isTrue(#picturesFor(scene, 3) > 0, "the third copy appears four ticks later")
   step(task, 4)
   Assert.isTrue(#picturesFor(scene, 4) > 0, "the fourth copy appears four ticks later")
-  step(task, 10)
+  local shakeOffsets = {}
+  for _ = 1, 10 do
+    step(task)
+    local shaken = scene:pictureState(DEFENDER)
+    if shaken ~= nil and shaken.pictureXOffset ~= nil then
+      shakeOffsets[#shakeOffsets + 1] = shaken.pictureXOffset
+    end
+  end
   local picture = scene:pictureState(DEFENDER)
   Assert.notNil(picture, "the stack shakes the defender picture")
+  Assert.equal(shakeOffsets[1], 4, "the stack shake starts four pixels right")
+  Assert.equal(shakeOffsets[2], 0, "the stack shake swings back through center")
+  Assert.equal(shakeOffsets[3], -4, "the stack shake swings four pixels left")
+  Assert.equal(shakeOffsets[4], 0, "the stack shake settles on center")
   task:dispose()
 end
 
@@ -195,8 +340,13 @@ function T.sprite_blink_scale_fade_blinks_then_hides_behind_the_scale()
   local task, scene = spawn("sprite-blink-scale-fade", { spriteCount = 3 })
   step(task, 8)
   Assert.equal(#views(scene), 0, "before its authored timing the first copy stays hidden")
+  local openingBlend = scene:blendCoefficients()
+  Assert.notNil(openingBlend, "the blinking copies carry the shared blend from the start")
+  Assert.equal(openingBlend.blendCoefficientA, 15, "the blinking copies peak at fifteen sixteenths, not full strength")
   step(task)
   Assert.isTrue(#picturesFor(scene, 1) > 0, "the authored blink timing reveals the first copy")
+  local revealed = picturesFor(scene, 1)[1]
+  Assert.equal(revealed.drawPriority, 100, "copies without an authored draw priority keep the shared default")
   step(task, 46)
   local scaling = picturesFor(scene, 1)[1]
   Assert.notNil(scaling, "the scale phase still draws the copies")
@@ -204,9 +354,26 @@ function T.sprite_blink_scale_fade_blinks_then_hides_behind_the_scale()
   task:dispose()
 end
 
+function T.sprite_blink_scale_fade_anchors_on_the_solo_defender_spot_in_doubles()
+  local task, scene = spawn("sprite-blink-scale-fade", { spriteCount = 3 }, {
+    defenderSlot = "enemy-side-slot-1",
+  })
+  step(task, 9)
+  local first = picturesFor(scene, 1)[1]
+  Assert.notNil(first, "the first copy reveals in doubles")
+  Assert.equal(first.centerX, 192 + 4, "the copies anchor on the solo enemy column in doubles")
+  Assert.equal(first.centerY, 80 + 4, "the copies anchor on the solo enemy row plus their offset")
+  task:dispose()
+end
+
 function T.sprite_zigzag_flash_walks_legs_and_flashes_the_pictures()
   local task, scene = spawn("sprite-zigzag-flash")
-  step(task, 24)
+  step(task)
+  local openingBlend = scene:blendCoefficients()
+  Assert.notNil(openingBlend, "the zigzag sprite blends additively from its first tick")
+  Assert.equal(openingBlend.blendCoefficientA, 16, "the zigzag sprite opens at full additive strength")
+  Assert.equal(openingBlend.blendCoefficientB, 16, "the zigzag sprite opens over a full-strength background")
+  step(task, 23)
   local moved = picturesFor(scene, 1)[1]
   Assert.notNil(moved, "the flash sprite publishes while its legs run")
   Assert.isTrue(moved.centerX > 192 - 40, "the first legs travel right")
@@ -218,6 +385,35 @@ function T.sprite_zigzag_flash_walks_legs_and_flashes_the_pictures()
   Assert.notNil(fade, "the battlefield palette flashes with the sprite")
   step(task, 60)
   Assert.equal(task:status(), "complete", "the zigzag flash retires after its blink")
+  task:dispose()
+end
+
+function T.sprite_zigzag_flash_paints_every_battler_picture_in_doubles()
+  local records = {
+    { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 0, pictureY = 112, pictureHeight = 8, shadowHeight = 4 },
+    { combatant = 2, activation = 2, slot = "player-side-slot-2", sideType = 0, pictureY = 120, pictureHeight = 8, shadowHeight = 4 },
+    { combatant = 3, activation = 3, slot = "enemy-side-slot-1", sideType = 1, pictureY = 50, pictureHeight = 8, shadowHeight = 4 },
+    { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 1, pictureY = 42, pictureHeight = 8, shadowHeight = 4 },
+  }
+  local task, scene = spawn("sprite-zigzag-flash", nil, {
+    attackerSlot = "player-side-slot-1",
+    defenderSlot = "enemy-side-slot-1",
+    defenderSideType = 1,
+    defenderPictureY = 50,
+    sourceBattlers = records,
+    observed = {
+      { combatant = 1, activation = 1, visible = true },
+      { combatant = 2, activation = 2, visible = true },
+      { combatant = 3, activation = 3, visible = true },
+      { combatant = 4, activation = 4, visible = true },
+    },
+  })
+  step(task, 80)
+  for combatant = 1, 4 do
+    local picture = scene:pictureState({ combatant = combatant, activation = combatant })
+    Assert.notNil(picture, "battler " .. combatant .. " carries the flash picture fade")
+    Assert.notNil(picture.paletteFade, "battler " .. combatant .. " flashes with the sprite")
+  end
   task:dispose()
 end
 
@@ -259,6 +455,7 @@ function T.sprite_orbit_attacker_bobbing_moves_the_authored_y_frequency()
   local bobbingPicture = picturesFor(bobbingScene, 1)[1]
   Assert.notNil(plainPicture, "the plain orbit publishes")
   Assert.notNil(bobbingPicture, "the bobbing orbit publishes")
+  Assert.equal(plainPicture.oamPriority, 2, "the first orbiting copy starts behind the attacker")
   local plainY = plainPicture.centerY
   local bobbingY = bobbingPicture.centerY
   step(plain)
@@ -278,6 +475,18 @@ function T.sprite_trail_to_defender_parks_eight_copies_and_hides_at_its_boundary
   Assert.notNil(last, "the eighth trail copy publishes")
   Assert.isTrue(first.centerX > 64 and first.centerX < last.centerX, "trail copies keep their authored path order")
   Assert.isTrue(first.centerY > last.centerY, "the trail descends toward the defender row")
+  for index = 1, 8 do
+    Assert.equal(
+      picturesFor(scene, index)[1].oamPriority,
+      index <= 4 and 3 or 1,
+      "trail copy " .. index .. " keeps its authored layer for a player attacker"
+    )
+    Assert.equal(
+      picturesFor(scene, index)[1].drawPriority,
+      9 - index,
+      "trail copy " .. index .. " draws behind the copies released after it"
+    )
+  end
   step(task, 160)
   Assert.equal(task:status(), "complete", "the trail retires when all copies pass their authored lifetime")
   Assert.equal(#views(scene), 0, "completion releases every trail copy")
@@ -372,6 +581,20 @@ function T.sprite_shrink_attacker_into_leaves_the_attacker_vanished()
   task:dispose()
 end
 
+function T.sprite_rise_stretch_blends_additively_then_fades_the_blend()
+  local task, scene = spawn("sprite-rise-stretch")
+  step(task)
+  local openingBlend = scene:blendCoefficients()
+  Assert.notNil(openingBlend, "the rising sprite blends additively from its first tick")
+  Assert.equal(openingBlend.blendCoefficientA, 16, "the rising sprite opens at full additive strength")
+  Assert.equal(openingBlend.blendCoefficientB, 16, "the rising sprite opens over a full-strength background")
+  step(task, 33)
+  local fading = scene:blendCoefficients()
+  Assert.equal(fading.blendCoefficientA, 14, "the fade steps down from fourteen")
+  Assert.equal(fading.blendCoefficientB, 14, "the fade steps the background up from fourteen")
+  task:dispose()
+end
+
 function T.sprite_rising_shrink_launches_the_second_copy_after_nine_ticks()
   local task, scene = spawn("sprite-rising-shrink")
   step(task)
@@ -406,10 +629,25 @@ function T.sprite_pops_grows_and_shrinks_beside_the_defender_picture()
   local first = picturesFor(scene, 1)[1]
   Assert.notNil(first, "the first pop publishes")
   Assert.equal(first.centerX, 192 + 24 + 4, "the first pop sits the authored side offset away")
-  Assert.equal(first.centerY, 48 - 16 + 4, "the first pop sits the authored height above")
+  Assert.equal(first.centerY, 58 - 16 + 4, "the first pop sits the authored height above the defender picture")
+  Assert.equal(first.scaleX, 1, "the first pop opens at unit scale")
   step(task, 4)
   local grown = picturesFor(scene, 1)[1]
   Assert.isTrue(grown.scaleX > 1.2, "four ticks grow the pop toward fourteen tenths")
+  local second = nil
+  local hiddenSeen = false
+  for _ = 1, 30 do
+    step(task)
+    local current = picturesFor(scene, 1)[1]
+    if current == nil then
+      hiddenSeen = true
+    elseif hiddenSeen then
+      second = current
+      break
+    end
+  end
+  Assert.notNil(second, "the second pop publishes after the authored delay")
+  Assert.isTrue(second.scaleX > 1.19 and second.scaleX < 1.21, "the second pop opens at the leftover scale, not a reset")
   task:dispose()
 end
 
@@ -425,6 +663,30 @@ function T.sprite_arc_throws_the_sprite_from_offscreen_and_fades_it()
   local travelled = picturesFor(scene, 1)[1]
   Assert.isTrue(travelled.centerX > startX, "the arc travels to the right")
   Assert.isTrue(travelled.centerY < 100, "the 64-pixel sine arc bulges the sprite far above the straight line")
+  local fadeCoefficients = {}
+  for _ = 1, 200 do
+    step(task)
+    local blend = scene:blendCoefficients()
+    if blend ~= nil then
+      fadeCoefficients[#fadeCoefficients + 1] = blend.blendCoefficientA
+    end
+    if task:status() == "complete" then
+      break
+    end
+  end
+  local fadeStart = nil
+  for index, coefficient in ipairs(fadeCoefficients) do
+    if coefficient == 15 then
+      fadeStart = index
+      break
+    end
+  end
+  Assert.notNil(fadeStart, "the arc fade begins after its authored animation")
+  Assert.deepEqual(
+    { fadeCoefficients[fadeStart], fadeCoefficients[fadeStart + 1], fadeCoefficients[fadeStart + 2] },
+    { 15, 14, 13 },
+    "the arc sprite fades one blend step per tick"
+  )
   step(task, 200)
   Assert.equal(task:status(), "complete", "the arc retires after its animation and fade")
   task:dispose()
@@ -466,8 +728,41 @@ function T.sprite_fan_around_attacker_places_six_copies_on_the_authored_fan()
   local first = picturesFor(scene, 1)[1]
   Assert.notNil(first, "the first fan copy publishes on its start tick")
   Assert.equal(first.centerX, 64 + 48 - 4, "the first copy sits forty-eight pixels right of the attacker, flipped")
-  Assert.equal(first.centerY, 112 + 4, "the first copy stays on the attacker row")
-  step(task)
+  Assert.equal(first.centerY, 120 + 4, "the first copy stays on the attacker picture row")
+  local pulseOffsets = {}
+  local lastHeight = nil
+  for _ = 1, 8 do
+    step(task)
+    local pulsed = scene:pictureState(ATTACKER)
+    if pulsed ~= nil and pulsed.affineHeight ~= lastHeight then
+      lastHeight = pulsed.affineHeight
+      pulseOffsets[#pulseOffsets + 1] = pulsed.pictureYOffset
+    end
+  end
+  Assert.equal(#pulseOffsets, 6, "the fan pulse writes six moving rows per pulse")
+  Assert.equal(pulseOffsets[1], 3, "the widening fan pulse lifts the picture")
+  Assert.equal(pulseOffsets[2], 6, "the widening fan pulse peaks")
+  Assert.equal(pulseOffsets[3], -4, "the stretching fan pulse drops back")
+  Assert.equal(pulseOffsets[4], -16, "the stretched fan pulse bottom aligns")
+  Assert.equal(pulseOffsets[5], -8, "the restoring fan pulse settles")
+  Assert.equal(pulseOffsets[6], 0, "the fan pulse restores the picture row")
+  local fanViews = {}
+  for _ = 1, 300 do
+    step(task)
+    for _, index in ipairs({ 3, 5 }) do
+      local copy = picturesFor(scene, index)[1]
+      if copy ~= nil and fanViews[index] == nil then
+        fanViews[index] = { x = copy.centerX, y = copy.centerY }
+      end
+    end
+    if fanViews[3] ~= nil and fanViews[5] ~= nil then
+      break
+    end
+  end
+  Assert.equal(fanViews[3].x, 64 + 41 - 4, "the third copy truncates the fan cosine")
+  Assert.equal(fanViews[3].y, 120 - 23 + 4, "the third copy truncates the fan sine")
+  Assert.equal(fanViews[5].x, 64 + 24 - 4, "the fifth copy truncates the fan cosine")
+  Assert.equal(fanViews[5].y, 120 - 41 + 4, "the fifth copy truncates the fan sine")
   local picture = scene:pictureState(ATTACKER)
   Assert.notNil(picture, "the fan pulses the attacker picture")
   step(task, 600)
@@ -477,17 +772,35 @@ end
 
 function T.sprite_pulse_brightness_pulses_the_scale_then_flashes_the_screen()
   local task, scene = spawn("sprite-pulse-brightness")
-  step(task, 3)
-  local pulsed = picturesFor(scene, 1)[1]
+  local coefficients = {}
+  local pulsed = nil
+  for tick = 1, 103 do
+    step(task)
+    if tick == 3 then
+      pulsed = picturesFor(scene, 1)[1]
+    end
+    local frame = scene:animationFrame().main.compositor.brightness
+    coefficients[tick] = frame ~= nil and frame.coefficient or -1
+  end
+  local rampStart = nil
+  for tick = 60, 103 do
+    if coefficients[tick] == 2 and coefficients[tick - 1] ~= 2 then
+      rampStart = tick
+      break
+    end
+  end
+  Assert.notNil(rampStart, "the brightness ramp rises after the pulse rounds")
+  local ramp = {}
+  for offset = 0, 15 do
+    ramp[#ramp + 1] = coefficients[rampStart + offset]
+  end
+  Assert.deepEqual(
+    ramp,
+    { 2, 4, 6, 8, 10, 12, 14, 16, 14, 12, 10, 8, 6, 4, 2, 0 },
+    "the brightness ramp climbs eight steps and falls eight steps with no held peak"
+  )
   Assert.notNil(pulsed, "the brightness sprite publishes during its pulse rounds")
   Assert.isTrue(pulsed.scaleX > 1 and pulsed.scaleX < 1.6, "the pulse grows the sprite toward its authored scale")
-  step(task, 100)
-  local brightness = scene:animationFrame().main.compositor.brightness
-  Assert.notNil(brightness, "the pulse ends with a screen-brightness transition")
-  Assert.isTrue(
-    brightness.mode == "up" or brightness.mode == "down",
-    "the brightness transition keeps its native direction"
-  )
   step(task, 300)
   Assert.equal(task:status(), "complete", "the brightness flash retires after its fade")
   task:dispose()
@@ -497,17 +810,63 @@ function T.sprite_flash_around_attacker_publishes_four_copies_and_palette_flashe
   local task, scene = spawn("sprite-flash-around-attacker")
   step(task)
   Assert.equal(#views(scene), 4, "four copies flash around the attacker")
-  step(task, 52)
-  local flashing = false
-  for _, view in ipairs(views(scene)) do
-    if type(view.picture.paletteFade) == "table" and view.picture.paletteFade.intensity > 0 then
-      flashing = true
-    end
+  local playerPriorities = {}
+  for index = 1, 4 do
+    playerPriorities[index] = picturesFor(scene, index)[1].drawPriority
   end
-  Assert.isTrue(flashing, "the authored palette blends flash the copies")
+  Assert.deepEqual(playerPriorities, { 10, 18, 10, 18 }, "player-side copies 1 and 3 draw in front")
+  local intensities = {}
+  for tick = 2, 70 do
+    step(task)
+    local view = picturesFor(scene, 1)[1]
+    local fade = view ~= nil and view.paletteFade or nil
+    intensities[tick] = type(fade) == "table" and fade.intensity or 0
+  end
+  Assert.equal(intensities[53] > 0, true, "the authored palette blends flash the copies")
+  Assert.deepEqual(
+    { intensities[58], intensities[59], intensities[60], intensities[61], intensities[68] },
+    { 14, 14, 14, 14, 0 },
+    "the flash holds its peak across the blend hand-off"
+  )
   step(task, 80)
   Assert.equal(task:status(), "complete", "the flashing copies retire after their blend fade")
   task:dispose()
+
+  local enemyTask, enemyScene = spawn("sprite-flash-around-attacker", nil, { attackerSideType = 1 })
+  step(enemyTask)
+  local enemyPriorities = {}
+  for index = 1, 4 do
+    enemyPriorities[index] = picturesFor(enemyScene, index)[1].drawPriority
+  end
+  Assert.deepEqual(enemyPriorities, { 18, 10, 18, 10 }, "enemy-side copies 2 and 4 draw in front")
+  enemyTask:dispose()
+end
+
+function T.sprite_orbit_trail_blends_the_main_sprite_and_trails()
+  local task, scene = spawn("sprite-orbit-trail")
+  step(task, 2)
+  local opening = scene:blendCoefficients()
+  Assert.notNil(opening, "the orbiting sprite fades in through the blend registers")
+  Assert.equal(opening.blendCoefficientA, 1, "the first fade step puts one part sprite over the background")
+  Assert.equal(opening.blendCoefficientB, 16, "the first fade step keeps the background at full strength")
+  step(task, 31)
+  local reset = scene:blendCoefficients()
+  Assert.equal(reset.blendCoefficientA, 16, "the orbit opens both blend channels fully")
+  Assert.equal(reset.blendCoefficientB, 16, "the orbit trails blend additively over the background")
+  local main = picturesFor(scene, 1)[1]
+  Assert.notNil(main, "the main orbiting sprite publishes")
+  Assert.equal(main.oamMode, "normal", "the main orbiting sprite draws opaque during the orbit")
+  step(task, 10)
+  local trail = picturesFor(scene, 2)[1]
+  Assert.notNil(trail, "the first trail copy publishes during the orbit")
+  Assert.equal(trail.oamMode, "translucent", "the trail copy draws translucent so the blend adds it")
+  task:dispose()
+end
+
+function T.sprite_orbit_angle_step_truncates_toward_zero()
+  local Support = require("libs.hgss.src.presentation.configuredSprite.Support")
+  local motion = Support.sinFromStep(0xBFFF, 0x7FFF, 0xBFFF, 0x7FFF, -131072, -524288, 0x071C)
+  Assert.equal(motion.stepY, -1638, "a negative angle step truncates toward zero like native division")
 end
 
 -- BattleAnimSpriteFunc_PopAndScatterSprites draws every delay, area, and
@@ -600,15 +959,105 @@ function T.sprite_blink_center_fades_the_authored_copies()
   task:dispose()
 end
 
-function T.sprite_fade_anim_plays_at_native_speed_one()
-  local task, scene = spawn("sprite-fade-anim")
+local function ticksToRetire(task)
   local spent = 0
   while task:status() ~= "complete" do
     step(task)
     spent = spent + 1
-    assert(spent <= 300, "the fade retires on its own tick")
+    assert(spent <= 600, "the body retires on its own tick")
   end
-  Assert.equal(spent, 110, "eight fade-in ticks, one hundred authored ticks at speed one, and the fade-out take 110")
+  return spent
+end
+
+function T.native_end_states_hold_each_body_one_tick_past_its_last_change()
+  local totals = {
+    { "sprite-grow-rock-shrink", 49 },
+    { "sprite-stack-on-defender", 59 },
+    { "sprite-boomerang", 41 },
+    { "sprite-rise-stretch", 44 },
+    { "sprite-orbit-attacker-bobbing", 53 },
+    { "sprite-rising-shrink", 44 },
+    { "sprite-row-sequence", 28 },
+    { "sprite-blink-scale-fade", 117 },
+    { "sprite-orbit-trail", 213 },
+    { "sprite-crossing", 119 },
+    { "sprite-pops", 24 },
+    { "sprite-blink-center", 61 },
+    { "sprite-sliding-pairs", 57 },
+    { "sprite-pop-scatter", 39 },
+    { "sprite-offset-animate", 101 },
+    { "sprite-above-defender", 101 },
+  }
+  for _, case in ipairs(totals) do
+    local task = spawn(case[1])
+    Assert.equal(ticksToRetire(task), case[2], case[1] .. " retires on its authored tick")
+    task:dispose()
+  end
+end
+
+function T.sprite_fade_anim_plays_at_native_speed_two()
+  local task, scene = spawn("sprite-fade-anim")
+  local spent = 0
+  local eva = {}
+  while task:status() ~= "complete" do
+    step(task)
+    spent = spent + 1
+    assert(spent <= 300, "the fade retires on its own tick")
+    if spent <= 9 then
+      local blend = scene:blendCoefficients()
+      eva[spent] = blend ~= nil and blend.blendCoefficientA or -1
+    end
+  end
+  Assert.deepEqual(eva, { 0, 2, 4, 6, 8, 10, 12, 14, 16 }, "the fade-in writes its start coefficient, then steps")
+  Assert.equal(spent, 61, "the authored animation outlasts the fade-in, and the fade-out end state adds the last tick")
+  task:dispose()
+end
+
+function T.sprite_fade_anim_reaches_the_third_cell_at_native_speed()
+  local cells = {}
+  for _ = 1, 4 do
+    cells[#cells + 1] = { objs = { { x = 0, y = 0, tile = 0, width = 8, height = 8, priority = 0 } } }
+  end
+  local anims = {
+    {
+      frames = {
+        { cell = 0, duration = 44 },
+        { cell = 1, duration = 4 },
+        { cell = 2, duration = 4 },
+        { cell = 3, duration = 62 },
+      },
+    },
+  }
+  local task, scene = spawn("sprite-fade-anim", nil, { cells = cells, anims = anims })
+  step(task, 25)
+  local picture = picturesFor(scene, 1)[1]
+  Assert.notNil(picture, "the authored sequence still publishes at tick twenty-five")
+  Assert.isTrue(
+    picture.selector:find("/cell-2/", 1, true) ~= nil,
+    "the third authored cell shows by tick twenty-five at native speed"
+  )
+  task:dispose()
+end
+
+function T.sprite_sliding_pairs_swap_the_first_cell_at_tick_eight()
+  local cells = {
+    { objs = { { x = 0, y = 0, tile = 0, width = 8, height = 8, priority = 0 } } },
+    { objs = { { x = 0, y = 0, tile = 8, width = 8, height = 8, priority = 0 } } },
+  }
+  local anims = {
+    { frames = { { cell = 0, duration = 22 }, { cell = 1, duration = 22 } } },
+    { frames = { { cell = 0, duration = 100 } } },
+    { frames = { { cell = 0, duration = 100 } } },
+    { frames = { { cell = 0, duration = 100 } } },
+  }
+  local task, scene = spawn("sprite-sliding-pairs", nil, { cells = cells, anims = anims })
+  step(task, 7)
+  local before = picturesFor(scene, 1)[1]
+  Assert.notNil(before, "the first sliding copy publishes during the fade-in")
+  Assert.isTrue(before.selector:find("/cell-0/", 1, true) ~= nil, "the first cell still shows on tick seven")
+  step(task)
+  local after = picturesFor(scene, 1)[1]
+  Assert.isTrue(after.selector:find("/cell-1/", 1, true) ~= nil, "the second cell first shows on tick eight at three units per tick")
   task:dispose()
 end
 
@@ -669,6 +1118,19 @@ function T.object_palette_bank_offsets_the_staged_palette()
   Assert.notNil(part, "the banked object publishes")
   Assert.equal(part.paletteOffset, 32, "palette bank two offsets sixteen colors per bank")
   task:dispose()
+end
+
+function T.configured_sprite_refuses_a_topology_without_the_picture_row()
+  local services = servicesWith()
+  local context = occurrenceContext()
+  context.topology.targets[1].pictureY = nil
+  Assert.throws(function()
+    BattleEffectTasks.create("sprite-pops", {
+      taskContext = "battle-sprite",
+      parameters = {},
+      resourceKeys = KEYS,
+    }, context, services)
+  end, "a defender record without its picture row is malformed")
 end
 
 return { tests = T }

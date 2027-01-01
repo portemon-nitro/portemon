@@ -117,29 +117,51 @@ function T.panel_slide_installs_scrolls_blends_and_cleans_up()
   Assert.equal(setup.stripe.scrollY, 3, "the stripe scrolls by its velocity on the first tick")
   Assert.equal(setup.stripe.scrollX, 0, "the down scroll carries no horizontal velocity")
   local compositor = assert(setup.main and setup.main.compositor, "the setup tick publishes its main-engine compositor")
-  Assert.notNil(compositor.blend, "the setup tick stages the stripe blend")
-  Assert.equal(compositor.blend.eva, 12, "the blend holds the compiled start A coefficient")
-  Assert.equal(compositor.blend.evb, 4, "the blend holds the compiled start B coefficient")
+  Assert.isNil(compositor.blend, "the load tick stages no blend yet")
   Assert.notNil(compositor.windows, "the setup tick stages the object window")
-  -- Retail translucency: the stripe blends over the mon picture
-  -- (G2_SetBlendAlpha BG2 over BG0|BG3|OBJ|BD), so the second target
-  -- keeps world3d and the stripe priority rides above the mon.
-  local second = assert(compositor.secondTarget, "the setup tick stages its blend second targets")
-  Assert.isTrue(second.world3d == true, "the stripe blends over the mon picture")
   local priority = assert(compositor.priority, "the setup tick stages its blend priorities")
   Assert.equal(priority.transition, 1, "the stripe rides above the mon like the native base priority")
   Assert.equal(priority.world3d, 2, "the mon rides below the stripe like the native sprite priority")
   local objWindow = assert(compositor.windows.objWindow, "the setup tick stages the object window")
-  Assert.isTrue(objWindow.mask.world3d == true, "the inside mask keeps the mon visible as the blend partner")
+  Assert.isTrue(objWindow.mask.world3d == false, "the inside mask hides the 3D layer inside the silhouette")
+  Assert.isTrue(objWindow.mask.transition == true, "the stripe shows inside the silhouette")
+  Assert.isTrue(objWindow.mask.objects == true, "objects show inside the silhouette")
+  Assert.isTrue(compositor.windows.outside.mask.world3d == true, "the 3D layer shows outside the silhouette")
+  Assert.equal(scene:animationSprite(0).priority, 2, "slot 0 rides at OAM priority 2")
+  Assert.isFalse(scene:animationSprite(1).draw == true, "slot 1 leaves its draw to the silhouette")
+  Assert.isFalse(scene:animationSprite(2).draw == true, "a solo target hides the partner copy")
   Assert.notNil(setup.objWindowSilhouette, "the setup tick names the silhouette battler")
   Assert.equal(setup.objWindowSilhouette.combatant, 1, "the default target silhouettes the occurrence attacker")
   for tick = 2, 36 do
     task:stepSourceTick({ tick = 1 })
     Assert.equal(task:status(), "running", "the timed slide keeps running before its final source tick")
+    if tick == 2 then
+      local blended = frameOf(scene).main.compositor
+      Assert.equal(blended.blend.eva, 12, "the blend-setup tick stages the held A coefficient")
+      Assert.equal(blended.blend.evb, 4, "the blend-setup tick stages the held B coefficient")
+      -- Retail translucency: G2_SetBlendAlpha(BG2, BG0|BG3|OBJ|BD), so
+      -- every second target rides under the stripe.
+      Assert.isTrue(blended.secondTarget.world3d == true, "the stripe blends over the mon picture")
+      Assert.isTrue(blended.secondTarget.objects == true, "the stripe blends over the objects")
+      Assert.isTrue(blended.secondTarget.backdrop == true, "the stripe blends over the backdrop")
+      Assert.isTrue(blended.objTargets.second == true, "objects are the blend second target")
+    end
     if tick == 10 then
       local mid = frameOf(scene)
       Assert.equal(mid.stripe.scrollY, 30, "the scroll accumulates the velocity every tick")
       Assert.equal(mid.main.compositor.blend.eva, 12, "the hold keeps the blend before the fade-out")
+    end
+    if tick == 25 then
+      local fading = frameOf(scene).main.compositor.blend
+      Assert.equal(fading.eva, 11, "the fade-out opens on tick 25")
+      Assert.equal(fading.evb, 5, "the fade-out opens on tick 25")
+    end
+    if tick == 36 then
+      local faded = frameOf(scene).main.compositor.blend
+      Assert.equal(faded.eva, 0, "the fade-out closes on tick 36")
+      Assert.equal(faded.evb, 16, "the fade-out closes on tick 36")
+      Assert.isFalse(scene:animationSprite(0).draw == true, "the closed fade hides slot 0")
+      Assert.isFalse(scene:animationSprite(2).draw == true, "the closed fade hides slot 2")
     end
   end
   task:stepSourceTick({ tick = 1 })

@@ -120,6 +120,9 @@ local function newSpriteOrbit(kind, args, context, services)
         Support.malformed(kind, "walks its pinned orbit step table")
       end
       if dx ~= 255 then
+        if dx == 0 then
+          sprite.priority = sprite.priority == 1 and 3 or 1
+        end
         sprite.x = sprite.x + dx
       else
         angle = Support.value(0, 0x0E38, 4)
@@ -180,8 +183,11 @@ local function newOffsetAnimate(kind, args, context, services)
   local function advance(self)
     bank = bank or self:bank()
     bank = assert(bank)
+    if not Support.isAnimated(sprite, bank, kind) then
+      return true
+    end
     Support.tickFrame(sprite, bank, kind)
-    return not Support.isAnimated(sprite, bank, kind)
+    return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   body:setSprites({ sprite })
@@ -201,6 +207,7 @@ Funcs["sprite-offset-animate"] = newOffsetAnimate
 local function newAboveDefender(kind, args, context, services)
   local defender = Support.defender(context, kind)
   local sprite = Support.sprite(defender.center.x, defender.side == "player" and 126 or 32)
+  sprite.priority = 3
   local initialized = false
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
@@ -210,8 +217,11 @@ local function newAboveDefender(kind, args, context, services)
       initialized = true
       Support.setAnim(sprite, defender.side == "player" and 1 or 0, bank, kind)
     end
+    if not Support.isAnimated(sprite, bank, kind) then
+      return true
+    end
     Support.tickFrame(sprite, bank, kind)
-    return not Support.isAnimated(sprite, bank, kind)
+    return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   local bank = body:bank()
@@ -231,6 +241,7 @@ Funcs["sprite-above-defender"] = newAboveDefender
 ---@return ConfiguredSpriteBody runnable body
 local function newSpriteArc(kind, args, context, services)
   local sprite = Support.sprite(-30, 160)
+  sprite.priority = 3
   local state = "init"
   local path = Support.linearSin(0, 0, 0, 0, 1, 0)
   local eva, evb = 16, 0
@@ -238,9 +249,6 @@ local function newSpriteArc(kind, args, context, services)
   ---@return boolean? retired
   local function advance(self)
     local bank = self:bank()
-    -- The native task ticks the sprite frame on every state, init and
-    -- arc included, before drawing it.
-    Support.tickFrame(sprite, bank, kind)
     if state == "init" then
       path = Support.linearSin(-30, 112, 160, 112, 21, 64 * Support.FX)
       state = "arc"
@@ -268,6 +276,9 @@ local function newSpriteArc(kind, args, context, services)
     else
       return true
     end
+    -- The native task ticks the sprite frame after its state switch,
+    -- on every state but the deleting default.
+    Support.tickFrame(sprite, bank, kind)
     return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
@@ -288,9 +299,9 @@ local function newSpritePops(kind, args, context, services)
   local defender = Support.defender(context, kind)
   local attacker = Support.attacker(context, kind)
   local side = Support.sideSignByMode(attacker)
-  local sprite = Support.sprite(defender.center.x, defender.center.y)
+  local sprite = Support.sprite(defender.picture.x, defender.picture.y)
   sprite.hidden = true
-  local x, y = defender.center.x, defender.center.y
+  local x, y = Support.pictureCenter(services.scene, defender)
   local motion = Support.scaleMotion(10, 14, 10, 14, 10, 4)
   local shrinking = false
   -- BattleAnimSpritePop_Update: grow 10/10 -> 14/10 over four ticks, then
@@ -298,7 +309,6 @@ local function newSpritePops(kind, args, context, services)
   local function start(popX, popY)
     sprite.hidden = false
     sprite.x, sprite.y = popX, popY
-    sprite.scaleX, sprite.scaleY = 256 / 256, 256 / 256
     motion = Support.scaleMotion(10, 14, 10, 14, 10, 4)
     shrinking = false
   end
@@ -339,6 +349,8 @@ local function newSpritePops(kind, args, context, services)
       if update() then
         sequence = "done"
       end
+    elseif sequence == "done" then
+      sequence = "end"
     else
       return true
     end

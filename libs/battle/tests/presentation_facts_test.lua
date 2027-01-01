@@ -455,4 +455,46 @@ function T.self_and_field_ranges_animate_on_their_attacker()
   Assert.equal(PresentationFacts.executionDefender(nil, foe, {}), foe, "range-less recipients fall back to the user")
 end
 
+-- Suppressed weather zeroes the whole field condition: rain plus
+-- Gravity under suppression freezes no field conditions and weather
+-- none, exactly like the source zeroed condition value.
+function T.suppressed_weather_zeroes_every_field_condition()
+  local state = twoUpState()
+  state.effectBag = {
+    capture = function()
+      return {
+        { key = "raindance", scope = { kind = "field" } },
+        { key = "gravity", scope = { kind = "field" } },
+      }
+    end,
+  }
+  local event = bareEvent("struck", { key = "TACKLE" }, { target = 2 }, 51)
+  PresentationFacts.decorate(state, event, {
+    requestedMove = "TACKLE",
+    executingMove = "TACKLE",
+    weather = "rain",
+    weatherSuppressed = true,
+  })
+  local context = event.presentation.context
+  Assert.isTrue(context.noFieldConditions, "suppressed rain plus gravity leaves no field conditions")
+  Assert.equal(context.effectiveWeather, "none", "suppressed weather freezes as none")
+end
+
+-- An active Uproar counts as a field condition even though it rides
+-- an active scope: with no weather up it still selects the other
+-- weather arm.
+function T.active_uproar_counts_as_a_field_condition()
+  local state = twoUpState()
+  state.effectBag = {
+    capture = function()
+      return {
+        { key = "uproar", scope = { kind = "active", combatant = 1, activation = 7 } },
+      }
+    end,
+  }
+  local event = bareEvent("struck", { key = "TACKLE" }, { target = 2 }, 52)
+  PresentationFacts.decorate(state, event, nil)
+  Assert.isFalse(event.presentation.context.noFieldConditions, "active uproar leaves a field condition standing")
+end
+
 return { tests = T }

@@ -1008,6 +1008,21 @@ function BattleGlobal.families(version)
         end
       end
     end
+    -- The Substitute doll portraits are fixed otherpoke members, not
+    -- species portraits: enemy member 257 with height member 135,
+    -- player member 256 with height member 134, palette 258.
+    for _, doll in ipairs({
+      { facingKey = "front", charMemberId = 257, heightMemberId = 135 },
+      { facingKey = "back", charMemberId = 256, heightMemberId = 134 },
+    }) do
+      combos[#combos + 1] = {
+        key = "pokemon/SUBSTITUTE/form-0/male/" .. doll.facingKey,
+        charSymbol = "NARC_poketool_pokegra_otherpoke",
+        charMemberId = doll.charMemberId,
+        heightSymbol = Sources.PICTURE_HEIGHT_OTHER_NARC,
+        heightMemberId = doll.heightMemberId,
+      }
+    end
     local function factsLeaf(name, facts, extra)
       local parameters = { facts = facts }
       for key, value in pairs(extra or {}) do
@@ -3224,6 +3239,26 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         end
       end
     end
+    -- The Substitute doll portraits are fixed otherpoke members, not
+    -- species portraits: enemy member 257 with height member 135,
+    -- player member 256 with height member 134, palette 258.
+    for _, doll in ipairs({
+      { facingKey = "front", charMemberId = 257, heightMemberId = 135 },
+      { facingKey = "back", charMemberId = 256, heightMemberId = 134 },
+    }) do
+      combos[#combos + 1] = {
+        key = "pokemon/SUBSTITUTE/form-0/male/" .. doll.facingKey,
+        speciesKey = "SUBSTITUTE",
+        form = 0,
+        gender = "male",
+        facingKey = doll.facingKey,
+        charSymbol = "NARC_poketool_pokegra_otherpoke",
+        charMemberId = doll.charMemberId,
+        heightSymbol = Sources.PICTURE_HEIGHT_OTHER_NARC,
+        heightMemberId = doll.heightMemberId,
+        doll = true,
+      }
+    end
     local charFacts = {}
     for chunkStart = 1, #combos, 128 do
       local chunkResult = result("battle-global.picture-char-facts-" .. chunkStart)
@@ -3290,26 +3325,49 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
           heightFact.size == 1 and heightFact.values ~= nil,
           "picture height member must contain one byte: " .. combo.key
         )
-        local track = assert(tracksByKey[combo.speciesKey], "picture track exists: " .. combo.speciesKey)
-        local script = combo.facingKey == "front" and track.frontScript or track.backScript
-        local steps = {}
-        for index, step in ipairs(script.steps) do
-          steps[index] = {
-            next = step.next,
-            duration = step.duration,
-            xOffset = step.xOffset,
-            auxiliary = step.auxiliary,
+        if combo.doll then
+          -- The doll never cell-animates: ten stopped steps hold frame
+          -- zero. The enemy doll carries the fixed size-1 shadow at
+          -- zero offsets; the screen derives its Y offset from the
+          -- height. The player doll carries no shadow record.
+          local steps = {}
+          for index = 1, 10 do
+            steps[index] = { next = -1, duration = 0, xOffset = 0, auxiliary = 0 }
+          end
+          pictureAttributes[combo.key] = {
+            height = heightFact.values[1],
+            animation = { steps = steps },
+            shadow = combo.facingKey == "front" and { height = 0, xOffset = 0, size = 1 } or nil,
+          }
+          pictureSelectors[combo.key] = {
+            species = combo.speciesKey,
+            form = combo.form,
+            gender = combo.gender,
+            facing = combo.facingKey,
+            attributes = combo.key,
+          }
+        else
+          local track = assert(tracksByKey[combo.speciesKey], "picture track exists: " .. combo.speciesKey)
+          local script = combo.facingKey == "front" and track.frontScript or track.backScript
+          local steps = {}
+          for index, step in ipairs(script.steps) do
+            steps[index] = {
+              next = step.next,
+              duration = step.duration,
+              xOffset = step.xOffset,
+              auxiliary = step.auxiliary,
+            }
+          end
+          pictureAttributes[combo.key] = {
+            height = heightFact.values[1],
+            animation = { steps = steps },
+            shadow = combo.facingKey == "front" and {
+              height = track.placement.offsetX,
+              xOffset = track.placement.offsetY,
+              size = track.shadowSize,
+            } or nil,
           }
         end
-        pictureAttributes[combo.key] = {
-          height = heightFact.values[1],
-          animation = { steps = steps },
-          shadow = combo.facingKey == "front" and {
-            height = track.placement.offsetX,
-            xOffset = track.placement.offsetY,
-            size = track.shadowSize,
-          } or nil,
-        }
         pictureSelectors[combo.key] = {
           species = combo.speciesKey,
           form = combo.form,

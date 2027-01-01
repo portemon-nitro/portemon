@@ -86,6 +86,40 @@ local function viewRecordOf(packet, combatant)
   return nil
 end
 
+-- Whether the bound attacker is the mon walking behind the player:
+-- an own record in one delivery view whose party slot equals that
+-- view's follower slot. Views are read in the same order as
+-- viewRecordOf so the record and its view stay paired; anything
+-- else (a foe, another slot, no follower) freezes the flag clear.
+---@param packet table<string, unknown> detached delivery packet picturing the event battlers
+---@param attacker table<string, unknown>? frozen attacker binding behind the request
+---@return boolean true when the attacker is the walking follower
+local function attackerIsFollower(packet, attacker)
+  if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+    return false
+  end
+  local combatant = attacker.combatant --[[@as integer]]
+  for _, viewKey in ipairs({ "eventTime", "before", "after" }) do
+    local view = packet[viewKey] --[[@as table<string, unknown>?]]
+    if type(view) == "table" and type(view.followMonSlot) == "number" then
+      local own = (view --[[@as table<string, unknown>]]).own
+      if type(own) == "table" then
+        for _, record in
+          ipairs(own --[[@as table<integer, unknown>]])
+        do
+          if
+            type(record) == "table" and (record --[[@as table<string, unknown>]]).combatant == combatant
+          then
+            return (record --[[@as table<string, unknown>]]).slot
+              == (view --[[@as table<string, unknown>]]).followMonSlot
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 function BattlePresentationFlow.isWild(view)
   local foes = view.foes --[[@as table<integer, table<string, unknown>>?]]
   if type(foes) == "table" then
@@ -703,6 +737,38 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     SAND_TOMB = "BATTLE_ANIMATION_DAMAGE_SAND_TOMB",
   }
 
+  -- Secret Power plays the animation its battle terrain names
+  -- (sSecretPowerTerrainAnims in src/battle/battle_anim_system.c,
+  -- indexed by the terrain vocabulary of include/constants/battle.h):
+  -- the executed move stays Secret Power while the effect key
+  -- follows the terrain.
+  local SECRET_POWER_ANIMS = {
+    plain = "MUD_SLAP",
+    sand = "MUD_SLAP",
+    grass = "NEEDLE_ARM",
+    puddle = "NEEDLE_ARM",
+    mountain = "ROCK_THROW",
+    cave = "ROCK_THROW",
+    snow = "AVALANCHE",
+    water = "WATER_PULSE",
+    ice = "ICE_SHARD",
+    building = "BODY_SLAM",
+    great_marsh = "MUD_SHOT",
+    unknown = "GUST",
+    will = "BODY_SLAM",
+    koga = "POUND",
+    bruno = "POUND",
+    karen = "POUND",
+    lance = "POUND",
+    distortion_world = "POUND",
+    battle_tower = "POUND",
+    battle_factory = "POUND",
+    battle_arcade = "POUND",
+    battle_castle = "POUND",
+    battle_hall = "POUND",
+    giratina = "POUND",
+  }
+
   -- Continuation roots behind one started or continued weather field.
   local WEATHER_ROOTS = {
     fog = "BATTLE_ANIMATION_WEATHER_FOG",
@@ -793,6 +859,30 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     return context
   end
 
+  -- Carry the frozen semi-invulnerable flag onto one topology binding
+  -- so a later reveal write can skip a battler still mid-flight,
+  -- underground, underwater, or shadow-forced.
+  ---@param record table<string, unknown>? topology binding under annotation
+  local function annotateSemiInvulnerable(record)
+    if type(record) ~= "table" or type(contextFacts) ~= "table" then
+      return
+    end
+    local battlers = (contextFacts --[[@as table<string, unknown>]]).battlers
+    if type(battlers) ~= "table" then
+      return
+    end
+    for _, binding in ipairs(battlers) do
+      if type(binding) == "table" and binding.combatant == record.combatant and binding.hidden == true then
+        record.semiInvulnerable = true
+        return
+      end
+    end
+  end
+
+  for _, binding in ipairs(positions) do
+    annotateSemiInvulnerable(binding)
+  end
+
   local requests = {} ---@type table<integer, table<string, unknown>>
   local ordinal = 1
   if type(execution) == "table" then
@@ -812,6 +902,20 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     local attacker = parts.attacker
     local defender = parts.defender
     local targets = parts.targets
+    annotateSemiInvulnerable(type(attacker) == "table" and attacker or nil)
+    annotateSemiInvulnerable(type(defender) == "table" and defender or nil)
+    if type(targets) == "table" then
+      for _, target in ipairs(targets) do
+        annotateSemiInvulnerable(target)
+      end
+    end
+    -- The frozen context carries whether the attacker is the walking
+    -- follower beside the variant: the departure branch reads it
+    -- instead of guessing from live picture state.
+    local context = parts.context
+    if type(context) == "table" then
+      (context --[[@as table<string, unknown>]]).attackerActive = attackerIsFollower(packet, attacker)
+    end
     requests[#requests + 1] =
       freezeRequest(launchId, sequence, ordinal, effectKey, invocationKind, disposition, stage, index, {
         attacker = attacker,
@@ -1101,11 +1205,52 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
     if donorAppearance ~= nil then
       attacker.appearance = donorAppearance
     end
+    -- Stage the defender's portrait in the attacker's facing on the
+    -- attacker binding: the other-mon picture layout reloads it
+    -- from this frozen selector instead of re-reading live views.
+    -- The defender record's selector names the same mon facts; only
+    -- the facing segment changes (front selectors carry no suffix).
+    local defenderRecord = viewRecordOf(packet, defender.combatant)
+    if type(defenderRecord) == "table" and type(defenderRecord.portraitSelector) == "string" then
+      local attackerSlot = attacker.slot
+      local facing = nil ---@type string?
+      if
+        attackerSlot == "solo-player"
+        or attackerSlot == "player-side-slot-1"
+        or attackerSlot == "player-side-slot-2"
+      then
+        facing = "back"
+      elseif
+        attackerSlot == "solo-enemy"
+        or attackerSlot == "enemy-side-slot-1"
+        or attackerSlot == "enemy-side-slot-2"
+      then
+        facing = "front"
+      end
+      if facing ~= nil then
+        local base = defenderRecord.portraitSelector --[[@as string]]
+        if base:sub(-5) == "/back" then
+          base = base:sub(1, -6)
+        elseif base:sub(-6) == "/front" then
+          base = base:sub(1, -7)
+        end
+        attacker.otherPortraitSelector = facing == "back" and base .. "/back" or base
+      end
+    end
     local disposition = "admit" ---@type string
     if options ~= nil and options.battleScene == false and executed ~= "TRANSFORM" then
       disposition = "omit:scene-off" --[[@as string]]
     end
-    pushRequest(executed, "move-script", disposition, "after-announcement", 1, {
+    local effectKey = executed
+    if executed == "SECRET_POWER" then
+      local terrain = type(contextFacts) == "table" and (contextFacts --[[@as table<string, unknown>]]).terrain or nil
+      local remapped = type(terrain) == "string" and SECRET_POWER_ANIMS[
+        terrain --[[@as string]]
+      ] or nil
+      assert(remapped ~= nil, "Secret Power animations name their terrain")
+      effectKey = remapped --[[@as string]]
+    end
+    pushRequest(effectKey, "move-script", disposition, "after-announcement", 1, {
       attacker = attacker,
       defender = defender,
       targets = targets,
@@ -1241,6 +1386,11 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
         anchor = { origin = "event", eventSequence = costSequence, stage = "before-health", index = 1 }
       end
       local attacker, defender, targets = admitRoles(applied)
+      annotateSemiInvulnerable(attacker)
+      annotateSemiInvulnerable(defender)
+      for _, target in ipairs(targets) do
+        annotateSemiInvulnerable(target)
+      end
       requests[#requests + 1] = freezeRequest(
         launchId,
         sequence,

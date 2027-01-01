@@ -279,6 +279,17 @@ function MonCache.portraitSelector(speciesKey, form, gender, shiny, facing)
   return base
 end
 
+-- The Substitute doll is one fixed non-species portrait per side: the
+-- player doll is the back-facing member and the enemy doll the
+-- front-facing one, both plain finish at form zero. The producer
+-- stages those two members under this selector shape.
+---@param back boolean true for the player-side (back-facing) doll
+---@return string canonical substitute doll portrait selector
+function MonCache.substituteDollSelector(back)
+  assert(type(back) == "boolean", "substitute doll selectors name their side")
+  return MonCache.portraitSelector("SUBSTITUTE", 0, "male", false, back and "back" or nil)
+end
+
 -- True only when the catalog payload is present. Pixel or page stages never
 -- satisfy this on their own.
 ---@param cacheFs CacheFs

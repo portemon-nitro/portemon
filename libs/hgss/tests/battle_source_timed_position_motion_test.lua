@@ -52,8 +52,24 @@ local function occurrenceContextWithSideType(attackerSideType)
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = attackerSideType },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
+      attacker = {
+        combatant = 1,
+        activation = 1,
+        slot = "solo-player",
+        sideType = attackerSideType,
+        pictureY = 104,
+        shadowHeight = 4,
+      },
+      targets = {
+        {
+          combatant = 3,
+          activation = 3,
+          slot = "solo-enemy",
+          sideType = 1,
+          pictureY = 104,
+          shadowHeight = 4,
+        },
+      },
     },
     event = { sequence = 1, actionId = 1, hitIndex = 1, effectKey = "position-motion-probe" },
     visualSeed = 4242,
@@ -108,8 +124,32 @@ local function tickUntilComplete(task, limit)
   return spent
 end
 
+local OWNER_KEY = "position-motion-probe:1:position-motion-probe"
+
+local function slotView(scene, slot)
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == slot then
+      return view
+    end
+  end
+  return nil
+end
+
+local function stageCopy(scene)
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
+end
+
 -- A second task keeps an overlay on the untouched battler, so restoration
 -- proves the body only releases the picture it owns.
+-- The effect-over-battlefield blend pair the slide bodies publish
+-- through the compositor instead of the shared scalar registers.
+local function compositorBlend(scene)
+  local main = scene:animationFrame().main
+  local compositor = type(main) == "table" and main.compositor or nil
+  return type(compositor) == "table" and compositor.blend or nil
+end
+
 local function pinBystander(scene, activation)
   local bystander = {}
   scene:applyTaskPicturePatch(bystander, activation, { pictureVisible = true })
@@ -121,25 +161,46 @@ end
 -- in the seven-tick stretch and four-tick settle of a battler sprite copy.
 function T.shake_defender_overlay_displaces_the_defender_picture()
   local scene = sceneWithPair()
+  stageCopy(scene)
   local task = spawn(scene, "pokemon-picture-scale-position-transition")
+  Assert.equal(slotView(scene, 0).picture.oamMode, "translucent", "the overlay copy is put in XLU OAM mode")
+  Assert.equal(scene:animationSprite(0).priority, 1, "at OAM priority 1")
+  Assert.equal(scene:animationSprite(0).drawPriority, 100, "at the overlay draw priority")
+  local opened = assert(scene:blendCoefficients())
+  Assert.equal(opened.blendCoefficientA, 28, "the callback opens the overlay blend pair")
+  Assert.equal(opened.blendCoefficientB, 15, "with its battlefield weight")
   Assert.equal(task:status(), "pending", "the shake opens pending")
   task:stepSourceTick({ tick = 1 })
   local first = scene:pictureState(DEFENDER)
   Assert.notNil(first, "the first shake frame writes the defender picture")
   Assert.equal(first.pictureXOffset, 2, "the shake displaces the picture by its two-pixel amplitude")
   Assert.equal(first.pictureYOffset, 0, "the shake carries no vertical amplitude")
+  local overlay = slotView(scene, 0)
+  Assert.equal(overlay.picture.spriteOffsetX, 2, "the overlay copy rides the same shake")
+  Assert.equal(overlay.picture.spriteOffsetY, 0, "with no vertical shift")
+  Assert.near(overlay.picture.spriteScaleX, 289, 1, "the first stretch step plus the positive width jitter")
+  Assert.near(overlay.picture.spriteScaleY, 274, 1, "the first stretch step on the height axis")
+  Assert.isTrue(overlay.draw, "the running task draws the battler sprite manager")
   task:stepSourceTick({ tick = 1 })
   Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 0, "the second frame crosses the picture centre")
+  Assert.near(slotView(scene, 0).picture.spriteScaleX, 245, 1, "the jitter flips against the second stretch step")
   task:stepSourceTick({ tick = 1 })
   local third = scene:pictureState(DEFENDER)
   Assert.equal(third.pictureXOffset, -2, "the third frame displaces the other way")
-  Assert.isNil(third.affineWidth, "the stretch scales the script-created sprite copy, never the picture")
+  Assert.isNil(third.affineWidth, "the stretch scales the sprite copy, never the picture")
   Assert.isNil(third.affineHeight, "the settle leg never rescales the picture either")
   Assert.isNil(scene:pictureState(ATTACKER), "the attacker picture stays untouched")
+  step(task, 4)
+  Assert.near(slotView(scene, 0).picture.spriteScaleX, 333, 1, "the seventh stretch tick peaks with the positive jitter")
+  Assert.near(slotView(scene, 0).picture.spriteScaleY, 384, 1, "and the peak height")
+  step(task, 5)
+  Assert.near(slotView(scene, 0).picture.spriteScaleX, 230, 1, "the settle leg lands on the authored width against the jitter")
+  Assert.near(slotView(scene, 0).picture.spriteScaleY, 256, 1, "and height")
 end
 
 function T.shake_defender_overlay_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
+  stageCopy(scene)
   pinBystander(scene, ATTACKER)
   local task = spawn(scene, "pokemon-picture-scale-position-transition")
   Assert.equal(
@@ -148,6 +209,13 @@ function T.shake_defender_overlay_retires_on_its_native_tick_and_restores()
     "seven stretch, four settle, the restore, and the finish frame take 14 ticks"
   )
   Assert.isNil(scene:pictureState(DEFENDER), "completion restores the defender picture")
+  local settled = slotView(scene, 0)
+  Assert.equal(settled.picture.oamMode, "normal", "the restore frame returns the copy to normal OAM mode")
+  Assert.equal(settled.picture.spriteOffsetX, 0, "and parks it on the defender column")
+  Assert.equal(settled.picture.spriteOffsetY, 0, "and row")
+  Assert.equal(settled.picture.spriteScaleX, 256, "at the authored width")
+  Assert.equal(settled.picture.spriteScaleY, 256, "and height")
+  Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend pair")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the bystander overlay survives completion")
 
   local cancelled = spawn(scene, "pokemon-picture-scale-position-transition")
@@ -217,23 +285,43 @@ function T.skew_slide_hides_the_attacker_picture_and_ramps_the_effect_blend()
   Assert.equal(hidden.vanished, true, "the source hides the picture with POKEPIC_VANISHED")
   Assert.equal(hidden.pictureVisible, false, "the hidden picture draws nothing")
   step(task, 23)
-  Assert.isNil(scene:blendCoefficients(), "the shear frames write no blend register")
+  Assert.isNil(compositorBlend(scene), "the shear frames write no blend")
   Assert.equal(scene:pictureState(ATTACKER).vanished, true, "the picture stays hidden through the shear")
+  -- The final shear step shears rows 52..148 around centre 100 and adds
+  -- the travelling wave: published rows are the negated register offsets.
+  local sheared = scene:animationFrame()
+  Assert.equal(sheared.scanlineLayer, "transition", "the shear drives the effect layer registers")
+  Assert.equal(sheared.scanlines[53].x, 31, "the top shear row leans by the full horizontal shear")
+  Assert.equal(sheared.scanlines[53].y, 38, "the top shear row sinks by the full vertical shear")
+  Assert.equal(sheared.scanlines[93].x, 8, "the centre row carries only the wave offset")
+  Assert.equal(sheared.scanlines[93].y, 22, "the centre row keeps its vertical shear")
+  Assert.equal(sheared.scanlines[149].x, -40, "the bottom shear row leans against the wave")
+  Assert.equal(sheared.scanlines[149].y, 0, "the bottom shear row never sinks")
   task:stepSourceTick({ tick = 1 })
-  local opened = assert(scene:blendCoefficients(), "the exhausted shear starts the effect-plane blend")
-  Assert.equal(opened.blendCoefficientA, 31, "the plane blend opens at the full effect weight")
-  Assert.equal(opened.blendCoefficientB, 0, "the battlefield weight starts at zero")
+  local opened = assert(compositorBlend(scene), "the exhausted shear starts the effect-plane blend")
+  Assert.equal(opened.eva, 31, "the plane blend opens at the full effect weight")
+  Assert.equal(opened.evb, 0, "the battlefield weight starts at zero")
+  local openedFrame = scene:animationFrame().main.compositor
+  Assert.isTrue(openedFrame.firstTarget.transition == true, "the effect layer is the blend first target")
+  Assert.isTrue(openedFrame.secondTarget.world3d == true, "the 3D layer is the blend second target")
+  Assert.isTrue(openedFrame.objTargets.second == true, "objects are the blend second target")
   task:stepSourceTick({ tick = 1 })
-  local ramped = assert(scene:blendCoefficients())
-  Assert.equal(ramped.blendCoefficientA, 29, "the blend walks one sixteenth of the pair per frame")
-  Assert.equal(ramped.blendCoefficientB, 1, "the battlefield weight rises with the plane weight")
+  local ramped = assert(compositorBlend(scene))
+  Assert.equal(ramped.eva, 29, "the blend walks one sixteenth of the pair per frame")
+  Assert.equal(ramped.evb, 1, "the battlefield weight rises with the plane weight")
+  Assert.equal(scene:animationFrame().scanlines[53].x, 31, "the shear still drives the rows through the blend-in")
   step(task, 7)
-  local crossed = assert(scene:blendCoefficients())
-  Assert.equal(crossed.blendCoefficientA, 15, "the pair crosses at the midpoint")
-  Assert.equal(crossed.blendCoefficientB, 15, "the pair crosses at the midpoint")
+  local crossed = assert(compositorBlend(scene))
+  Assert.equal(crossed.eva, 15, "the pair crosses at the midpoint")
+  Assert.equal(crossed.evb, 15, "the pair crosses at the midpoint")
   local scroll = scene:scroll()
   Assert.equal(scroll.x, 0, "the per-scanline shear never fakes a battlefield viewport sweep")
   Assert.equal(scroll.y, 0, "the per-scanline shear never fakes a battlefield viewport sweep")
+  -- The blend-in close frees the wave; the hold leaves the plane plain.
+  step(task, 9)
+  local heldFrame = scene:animationFrame()
+  Assert.equal(heldFrame.scanlineLayer, "battlefield", "the hold frees the scanline wave")
+  Assert.equal(heldFrame.scanlines[53].x, 0, "the hold leaves the shear rows at rest")
 end
 
 function T.skew_slide_retires_on_its_native_tick_and_restores()
@@ -242,16 +330,16 @@ function T.skew_slide_retires_on_its_native_tick_and_restores()
   local task = spawn(scene, "battle-background-pokepic-slide")
   Assert.equal(tickUntilComplete(task), 68, "the shear, both blends, and the hold take 68 scheduled ticks")
   Assert.isNil(scene:pictureState(ATTACKER), "completion restores the attacker picture")
-  Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend register")
+  Assert.isNil(compositorBlend(scene), "completion drops the owned blend pair")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
 
   local cancelled = spawn(scene, "battle-background-pokepic-slide")
   step(cancelled, 30)
-  Assert.notNil(scene:blendCoefficients(), "the running blend owns its register pair")
+  Assert.notNil(compositorBlend(scene), "the running blend owns its pair")
   cancelled:cancel("withdrawn")
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the hidden picture")
-  Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned blend register")
+  Assert.isNil(compositorBlend(scene), "cancellation drops the owned blend pair")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "cancellation never touches the defender side")
   cancelled:cancel("repeated")
   cancelled:dispose()
@@ -389,6 +477,20 @@ function T.two_phase_entry_motion_stretches_the_attacker_picture()
   Assert.equal(stretched.pictureYOffset, -20, "the stretched picture is aligned to its scale")
   Assert.isNil(scene:pictureState(DEFENDER), "the stretch only owns the attacker picture")
 end
+function T.two_phase_entry_motion_aligns_with_the_battler_height()
+  local scene = sceneWithPair()
+  local context = occurrenceContext()
+  context.topology.attacker.pictureHeight = 16
+  local task = spawn(scene, "pokemon-picture-two-phase-entry-motion", context)
+  local offsets = {}
+  for index = 1, 8 do
+    task:stepSourceTick({ tick = 1 })
+    offsets[index] = scene:pictureState(ATTACKER).pictureYOffset
+  end
+  Assert.deepEqual(offsets, { -1, -3, -4, -6, -7, -9, -10, -12 }, "the stretch aligns from the battler height")
+  task:dispose()
+end
+
 function T.two_phase_entry_motion_holds_then_settles_the_stretched_picture()
   local scene = sceneWithPair()
   local task = spawn(scene, "pokemon-picture-two-phase-entry-motion")
@@ -701,6 +803,18 @@ function T.target_priority_transition_wipes_the_defender_picture_bottom_up()
   local dimmed = assert(scene:pictureState(DEFENDER), "the callback dims the picture before its first frame")
   Assert.equal(dimmed.polygonAlpha, 8, "the wipe dims the defender picture to alpha 8")
   Assert.isNil(dimmed.pictureXOffset2, "the callback opens its object window, not a picture crop")
+  local function windowOf()
+    return scene:animationFrame().main.compositor.windows
+  end
+  local armed = assert(windowOf(), "the callback stages the wipe window")
+  Assert.equal(armed.win0.x, 152, "the window opens at the defender picture left edge")
+  Assert.equal(armed.win0.y, 140, "the window opens at the picture feet row")
+  Assert.equal(armed.win0.width, 80, "the window spans the picture width")
+  Assert.equal(armed.win0.height, 0, "the window opens empty at the feet")
+  Assert.isTrue(armed.win0.mask.transition == true, "the effect layer shows inside the wipe window")
+  Assert.isTrue(armed.win0.mask.objects == true, "objects show inside the wipe window")
+  Assert.isTrue(armed.outside.mask.transition == false, "the effect layer hides outside the wipe window")
+  Assert.isTrue(armed.outside.mask.battlefield == true, "the battlefield shows outside the wipe window")
   task:stepSourceTick({ tick = 1 })
   local band = assert(scene:pictureState(DEFENDER), "the first wipe frame draws a band")
   Assert.equal(band.pictureVisible, true, "the band activates the crop window")
@@ -709,13 +823,34 @@ function T.target_priority_transition_wipes_the_defender_picture_bottom_up()
   Assert.equal(band.pictureWidth, 79, "the band covers the full strip step")
   Assert.equal(band.pictureHeight, 2, "the band is two pixels tall")
   Assert.equal(band.polygonAlpha, 8, "the band keeps the dimmed picture alpha")
-  step(task, 4)
+  step(task, 2)
+  Assert.equal(windowOf().win0.y, 139, "the grow tick lifts the window top one row")
+  Assert.equal(windowOf().win0.height, 2, "the grow tick opens the first two rows")
+  step(task, 1)
+  Assert.equal(windowOf().win0.y, 138, "the row tick lifts the window top again")
+  Assert.equal(windowOf().win0.height, 4, "the row tick doubles the revealed rows")
+  step(task, 1)
   local next = assert(scene:pictureState(DEFENDER), "the next row draws the mirrored band")
   Assert.equal(next.pictureXOffset2, 1, "the second band starts at the right edge")
   Assert.equal(next.pictureYOffset2, 74, "the second band climbs one row")
-  step(task, 4)
+  step(task, 3)
+  Assert.equal(windowOf().win0.y, 136, "the second row tick completes the second reveal")
+  Assert.equal(windowOf().win0.height, 8, "two rows reveal eight pixels")
+  step(task, 1)
   Assert.equal(scene:pictureState(DEFENDER).pictureXOffset2, 0, "the third band returns to the left edge")
   Assert.isNil(scene:pictureState(ATTACKER), "the wipe only owns the defended picture")
+  task:dispose()
+
+  local doublesScene = sceneWithPair()
+  local doublesContext = occurrenceContext()
+  doublesContext.topology.targets[1].sideType = 3
+  local doublesTask = spawn(doublesScene, "pokemon-picture-target-priority-transition", doublesContext)
+  Assert.equal(
+    doublesScene:animationFrame().main.compositor.priority.transition,
+    0,
+    "an inner doubles defender raises the effect layer to priority zero"
+  )
+  doublesTask:dispose()
 end
 
 function T.target_priority_transition_wipes_on_its_native_tick_and_restores()
@@ -726,10 +861,16 @@ function T.target_priority_transition_wipes_on_its_native_tick_and_restores()
   while task:status() ~= "complete" do
     task:stepSourceTick({ tick = 1 })
     spent = spent + 1
+    if spent == 156 then
+      local revealed = scene:animationFrame().main.compositor.windows.win0
+      Assert.equal(revealed.y, 62, "the last row tick lifts the window top to the picture top")
+      Assert.equal(revealed.height, 156, "the last row tick reveals both window grows per row")
+    end
     if spent == 157 then
       local cleared = assert(scene:pictureState(DEFENDER), "the hide frame still owns the picture")
       Assert.equal(cleared.pictureVisible, false, "the hide frame clears the crop window")
       Assert.equal(cleared.pictureXOffset2, nil, "the cleared crop draws the whole picture again")
+      Assert.equal(cleared.polygonAlpha, 8, "the hide frame keeps the dimmed alpha")
     end
     assert(spent <= 200, "the wipe retires on its own tick")
   end
@@ -791,13 +932,31 @@ function T.move_offscreen_returns_the_enemy_battler_from_its_right_edge()
   step(task, 19)
   Assert.equal(offscreenX(scene, DEFENDER), 0, "the twentieth frame lands on the column")
   Assert.equal(tickUntilComplete(task), 2, "the exhausted and destroy frames follow")
-  Assert.isNil(scene:pictureState(DEFENDER), "the returned battler sits on its authored column")
+  Assert.equal(offscreenX(scene, DEFENDER), 0, "the returned battler sits on its authored column")
+  Assert.notNil(scene:pictureState(DEFENDER), "the returned column is kept like the offscreen edge")
 
   local exit = spawnWith(scene, OFFSCREEN, { pictureTarget = "target", direction = "offscreen", durationTicks = 20 })
   exit:stepSourceTick({ tick = 1 })
   Assert.equal(offscreenX(scene, DEFENDER), 7, "the enemy-side exit heads right toward 336")
   exit:cancel("withdrawn")
-  Assert.isNil(scene:pictureState(DEFENDER), "cancellation restores the owned picture")
+  Assert.equal(
+    offscreenX(scene, DEFENDER),
+    0,
+    "cancellation restores the kept home column the exit started from"
+  )
+end
+
+function T.move_offscreen_home_keeps_the_truncated_final_column()
+  local scene = sceneWithPair()
+  local task = spawnWith(scene, OFFSCREEN, { pictureTarget = "attacker", direction = "home", durationTicks = 10 })
+  local seen = {}
+  for _ = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+    seen[#seen + 1] = offscreenX(scene, ATTACKER)
+  end
+  Assert.deepEqual(seen, { -130, -116, -101, -87, -73, -58, -44, -29, -15, -1 }, "the home slide truncates its final column")
+  Assert.equal(tickUntilComplete(task), 2, "the exhausted rewrite and destroy frames follow")
+  Assert.equal(offscreenX(scene, ATTACKER), -1, "the truncated home column is kept after completion")
 end
 
 function T.move_offscreen_uses_the_double_battle_slot_column()

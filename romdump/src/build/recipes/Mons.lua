@@ -179,6 +179,28 @@ local function layoutConfig(version)
       end
     end
   end
+  -- The Substitute doll portraits are fixed otherpoke members staged
+  -- under the substitute selector shape (enemy 257, player 256,
+  -- palette 258); they ride the NONE form slot the native layout
+  -- validates for non-species portrait rows.
+  for _, doll in ipairs({
+    { facing = 2, charMemberId = 257 },
+    { facing = 0, charMemberId = 256 },
+  }) do
+    portraits[#portraits + 1] = {
+      selector = MonCache.portraitSelector("SUBSTITUTE", 0, "male", false, doll.facing == 0 and "back" or nil),
+      speciesId = 0,
+      form = 0,
+      facing = doll.facing,
+      gender = "male",
+      shiny = false,
+      probeNarc = "pokemon_graphics_other",
+      probeMemberId = doll.charMemberId,
+      narc = "pokemon_graphics_other",
+      charMemberId = doll.charMemberId,
+      palMemberId = 258,
+    }
+  end
   table.sort(icons, function(left, right)
     return left.selector < right.selector
   end)

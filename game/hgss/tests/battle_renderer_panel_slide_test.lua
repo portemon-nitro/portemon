@@ -238,6 +238,38 @@ function T.panel_run_drives_the_transition_plane_and_nothing_without_it()
   end
   Assert.notNil(coverage, "the silhouette submits one window-mode coverage fragment")
   Assert.isTrue(drewSampler, "the silhouette draws its indexed portrait through the lease sampler")
+  Assert.isTrue(frame.animation.firstTarget.transition == true, "the stripe blends as the first target")
+end
+
+function T.battlefield_fade_yields_to_the_effect_background_while_installed()
+  -- A battlefield palette fade (the battle bank) must not tint an
+  -- installed effect background (its own bank): while a layer is up
+  -- the renderer sends only the effect fade to the shader; with no
+  -- layer up the held battlefield fade applies.
+  local function fadeAmountFor(installed, battlefieldAmount, effectAmount)
+    local captured = {}
+    local log = {}
+    captured.graphics = recordingGraphics(log)
+    local view = testView()
+    view.sceneAnimation.backgroundLayerInstalled = installed
+    local compositor = view.sceneAnimation.main.compositor
+    compositor.battlefieldFade = { color = { r = 0, g = 0, b = 0 }, amount = battlefieldAmount }
+    if effectAmount ~= nil then
+      compositor.effectBackgroundFade = { color = { r = 31, g = 31, b = 31 }, amount = effectAmount }
+    end
+    BattleRenderer.drawPane({
+      graphics = captured.graphics,
+      text = { drawTextForRole = function() end },
+      windows = { drawWindow = function() end },
+      assets = testAssets(view, captured),
+      frameKey = "default",
+    }, view, "detail", {})
+    local fade = assert(captured.frame, "the composition frame reaches the drain").animation.battlefieldFade
+    return fade ~= nil and fade.amount or 0
+  end
+  Assert.equal(fadeAmountFor(true, 12, nil), 0, "a battlefield fade is invisible over an effect background")
+  Assert.equal(fadeAmountFor(true, 12, 6), 6, "the effect fade applies while its background is up")
+  Assert.equal(fadeAmountFor(false, 12, nil), 12, "the battlefield fade applies with no layer up")
 end
 
 return { tests = T }

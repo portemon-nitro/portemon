@@ -131,10 +131,15 @@ local function roleOf(record, kind)
   else
     side = "player"
   end
+  if type(record.pictureY) ~= "number" then
+    Support.malformed(kind, "addresses a battler with its picture row")
+  end
   local combatant = record.combatant --[[@as integer]]
   return {
     activation = { combatant = combatant, activation = record.activation },
     center = { x = center.x, y = center.y },
+    picture = { x = center.x, y = record.pictureY },
+    pictureHeight = record.pictureHeight,
     slot = record.slot,
     side = side,
     sideType = record.sideType,
@@ -187,18 +192,21 @@ function Support.sideSignByMode(role)
   return Support.sideSign(role)
 end
 
--- BattleAnimUtil_GetPicPosition: the presented picture center, falling back
--- to the settled slot center when the picture carries no live patch yet.
+-- BattleAnimUtil_GetPicPosition: the resting picture position plus its
+-- live offsets.
 ---@param scene table<string, unknown> scene behind the run
 ---@param role table<string, unknown> attacker or defender role
 ---@return integer x native picture center X
 ---@return integer y native picture center Y
 function Support.pictureCenter(scene, role)
   local state = scene:pictureState(role.activation)
-  local x = type(state) == "table" and state.centerX or nil
-  local y = type(state) == "table" and state.centerY or nil
-  local center = role.center --[[@as { x: integer, y: integer }]]
-  return math.floor(type(x) == "number" and x or center.x), math.floor(type(y) == "number" and y or center.y)
+  local patched = type(state) == "table" and state or {}
+  local picture = role.picture --[[@as { x: integer, y: integer }]]
+  local offsetX = type(patched.pictureXOffset) == "number" and patched.pictureXOffset or 0
+  local offsetY = type(patched.pictureYOffset) == "number" and patched.pictureYOffset or 0
+  local x = picture.x + offsetX
+  local y = picture.y + offsetY
+  return math.floor(x), math.floor(y)
 end
 
 ---@class ConfiguredValueMotion
@@ -345,7 +353,7 @@ function Support.sinFromStep(startX, endX, startY, endY, ampX, ampY, step)
   local duration = math.max(1, math.ceil(span / step))
   local motion = Support.sinMotion(startX, endX, startY, endY, ampX, ampY, duration)
   motion.stepX = signedStep
-  motion.stepY = math.floor((endY - startY) / duration)
+  motion.stepY = PresentationFxMath.truncDiv(endY - startY, duration)
   return motion
 end
 
@@ -723,6 +731,8 @@ end
 ---@field paletteFade table<string, unknown>? native palette blend toward one RGB555 color
 ---@field hidden boolean draw flag is off
 ---@field xlu boolean native OAM translucent mode
+---@field priority integer native OAM priority 0..3 behind the picture layer
+---@field drawPriority integer native sprite-list draw priority, lower draws in front
 
 ---@param x number native center X
 ---@param y number native center Y
@@ -733,7 +743,10 @@ function Support.sprite(x, y)
     y = y,
     anim = 1,
     elapsed = 0,
-    speed = 1,
+    -- Native sprites animate at twice the authored frame duration by
+    -- default (sprite.c); explicit speeds override this in the bodies
+    -- whose callbacks call SetAnimSpeed.
+    speed = 2,
     auto = false,
     frame = nil,
     scaleX = 1,
@@ -748,6 +761,8 @@ function Support.sprite(x, y)
     paletteFade = nil,
     hidden = false,
     xlu = false,
+    priority = 1,
+    drawPriority = 100,
   }
 end
 
@@ -890,6 +905,7 @@ end
 ---@field _scalar boolean the body wrote the scalar blend patch
 ---@field _releaseStaged fun(staged: table<integer, table<string, unknown>>) lease release seam
 ---@field _persist boolean terminal picture patch survives completion
+---@field _occurrenceKey string? occurrence journal owner behind persisted terminal writes
 ---@field _ticks integer source ticks advanced
 ---@field _state string pending, running, complete, or cancelled
 ---@field _cancelReason string? last cancellation cause under diagnosis
@@ -921,6 +937,7 @@ function Support.newBody(kind, args, context, services, fields, advance)
     _effectIds = {},
     _advance = advance,
     _patched = {},
+    _occurrenceKey = type(context) == "table" and context.occurrenceKey or nil,
     _compositor = false,
     _scalar = false,
     _ticks = 0,
@@ -1037,7 +1054,10 @@ local function publishSprite(body, sprite, index)
   if type(cell) ~= "table" or type(cell.objs) ~= "table" then
     Support.malformed(kind, "pictures staged sprite cell " .. cellIndex)
   end
-  local alpha = clampAlpha(sprite.alpha)
+  -- Translucent sprites fade through the blend registers alone:
+  -- publishing their authored alpha too would apply the fade twice
+  -- once they ride the OBJ layer.
+  local alpha = sprite.xlu == true and 1 or clampAlpha(sprite.alpha)
   local cos = Support.cosIdx(sprite.rotation)
   local sin = Support.sinIdx(sprite.rotation)
   local scaleX = sprite.scaleX
@@ -1065,10 +1085,8 @@ local function publishSprite(body, sprite, index)
         -- that center and rotated by the sprite's affine Z word.
         local localX = (obj.x + width / 2) * scaleX
         local localY = (obj.y + band * 8 + 4) * scaleY
-        local pivotX = sprite.pivotX * scaleX
-        local pivotY = sprite.pivotY * scaleY
-        local relativeX = localX - pivotX
-        local relativeY = localY - pivotY
+        local relativeX = localX - sprite.pivotX * scaleX
+        local relativeY = localY - sprite.pivotY * scaleY
         -- A sprite-level flip mirrors the whole cell about the sprite
         -- pivot before rotation, exactly like the native negative
         -- affine scale; per-object flips only mirror the texture.
@@ -1078,8 +1096,10 @@ local function publishSprite(body, sprite, index)
         if sprite.flipV == true then
           relativeY = -relativeY
         end
-        local offsetX = pivotX + (relativeX * cos - relativeY * sin) / FX
-        local offsetY = pivotY + (relativeX * sin + relativeY * cos) / FX
+        -- The pivot itself stays fixed under scale: only the distance
+        -- from it scales, so a growing sprite turns about its pivot.
+        local offsetX = sprite.pivotX + (relativeX * cos - relativeY * sin) / FX
+        local offsetY = sprite.pivotY + (relativeX * sin + relativeY * cos) / FX
         local effectId = scene.allocEffect(scene, "configured-sprite")
         local id = effectId.id --[[@as integer]]
         body._effectIds[#body._effectIds + 1] = id
@@ -1093,8 +1113,11 @@ local function publishSprite(body, sprite, index)
           height = 8,
           scaleX = scaleX,
           scaleY = scaleY,
-          rotationZ = Support.clampRotation(sprite.rotation),
+          rotationZ = sprite.rotation % 0x10000,
           alpha = alpha,
+          oamPriority = sprite.priority,
+          drawPriority = sprite.drawPriority,
+          oamMode = sprite.xlu == true and "translucent" or "normal",
           paletteOffset = sprite.paletteOffset + (obj.palette or 0) * 16,
           paletteFade = sprite.paletteFade,
           xOffset2 = origin,
@@ -1129,12 +1152,17 @@ function Body:_restoreOwned(completed)
   releaseDraw(self)
   local scene = self._scene
   local keepPictures = completed == true and self._persist == true
-  if not keepPictures then
-    for _, activation in ipairs(self._patched) do
-      scene.removeTaskPicturePatch(scene, self, activation)
+  if keepPictures then
+    if type(scene.commitTaskPicturePatch) == "function" and type(scene.writeBattlerAnimation) == "function" then
+      for _, activation in ipairs(self._patched) do
+        scene.commitTaskPicturePatch(scene, self, self._occurrenceKey or self, activation)
+      end
     end
     self._patched = {}
   else
+    for _, activation in ipairs(self._patched) do
+      scene.removeTaskPicturePatch(scene, self, activation)
+    end
     self._patched = {}
   end
   if self._compositor then
@@ -1170,13 +1198,16 @@ function Body:stepSourceTick(tick)
     self:_restoreOwned(true)
     return
   end
-  for _, sprite in ipairs(self._sprites) do
-    Support.autoTick(sprite, self._bank, self._kind)
-  end
+  -- The source task draws the sprite and only then advances its
+  -- authored animation, so this tick renders the frame the sprite
+  -- carried into it; the first frame is the sequence's first cell.
   local renderOk, failure = pcall(render, self)
   if not renderOk then
     self:_restoreOwned(false)
     error(failure, 0)
+  end
+  for _, sprite in ipairs(self._sprites) do
+    Support.autoTick(sprite, self._bank, self._kind)
   end
 end
 

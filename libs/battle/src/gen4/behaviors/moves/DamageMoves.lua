@@ -4630,12 +4630,16 @@ local function stepSecretPower(ctx, frame)
 end
 
 -- Brick Break lands its strike, then drops the defender side screens
--- whether or not they softened this blow.
+-- whether or not they softened this blow. Screens standing before the
+-- blow freeze the broken branch on the strike moment, so the one
+-- animation call plays its second arm.
 local function stepBrickBreak(ctx, frame)
   local record = damageRecord(ctx, frame) --[[@as table<string, unknown>]]
-  local outcome = runStriker(ctx, record, {})
+  local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
+  local side = ctx:entryOf(defender).side
+  local screened = ctx:sideEffect(side, "reflect") ~= nil or ctx:sideEffect(side, "lightscreen") ~= nil
+  local outcome = runStriker(ctx, record, screened and { branch = "screens-broken" } or {})
   if outcome.result == "hit" then
-    local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
     ctx:removeBattleEffect(defender, "reflect")
     ctx:removeBattleEffect(defender, "lightscreen")
   end
@@ -4717,7 +4721,30 @@ local function makeStealIntent(mode)
           changed = true
         end
         if changed then
-          ctx:emit("item-intent", causeFor(record), { target = target, mode = mode, item = targetItem })
+          -- A successful steal replays the move animation on its
+          -- second arm behind the transfer moment (subscript_0085
+          -- raises the variant before its second call); removal and
+          -- eating carry no second call. The moment rides beside the
+          -- intent without claiming the strike's primary marking.
+          local facts = nil ---@type table<string, unknown>?
+          if mode == "steal" then
+            local attacker, nativeDefender, targets = strikeRoles(ctx, record, target)
+            facts = {
+              execution = {
+                selectedMove = record.requestedMove,
+                executedMove = record.executingMove,
+                moment = "transfer-complete",
+                branch = "default",
+                attacker = attacker,
+                defender = nativeDefender,
+                targets = targets,
+                damage = 0,
+                power = strikePower(ctx, record),
+                friendship = strikeFriendship(ctx, record),
+              },
+            }
+          end
+          ctx:emit("item-intent", causeFor(record), { target = target, mode = mode, item = targetItem }, nil, facts)
         end
       end
     end

@@ -978,6 +978,98 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
     return Result<Lit>::success(literal_record(std::move(output)));
 }
 
+// Decodes one background palette cycle (battle_anim_system.c
+// BattleAnimBackground_StartPaletteCycle): the member table at the
+// background id's cycle member holds 0xFF-terminated palette
+// offsets and u16 durations at byte 0x80 (0xFF98-terminated), and
+// the following member holds the NCLR palettes each offset indexes
+// into sixteen-color steps. Backgrounds outside the pinned map
+// cycle member 0, like the native switch.
+[[nodiscard]] Result<Lit>
+resolve_background_palette_cycle(EffectState& state, const std::vector<std::uint32_t>& operands) {
+    if (operands.size() != 1U)
+        return Result<Lit>::failure(
+            invalid("battle background palette cycle needs one background id"));
+    const Literal* members =
+        source_table(state.operation.effect_sources, "BAS.BACKGROUND_PALETTE_CYCLE_MEMBERS");
+    if (members == nullptr)
+        return Result<Lit>::failure(invalid("battle background palette cycle members are missing"));
+    const std::int64_t member =
+        lit_int(lit_idx(*members, static_cast<std::int64_t>(operands[0]))).value_or(0);
+    if (member < 0)
+        return Result<Lit>::failure(invalid("battle background palette cycle member is invalid"));
+    constexpr const char* cycle_archive = "NARC_a_0_0_9";
+    auto table_bytes = state.member_plain(cycle_archive, static_cast<std::uint32_t>(member));
+    if (!table_bytes)
+        return Result<Lit>::failure(table_bytes.error());
+    const std::vector<std::byte>& table = table_bytes.value();
+    if (table.size() < 0x82U)
+        return Result<Lit>::failure(invalid("battle background palette cycle table is truncated"));
+    const auto byte_at = [&table](std::size_t index) {
+        return static_cast<std::uint32_t>(std::to_integer<unsigned char>(table[index]));
+    };
+    std::vector<std::uint32_t> offsets;
+    for (std::size_t index = 0;; ++index) {
+        if (index >= table.size() || offsets.size() >= 128U)
+            return Result<Lit>::failure(
+                invalid("battle background palette cycle offsets are unterminated"));
+        const std::uint32_t offset = byte_at(index);
+        if (offset == 0xffU)
+            break;
+        offsets.push_back(offset);
+    }
+    if (offsets.empty())
+        return Result<Lit>::failure(invalid("battle background palette cycle carries no steps"));
+    std::vector<std::uint32_t> durations;
+    for (std::size_t at = 0x80U;; at += 2U) {
+        if (at + 2U > table.size() || durations.size() >= 128U)
+            return Result<Lit>::failure(
+                invalid("battle background palette cycle durations are unterminated"));
+        const std::uint32_t duration = byte_at(at) | (byte_at(at + 1U) << 8U);
+        if (duration == 0xff98U)
+            break;
+        durations.push_back(duration);
+    }
+    if (durations.size() != offsets.size())
+        return Result<Lit>::failure(
+            invalid("battle background palette cycle step counts disagree"));
+    auto palette_bytes = state.member_plain(cycle_archive, static_cast<std::uint32_t>(member) + 1U);
+    if (!palette_bytes)
+        return Result<Lit>::failure(palette_bytes.error());
+    auto palette = decode_palette_payload(palette_bytes.value());
+    if (!palette)
+        return Result<Lit>::failure(palette.error());
+    const Literal* colors = lit_get(palette.value(), "colors");
+    if (colors == nullptr || !lit_is_table(*colors))
+        return Result<Lit>::failure(
+            invalid("battle background palette cycle palettes are missing"));
+    const std::size_t color_count = lit_array_size(*colors);
+    std::vector<Lit> steps;
+    steps.reserve(offsets.size());
+    for (std::size_t step_index = 0; step_index < offsets.size(); ++step_index) {
+        const std::size_t start = static_cast<std::size_t>(offsets[step_index]) * 16U;
+        if (start + 16U > color_count)
+            return Result<Lit>::failure(
+                invalid("battle background palette cycle step exceeds its palettes"));
+        std::vector<Lit> step_colors;
+        step_colors.reserve(16U);
+        for (std::size_t slot = 0; slot < 16U; ++slot) {
+            const Literal* color = lit_idx(*colors, static_cast<std::int64_t>(start + slot + 1U));
+            if (color == nullptr || lit_get(*color, "r") == nullptr ||
+                lit_get(*color, "g") == nullptr || lit_get(*color, "b") == nullptr)
+                return Result<Lit>::failure(
+                    invalid("battle background palette cycle colors are malformed"));
+            step_colors.push_back(rec({{"r", *lit_get(*color, "r")},
+                                       {"g", *lit_get(*color, "g")},
+                                       {"b", *lit_get(*color, "b")}}));
+        }
+        steps.push_back(rec({{"offset", num(offsets[step_index])},
+                             {"duration", num(durations[step_index])},
+                             {"colors", literal_array(std::move(step_colors))}}));
+    }
+    return Result<Lit>::success(rec({{"paletteCycle", literal_array(std::move(steps))}}));
+}
+
 [[nodiscard]] Result<Lit> resolve_source_input(EffectState& state, const std::string& role,
                                                const std::vector<std::uint32_t>& operands) {
     if (role == "managed-sprite-manager-capacities")
@@ -990,6 +1082,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
         return resolve_configured_sprite_staging(state, operands);
     if (role == "managed-sprite-template")
         return resolve_managed_template(state, operands);
+    if (role == "battle-background-palette-cycle")
+        return resolve_background_palette_cycle(state, operands);
     return resolve_selected_source(state, role, operands);
 }
 
@@ -1618,9 +1712,10 @@ Result<Operation> decode_battle_effect(const InputValue& sources, const InputVal
     operation.effect_sources = decoded_sources.value();
     // Every table the resolvers read must arrive from Lua; a missing key
     // is a malformed parameter, never a silent default.
-    static constexpr std::array<const char*, 52> required_source_tables{
+    static constexpr std::array<const char*, 51> required_source_tables{
         "BAS.ANIMATION_NARCS",
         "BAS.BACKGROUND_MEMBER_ROWS",
+        "BAS.BACKGROUND_PALETTE_CYCLE_MEMBERS",
         "BAS.BATTLER_PICTURE_TARGETS",
         "BAS.CONFIGURED_SPRITE_TASK_COUNT",
         "BAS.DISPATCH_ENTRIES",
@@ -1656,8 +1751,6 @@ Result<Operation> decode_battle_effect(const InputValue& sources, const InputVal
         "BAS.SPRITE_EFFECT_MODES",
         "BAS.SUPPORTING_OVERLAYS",
         "BAS.TRANSITION_NARC",
-        "BAS.VISUAL_TASK_KINDS",
-        "BAS.VISUAL_UPDATE_KINDS",
         "BPS.FEEDBACK_DISPLAY_POLICY",
         "BPS.MAIN_OBJ_PALETTE_BASE",
         "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",

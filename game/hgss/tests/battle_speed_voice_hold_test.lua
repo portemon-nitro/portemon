@@ -188,6 +188,42 @@ function T.single_rate_holds_native_effect_voices_until_they_finish()
   end
 end
 
+function T.animation_cry_plays_the_default_form_cry_for_alternate_formes()
+  local screen = newScreen(nil, { effectDone = true })
+  local ok, failure = xpcall(function()
+    screen._timeline = {
+      battlers = function()
+        return { { combatant = 7, species = "SHAYMIN", form = 1 } }
+      end,
+    }
+    screen._monCatalog = {
+      species = function()
+        return { nativeId = 492 }
+      end,
+    }
+    local played = nil
+    screen._battleAudio.playCry = function(_, spec)
+      played = spec
+      return true
+    end
+    screen._player._audio.play("animation-cry", {
+      kind = "cry",
+      combatant = 7,
+      pattern = 0,
+      pan = 0,
+      volume = 100,
+    })
+    Assert.notNil(played, "the animation cry reaches the voice sink")
+    Assert.equal(played.form, 0, "the animation cry names the default forme")
+  end, debug.traceback)
+  pcall(function()
+    screen:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 function T.fast_rate_releases_native_effect_voices_without_waiting()
   local screen = newScreen(4, { effectDone = false })
   local ok, failure = xpcall(function()

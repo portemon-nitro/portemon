@@ -253,16 +253,6 @@ local TASK_START_RULES = {
   ["picture-active-and-animation-attribute"] = true,
 }
 
-local VISUAL_UPDATE_KINDS = {
-  ["no-axis-change"] = true,
-  ["increase-x"] = true,
-  ["decrease-x"] = true,
-  ["increase-y"] = true,
-  ["decrease-y"] = true,
-  ["increase-x-and-y"] = true,
-  ["decrease-x-and-y"] = true,
-}
-
 local RUNTIME_SELECTIONS = {
   ["battle-background-screen-selection"] = true,
   ["battle-background-three-way-screen-selection"] = true,
@@ -1273,7 +1263,6 @@ local ENUM_FIELDS = {
   { name = "cursorRule", values = CURSOR_RULES },
   { name = "taskKind", values = TASK_KINDS },
   { name = "taskContext", values = TASK_CONTEXTS },
-  { name = "updateKind", values = VISUAL_UPDATE_KINDS },
   { name = "mode", values = SPRITE_EFFECT_MODES },
   { name = "runtimeSelection", values = RUNTIME_SELECTIONS },
   { name = "battlerTarget", values = BATTLER_TARGETS },
@@ -1466,6 +1455,69 @@ local function checkCallbackInvocation(instruction, context, code, field)
 end
 
 local function checkVisualTask(instruction, context, code, field)
+  local isSwitch = instruction.taskKind == "battle-background-resource-load"
+    or instruction.taskKind == "battle-presentation-resource-cleanup"
+  if isSwitch then
+    local func = instruction.switchFunc
+    if type(func) ~= "number" or func % 1 ~= 0 or func < 0 or func > 5 then
+      fail(code, field .. ".switchFunc must be an integer background switch function in 0..5", context)
+    end
+    for _, name in ipairs({ "switchFadeWait", "restoreFadeWait" }) do
+      local wait = instruction[name]
+      if wait ~= nil and (type(wait) ~= "number" or wait % 1 ~= 0) then
+        fail(code, field .. "." .. name .. " must be an integer fade wait", context)
+      end
+    end
+    local cycle = instruction.paletteCycle
+    if cycle ~= nil then
+      if type(cycle) ~= "table" or #cycle < 1 then
+        fail(code, field .. ".paletteCycle must be a non-empty step array", context)
+      else
+        for stepIndex, step in ipairs(cycle) do
+          local colors = type(step) == "table" and step.colors or nil
+          if
+            type(step) ~= "table"
+            or type(step.offset) ~= "number"
+            or step.offset % 1 ~= 0
+            or type(step.duration) ~= "number"
+            or step.duration % 1 ~= 0
+            or type(colors) ~= "table"
+            or #colors ~= 16
+          then
+            fail(
+              code,
+              field .. ".paletteCycle[" .. stepIndex .. "] must carry an offset, a duration, and sixteen colors",
+              context
+            )
+          else
+            for colorIndex, color in ipairs(colors) do
+              if
+                type(color) ~= "table"
+                or type(color.r) ~= "number"
+                or color.r % 1 ~= 0
+                or color.r < 0
+                or color.r > 255
+                or type(color.g) ~= "number"
+                or color.g % 1 ~= 0
+                or color.g < 0
+                or color.g > 255
+                or type(color.b) ~= "number"
+                or color.b % 1 ~= 0
+                or color.b < 0
+                or color.b > 255
+              then
+                fail(
+                  code,
+                  field .. ".paletteCycle[" .. stepIndex .. "].colors[" .. colorIndex .. "] must carry byte channels",
+                  context
+                )
+              end
+            end
+          end
+        end
+      end
+    end
+  end
   if instruction.taskKind == "battle-background-resource-load" and instruction.resourceKeys ~= nil then
     checkSlotClosure(
       instruction.resourceKeys,
@@ -2045,7 +2097,16 @@ local OPERATIONS = {
   ["branch-on-parameter"] = { values = true, fields = { "branchTarget" } },
   ["start-visual-task"] = {
     values = true,
-    fields = { "taskKind", "resourceKeys", "runtimeSelection", "backgroundResourceSets" },
+    fields = {
+      "taskKind",
+      "resourceKeys",
+      "runtimeSelection",
+      "backgroundResourceSets",
+      "switchFunc",
+      "switchFadeWait",
+      "restoreFadeWait",
+      "paletteCycle",
+    },
     check = checkVisualTask,
   },
   ["wait-for-battle-phase"] = { values = 1, fields = { "cursorRule" } },
@@ -2136,11 +2197,6 @@ local OPERATIONS = {
   ["start-sprite-effect"] = { values = 2, fields = { "taskKind", "taskStartRule", "mode" } },
   ["clear-sprite-slot"] = { values = true },
   ["wait-for-confirm-input"] = { values = 1, fields = { "cursorRule" } },
-  ["update-battle-visual"] = {
-    values = 3,
-    fields = { "taskKind", "updateKind", "resourceKeys", "runtimeSelection" },
-    check = checkVisualTask,
-  },
   ["branch-on-battle-flag"] = { values = true, fields = { "branchTarget", "alternateTarget" } },
 }
 

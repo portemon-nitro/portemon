@@ -15,7 +15,8 @@
 ---@field key string semantic effect layer identity
 ---@field rasterizer NitroBg3 mutable indexed BG3 layer
 ---@class BattleScene
----@field _entries table<string, { visible: boolean, phase: string, x?: number, targetX?: number, stepX?: number, wait?: integer }> source entry task by combatant and activation identity
+---@field _entries table<string, { visible: boolean, phase: string, x?: number, targetX?: number, stepX?: number, wait?: integer, portraitSelector?: string }> source entry task by combatant and activation identity
+---@field _drawTick integer host ticks accepted behind the draw-loop start ticks
 ---@field _opened boolean true once the first observation installed the opening positions
 ---@field _scroll { x: number, y: number } background viewport scroll in native pixels
 ---@field _effectScroll { x: number, y: number } effect-layer (BG2) viewport scroll in native pixels
@@ -27,7 +28,7 @@
 ---@field _pictureAnimations table<string, table<string, unknown>> native Pokepic tasks by activation
 ---@field _pictureMotions table<string, BattleScene.PictureMotionTask> baked send-out motion cursors by activation
 ---@field _pictureStates table<string, { base: table<string, unknown>, current: table<string, unknown>, animation?: table<string, unknown> }> activation-scoped appearance, transform and animation snapshot
----@field _taskPicturePatches table<string, { owner: integer|table<string, unknown>, patch: table<string, unknown> }> task-owned transient picture overlays by activation
+---@field _taskPicturePatches table<string, { patch: table<string, unknown>, owners: table<string, integer|table<string, unknown>> }> task-owned transient picture overlays by activation, one owner per field
 ---@field _taskScalarPatches table<table<string, unknown>, table<string, unknown>> task-owned transient hardware register overlays by owning task
 ---@field _taskScalarPatchClock integer publication order behind newest-overlay reads
 ---@field _taskScalarPatchOrder table<table<string, unknown>, integer> publication order by owning task
@@ -106,6 +107,7 @@ function BattleScene.new()
     _battlerSpriteSlots = {},
     _animationSprites = {},
     _animationSpriteDrawLoops = {},
+    _drawTick = 0,
     _animationSpriteDrawWindows = {},
     _animationSpriteManagers = {},
     _animationSystemBlend = nil,
@@ -658,8 +660,6 @@ local PICTURE_STATE_FIELDS = {
   affineWidth = true,
   affineHeight = true,
   pictureVisible = true,
-  centerX = true,
-  centerY = true,
   pictureXOffset = true,
   pictureXOffset2 = true,
   pictureYOffset2 = true,
@@ -946,8 +946,6 @@ local FIELD_CHECKS = {
   rotation = checkFiniteNumber,
   scaleX = checkFiniteNumber,
   scaleY = checkFiniteNumber,
-  centerX = checkPixelOffset,
-  centerY = checkPixelOffset,
   rotationX = checkAngleIndex,
   rotationY = checkAngleIndex,
   rotationZ = checkAngleIndex,
@@ -1024,13 +1022,35 @@ function BattleScene:applyPictureState(battler, patch)
   return copyPictureState(current)
 end
 
+-- The affine and scale attributes move as one hardware group: a
+-- write to any of them first drops the group's fields another task
+-- holds, so the merged patch never mixes two tasks' scale pairs.
+local AFFINE_GROUP_FIELDS = {
+  affineMode = true,
+  affineWidth = true,
+  affineHeight = true,
+  scaleX = true,
+  scaleY = true,
+}
+
+-- Drops one slot once its merged patch is empty.
+---@param patches table<string, unknown> task picture patch slots by activation
+---@param key string activation key behind the slot
+---@param slot table<string, unknown> slot under inspection
+local function clearEmptySlot(patches, key, slot)
+  if next(slot.patch) == nil then
+    patches[key] = nil
+  end
+end
+
 -- Applies one task-owned transient picture overlay for an activation.
 -- Unlike saved appearance patches, the overlay never becomes the
 -- activation's appearance: removal drops it exactly, which lets short
--- native picture tasks own their whole visible lifetime. The overlay
--- merges over the saved appearance in pictureState reads; removal
--- clears only the slot still owned by the same task identity, so a
--- newer overlay is never restored away by an older task.
+-- native picture tasks own their whole visible lifetime. Each field
+-- belongs to the last task that wrote it, so concurrent tasks on one
+-- battler compose instead of erasing each other; the overlay merges
+-- over the saved appearance in pictureState reads, and a dropped
+-- field falls back to that saved appearance.
 ---@param owner integer|table<string, unknown> transient effect identity or the owning imageless task behind the overlay
 ---@param battler table<string, unknown> activation receiving the overlay
 ---@param patch table<string, unknown> source picture attributes under overlay
@@ -1050,17 +1070,41 @@ function BattleScene:applyTaskPicturePatch(owner, battler, patch)
   local overlay = checkedPicturePatch(patch)
   local slot = self._taskPicturePatches[key]
   if slot == nil then
-    slot = {}
+    slot = { patch = {}, owners = {} }
     self._taskPicturePatches[key] = slot
   end
-  slot.owner = owner
-  slot.patch = overlay
+  for field, holder in pairs(slot.owners) do
+    if holder == owner and overlay[field] == nil then
+      slot.patch[field] = nil
+      slot.owners[field] = nil
+    end
+  end
+  local groupTouched = false
+  for field in pairs(AFFINE_GROUP_FIELDS) do
+    if overlay[field] ~= nil then
+      groupTouched = true
+      break
+    end
+  end
+  if groupTouched then
+    for field in pairs(AFFINE_GROUP_FIELDS) do
+      local holder = slot.owners[field]
+      if holder ~= nil and holder ~= owner then
+        slot.patch[field] = nil
+        slot.owners[field] = nil
+      end
+    end
+  end
+  for field, value in pairs(overlay) do
+    slot.patch[field] = value
+    slot.owners[field] = owner
+  end
 end
 
--- Removes one task-owned overlay only while the same task still owns
--- the slot; a newer overlay or an empty slot stays untouched. Silent
--- by design: teardown paths call this after completion, cancellation,
--- and failure alike.
+-- Removes only the fields the owning task still holds; a field a
+-- newer task took over stays, and the slot deletes once no field is
+-- left. Silent by design: teardown paths call this after completion,
+-- cancellation, and failure alike.
 ---@param owner integer|table<string, unknown> transient effect identity or the owning imageless task behind the overlay
 ---@param battler table<string, unknown> activation behind the overlay
 function BattleScene:removeTaskPicturePatch(owner, battler)
@@ -1075,8 +1119,14 @@ function BattleScene:removeTaskPicturePatch(owner, battler)
   end
   local key = entryKey(battler)
   local slot = self._taskPicturePatches[key]
-  if slot ~= nil and slot.owner == owner then
-    self._taskPicturePatches[key] = nil
+  if slot ~= nil then
+    for field, holder in pairs(slot.owners) do
+      if holder == owner then
+        slot.patch[field] = nil
+        slot.owners[field] = nil
+      end
+    end
+    clearEmptySlot(self._taskPicturePatches, key, slot)
   end
 end
 
@@ -1254,6 +1304,26 @@ function BattleScene:pictureState(battler)
   return merged
 end
 
+-- The portrait selector the activation currently displays: the merged
+-- picture state wins, then the selector the latest observed battler
+-- facts carried. Copy creation and facing reloads read it so a copy
+-- freezes the displayed portrait instead of the live one.
+---@param battler table<string, unknown> activation whose displayed portrait is read
+---@return string? displayed portrait selector, absent before a selector is known
+function BattleScene:displayedPortraitSelector(battler)
+  assert(not self._released, "released scenes expose no displayed portrait")
+  assert(
+    type(battler) == "table" and type(battler.combatant) == "number",
+    "displayed portraits use an activation identity"
+  )
+  local state = self:pictureState(battler)
+  if state ~= nil and type(state.portraitSelector) == "string" then
+    return state.portraitSelector
+  end
+  local entry = self._entries[entryKey(battler)]
+  return entry ~= nil and entry.portraitSelector or nil
+end
+
 -- The same per-activation presentation view as pictureState, written into
 -- one scene-owned record per activation that the next read of that
 -- activation rewrites: per-frame readers copy its fields out immediately
@@ -1318,8 +1388,10 @@ end
 
 -- Writes one persistent native picture write for an activation: canonical
 -- center, affine, visibility and palette fields survive task retirement
--- until an explicit reset. The previous values are journaled behind the
--- owning task so cancellation restores only fields that owner still owns.
+-- until an explicit reset. The saved values before the write are
+-- journaled behind the owner so cancellation restores them, and the
+-- write drops the same-named task fields below it: a saved write is the
+-- newest word on its fields, exactly like a retail attribute write.
 ---@param owner table<string, unknown>|integer owning task behind the write
 ---@param activation table<string, unknown> activation receiving the write
 ---@param patch table<string, unknown> source picture attributes to persist
@@ -1330,21 +1402,99 @@ function BattleScene:writeBattlerAnimation(owner, activation, patch)
     "picture writes use an activation identity"
   )
   assert(type(patch) == "table", "picture writes read source attributes")
-  local current = self:pictureState(activation) or {}
+  local key = entryKey(activation)
+  local owned = self._pictureStates[key]
+  local saved = owned ~= nil and copyPictureState(owned.current) or pictureStateFrom(activation)
   local journal = self._animationJournals[owner]
   if journal == nil then
     journal = {}
     self._animationJournals[owner] = journal
   end
-  local key = entryKey(activation)
   for field in pairs(patch) do
-    journal[#journal + 1] = { key = key, field = field, had = current[field] ~= nil, old = current[field] }
+    journal[#journal + 1] = { key = key, field = field, had = saved[field] ~= nil, old = saved[field] }
+  end
+  local slot = self._taskPicturePatches[key]
+  if slot ~= nil then
+    for field in pairs(patch) do
+      slot.patch[field] = nil
+      slot.owners[field] = nil
+    end
+    clearEmptySlot(self._taskPicturePatches, key, slot)
   end
   self:applyPictureState(activation, patch)
 end
 
--- Restores fields one owner persisted while it still owns them: later
--- owner writes are never restored away. Silent when nothing is journaled.
+-- Persists the fields one task still owns into the saved picture state
+-- under a journal owner, then drops the task's patch: a completing
+-- persisting task (a lunge, a slide, a reset) keeps its terminal values
+-- exactly like a retail attribute write, without leaving them in the
+-- transient layer a later task could drop. The stepped palette fade
+-- commits in its stepped form, which the source patch checker would
+-- reject, so it lands in the saved state directly behind the same
+-- journal. Silent when the task holds no fields.
+---@param owner integer|table<string, unknown> task behind the transient patch
+---@param journalOwner table<string, unknown>|integer owner behind the saved write
+---@param battler table<string, unknown> activation behind the patch
+function BattleScene:commitTaskPicturePatch(owner, journalOwner, battler)
+  if self._released then
+    return
+  end
+  if type(battler) ~= "table" or type(battler.combatant) ~= "number" then
+    return
+  end
+  local key = entryKey(battler)
+  local slot = self._taskPicturePatches[key]
+  if slot == nil then
+    return
+  end
+  local subset = {}
+  for field, holder in pairs(slot.owners) do
+    if holder == owner then
+      subset[field] = slot.patch[field]
+    end
+  end
+  if next(subset) == nil then
+    return
+  end
+  journalOwner = journalOwner or owner
+  local fade = subset.paletteFade
+  subset.paletteFade = nil
+  if fade ~= nil then
+    fade = copyPictureState({ paletteFade = fade }).paletteFade
+    local owned = self._pictureStates[key]
+    local savedFade = owned ~= nil and owned.current.paletteFade or nil
+    local journal = self._animationJournals[journalOwner]
+    if journal == nil then
+      journal = {}
+      self._animationJournals[journalOwner] = journal
+    end
+    journal[#journal + 1] = {
+      key = key,
+      field = "paletteFade",
+      had = savedFade ~= nil,
+      old = savedFade ~= nil and copyPictureState({ paletteFade = savedFade }).paletteFade or nil,
+    }
+  end
+  if next(subset) ~= nil then
+    self:writeBattlerAnimation(journalOwner, battler, subset)
+  end
+  if fade ~= nil then
+    if self._pictureStates[key] == nil then
+      self:applyPictureState(battler, {})
+    end
+    self._pictureStates[key].current.paletteFade = fade
+    slot = self._taskPicturePatches[key]
+    if slot ~= nil then
+      slot.patch.paletteFade = nil
+      slot.owners.paletteFade = nil
+    end
+  end
+  self:removeTaskPicturePatch(owner, battler)
+end
+
+-- Restores the saved fields one owner persisted on one activation,
+-- newest write first so a field written twice returns to its first
+-- saved value. Silent when nothing is journaled.
 ---@param owner table<string, unknown>|integer owning task behind the restore
 ---@param activation table<string, unknown> activation behind the restore
 function BattleScene:restoreBattlerAnimation(owner, activation)
@@ -1357,7 +1507,8 @@ function BattleScene:restoreBattlerAnimation(owner, activation)
   end
   local key = entryKey(activation)
   local remaining = {}
-  for _, record in ipairs(journal) do
+  for index = #journal, 1, -1 do
+    local record = journal[index]
     if record.key == key then
       local owned = self._pictureStates[key]
       if owned ~= nil then
@@ -1374,8 +1525,38 @@ function BattleScene:restoreBattlerAnimation(owner, activation)
   if #remaining == 0 then
     self._animationJournals[owner] = nil
   else
-    self._animationJournals[owner] = remaining
+    local ordered = {}
+    for index = #remaining, 1, -1 do
+      ordered[#ordered + 1] = remaining[index]
+    end
+    self._animationJournals[owner] = ordered
   end
+end
+
+-- Restores every saved field one journal owner persisted, newest write
+-- first: occurrence cancellation returns each battler to the state its
+-- own writes replaced, without touching other owners' writes.
+---@param owner table<string, unknown>|integer owning task behind the restore
+function BattleScene:restoreBattlerAnimations(owner)
+  if self._released then
+    return
+  end
+  local journal = self._animationJournals[owner]
+  if journal == nil then
+    return
+  end
+  for index = #journal, 1, -1 do
+    local record = journal[index]
+    local owned = self._pictureStates[record.key]
+    if owned ~= nil then
+      if record.had then
+        owned.current[record.field] = record.old
+      else
+        owned.current[record.field] = nil
+      end
+    end
+  end
+  self._animationJournals[owner] = nil
 end
 
 -- Writes one independent animation plane binding for an engine: the main
@@ -1443,6 +1624,7 @@ function BattleScene:writeAnimationCompositor(owner, engine, patch)
     local steps = math.floor(patch.brightnessSteps)
     if steps > 0 then
       self._brightnessFlash = {
+        fresh = true,
         steps = steps,
         phase = "in",
         cur = 0,
@@ -1761,6 +1943,7 @@ function BattleScene:animationFrame()
   local subCompositor = self._animationCompositor.sub or EMPTY
   copyFrameInto(frame.mosaic, mainCompositor.mosaic or subCompositor.mosaic or EMPTY, 1)
   frame.scanlineLayer = self._scanlineLayer or "battlefield"
+  frame.backgroundLayerInstalled = #self._backgroundLayers > 0
   for index in pairs(frame.particles) do
     frame.particles[index] = nil
   end
@@ -1798,7 +1981,11 @@ function BattleScene:observe(battlers)
     end
     for _, battler in ipairs(battlers) do
       if type(battler) == "table" and type(battler.combatant) == "number" then
-        self._entries[entryKey(battler)] = { visible = battler.visible ~= false, phase = "complete" }
+        self._entries[entryKey(battler)] = {
+          visible = battler.visible ~= false,
+          phase = "complete",
+          portraitSelector = type(battler.portraitSelector) == "string" and battler.portraitSelector or nil,
+        }
       end
     end
     self._opened = true
@@ -1810,9 +1997,13 @@ function BattleScene:observe(battlers)
       local visible = battler.visible ~= false
       local known = self._entries[key]
       if known == nil then
-        self._entries[key] = { visible = visible, phase = "complete" }
+        known = { visible = visible, phase = "complete" }
+        self._entries[key] = known
       elseif known.visible == true and not visible then
         known.visible = false
+      end
+      if type(battler.portraitSelector) == "string" then
+        known.portraitSelector = battler.portraitSelector
       end
     end
   end
@@ -2133,8 +2324,35 @@ local function stepBrightnessFlash(flash)
   return true
 end
 
+-- One native background palette-cycle step (battle_anim_system.c
+-- BattleAnimTask_BgPaletteCycle): the first step loads the first
+-- palette entry at once, later steps load the next entry once the
+-- timer reaches the following entry's duration minus two. Entries
+-- patch palette-slot window 144..159 of the installed effect layer.
+---@param cycle table<string, unknown> running palette cycle behind advancement
+local function stepBackgroundPaletteCycle(cycle)
+  local steps = cycle.steps --[[@as table<integer, { duration: integer, colors: table<integer, { r: integer, g: integer, b: integer }> }>]]
+  local index = cycle.index --[[@as integer]]
+  if cycle.started ~= true then
+    cycle.timer = 255
+    cycle.started = true
+  end
+  local timer = cycle.timer --[[@as integer]]
+  if timer < steps[index].duration - 2 then
+    cycle.timer = timer + 1
+    return
+  end
+  local colors = steps[index].colors
+  for slot = 1, 16 do
+    cycle.scene:patchBackgroundLayerPalette(cycle.key, 143 + slot, colors[slot])
+  end
+  cycle.timer = 0
+  cycle.index = index >= #steps and 1 or index + 1
+end
+
 function BattleScene:stepHostTick()
   assert(not self._released, "released scenes step nothing")
+  self._drawTick = self._drawTick + 1
   for _, entry in pairs(self._entries) do
     if entry.phase == "waiting" then
       if assert(entry.wait, "entry wait has its source counter") > 1 then
@@ -2240,23 +2458,48 @@ function BattleScene:stepHostTick()
   end
   local flash = self._brightnessFlash
   if flash ~= nil and type(main) == "table" then
-    if stepBrightnessFlash(flash) then
+    if flash.fresh == true then
+      flash.fresh = nil
+    elseif stepBrightnessFlash(flash) then
       if flash.phase == "in" then
         flash.phase = "out"
         flash.target = 0
         flash.dir = -1
         flash.fracCount = 0
-        main.brightness = { mode = "down", coefficient = flash.cur, planes = BRIGHTNESS_FLASH_PLANES }
+        main.brightness = { mode = "up", coefficient = flash.cur, planes = BRIGHTNESS_FLASH_PLANES }
       else
         self._brightnessFlash = nil
         main.brightness = { mode = "none", coefficient = 0, planes = BRIGHTNESS_FLASH_PLANES }
       end
     else
       main.brightness = {
-        mode = flash.phase == "in" and "up" or "down",
+        mode = "up",
         coefficient = flash.cur,
         planes = BRIGHTNESS_FLASH_PLANES,
       }
+    end
+  end
+  -- The background palette cycle advances once per host tick beside
+  -- the scroll and flash host state; its first host tick after a
+  -- switch load only clears the fresh mark, so the first palette
+  -- lands on the tick after the load step.
+  local cycle = self._backgroundPaletteCycle
+  if type(cycle) == "table" then
+    if cycle.fresh == true then
+      cycle.fresh = nil
+    else
+      local installed = false
+      for _, layer in ipairs(self._backgroundLayers) do
+        if layer.key == cycle.key then
+          installed = true
+          break
+        end
+      end
+      if installed then
+        stepBackgroundPaletteCycle(cycle)
+      else
+        self._backgroundPaletteCycle = nil
+      end
     end
   end
 end
@@ -2781,10 +3024,38 @@ function BattleScene:removeBackgroundLayer(key)
   for index, layer in ipairs(self._backgroundLayers) do
     if layer.key == key then
       table.remove(self._backgroundLayers, index)
+      local cycle = self._backgroundPaletteCycle
+      if type(cycle) == "table" and cycle.key == key then
+        self._backgroundPaletteCycle = nil
+      end
       return
     end
   end
   error("unknown effect BG layer: " .. key, 0)
+end
+
+-- Starts the native background palette cycle (flagged effect
+-- backgrounds only) over one installed layer: steps carry a frame
+-- duration and sixteen replacement colors for palette indices
+-- 144..159, and the cycle loops until it is stopped or its layer
+-- leaves the scene.
+---@param key string semantic effect layer identity behind the cycle
+---@param steps table<integer, { duration: integer, colors: table<integer, { r: integer, g: integer, b: integer }> }> decoded cycle steps
+function BattleScene:startBackgroundPaletteCycle(key, steps)
+  assert(not self._released, "released scenes cycle no palettes")
+  assert(type(key) == "string" and key ~= "", "palette cycles name their effect layer")
+  assert(type(steps) == "table" and #steps >= 1, "palette cycles carry at least one step")
+  for _, step in ipairs(steps) do
+    assert(type(step) == "table" and type(step.duration) == "number", "palette cycle steps carry durations")
+    assert(type(step.colors) == "table" and #step.colors >= 16, "palette cycle steps carry sixteen colors")
+  end
+  self._backgroundPaletteCycle =
+    { key = key, steps = steps, index = 1, timer = 0, started = false, fresh = true, scene = self }
+end
+
+-- Stops the running background palette cycle, if any.
+function BattleScene:stopBackgroundPaletteCycle()
+  self._backgroundPaletteCycle = nil
 end
 
 -- Applies a source-indexed patch to one installed effect layer.
@@ -2877,16 +3148,26 @@ function BattleScene:installStripeLayer(payload)
   for index = 1, (topBank + 1) * 16 do
     colors[index] = { r = 0, g = 0, b = 0 }
   end
-  for index, color in ipairs(staged) do
-    if type(color) ~= "table" then
-      break
+  if #staged > 16 then
+    -- A full staged palette (the battlefield copy behind a
+    -- background cross-fade) already carries every bank at its
+    -- hardware position; copy it verbatim instead of banking it.
+    for index, color in ipairs(staged) do
+      local typed = color --[[@as table<string, unknown>]]
+      colors[index] = { r = typed.r or 0, g = typed.g or 0, b = typed.b or 0 }
     end
-    local slot = topBank * 16 + index
-    if slot > (topBank + 1) * 16 then
-      break
+  else
+    for index, color in ipairs(staged) do
+      if type(color) ~= "table" then
+        break
+      end
+      local slot = topBank * 16 + index
+      if slot > (topBank + 1) * 16 then
+        break
+      end
+      local typed = color --[[@as table<string, unknown>]]
+      colors[slot] = { r = typed.r or 0, g = typed.g or 0, b = typed.b or 0 }
     end
-    local typed = color --[[@as table<string, unknown>]]
-    colors[slot] = { r = typed.r or 0, g = typed.g or 0, b = typed.b or 0 }
   end
   self._stripe = {
     rasterizer = NitroBg3.new({
@@ -2899,6 +3180,21 @@ function BattleScene:installStripeLayer(payload)
     scrollX = 0,
     scrollY = 0,
   }
+end
+
+-- Copies the persistent battlefield plane onto the transition
+-- (BG2) plane behind a background blend cross-fade: retail loads
+-- the current battle background into BG2 so the blend can mix it
+-- against the incoming effect plane on BG3.
+function BattleScene:copyBattlefieldToStripe()
+  assert(not self._released, "released scenes copy no battlefield")
+  local background = assert(self._background, "battlefield copies require the persistent BG3 scene")
+  self:installStripeLayer({
+    characters = background.characters,
+    colorMode = background.colorMode,
+    map = background.map,
+    palette = background.palette,
+  })
 end
 
 -- Moves the installed stripe backdrop by native pixels; the renderer
@@ -2985,8 +3281,14 @@ function BattleScene:install(battler)
   local key = entryKey(battler)
   if self._entries[key] == nil then
     local visible = battler.visible ~= false
-    self._entries[key] = { visible = visible, phase = "complete" }
+    self._entries[key] = {
+      visible = visible,
+      phase = "complete",
+      portraitSelector = type(battler.portraitSelector) == "string" and battler.portraitSelector or nil,
+    }
     self._opened = true
+  elseif type(battler.portraitSelector) == "string" then
+    self._entries[key].portraitSelector = battler.portraitSelector
   end
 end
 
@@ -3053,7 +3355,7 @@ end
 -- producer owns its animation policy and chooses the staged resource;
 -- this scene only carries native placement and appearance into rendering.
 ---@param id integer live effect identity under updating
----@param picture { assetKey: string, selector: string, centerX: number, centerY: number, zCenter: number, width: number, height: number, alpha: number, rotationX?: integer, rotationY?: integer, rotationZ?: integer, tintR?: number, tintG?: number, tintB?: number, paletteFade?: table<string, unknown>, xOffset2?: integer, yOffset2?: integer, flipH?: boolean, flipV?: boolean } staged picture state
+---@param picture { assetKey: string, selector: string, centerX: number, centerY: number, zCenter: number, width: number, height: number, alpha: number, rotationX?: integer, rotationY?: integer, rotationZ?: integer, tintR?: number, tintG?: number, tintB?: number, paletteFade?: table<string, unknown>, xOffset2?: integer, yOffset2?: integer, flipH?: boolean, flipV?: boolean, oamPriority?: integer, oamMode?: string, drawPriority?: integer } staged picture state
 function BattleScene:setEffectPicture(id, picture)
   assert(not self._released, "released scenes update no effects")
   assert(type(picture) == "table", "transient pictures carry staged state")
@@ -3086,6 +3388,32 @@ function BattleScene:setEffectPicture(id, picture)
   end
   if picture.flipV ~= nil then
     assert(type(picture.flipV) == "boolean", "transient pictures flip vertically by flag")
+  end
+  -- A picture carrying an OAM priority rides the sprite layer; its
+  -- mode selects the native blending treatment there.
+  if picture.oamPriority ~= nil then
+    assert(
+      type(picture.oamPriority) == "number"
+        and picture.oamPriority % 1 == 0
+        and picture.oamPriority >= 0
+        and picture.oamPriority <= 3,
+      "transient pictures carry OAM priority 0..3"
+    )
+  end
+  if picture.drawPriority ~= nil then
+    assert(
+      type(picture.drawPriority) == "number" and picture.drawPriority % 1 == 0 and picture.drawPriority >= 0,
+      "transient pictures carry a whole-number draw priority"
+    )
+  end
+  if picture.oamMode ~= nil then
+    assert(
+      picture.oamMode == "normal"
+        or picture.oamMode == "translucent"
+        or picture.oamMode == "semitransparent"
+        or picture.oamMode == "object-window",
+      "transient pictures carry a known OAM mode"
+    )
   end
   local copy = {}
   for key, value in pairs(picture) do
@@ -3241,7 +3569,7 @@ end
 -- must propagate instead of leaving the task to run without its sprite.
 ---@param ownerKey string source animation occurrence identity
 ---@param spriteSlot integer source managed-sprite slot
----@param battlerActivation { combatant: integer, activation: integer } selected source picture
+---@param battlerActivation { combatant: integer, activation: integer, portraitSelector: string? } selected source picture
 ---@param follow boolean whether source task follows its battler picture
 function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivation, follow)
   assert(not self._released, "released scenes publish no battler sprites")
@@ -3286,9 +3614,19 @@ function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivatio
     -- resolves the creation-time selector's first frame instead of the
     -- live battler texture, so later frame, palette, form, or visibility
     -- mutations move only the source-defined follow transform, never the
-    -- copy's pixels. Absent while the activation carries no appearance.
-    if type(appearance) == "table" and type(appearance.portraitSelector) == "string" then
-      record.picture.frozenSelector = appearance.portraitSelector
+    -- copy's pixels. The caller-supplied displayed selector wins, then
+    -- the picture state's, then the latest observed battler facts'.
+    local frozenSelector = nil
+    if type(battlerActivation.portraitSelector) == "string" and battlerActivation.portraitSelector ~= "" then
+      frozenSelector = battlerActivation.portraitSelector
+    elseif type(appearance) == "table" and type(appearance.portraitSelector) == "string" then
+      frozenSelector = appearance.portraitSelector
+    else
+      local entry = self._entries[entryKey(battlerActivation)]
+      frozenSelector = entry ~= nil and entry.portraitSelector or nil
+    end
+    if type(frozenSelector) == "string" and frozenSelector ~= "" then
+      record.picture.frozenSelector = frozenSelector
     end
     slots[spriteSlot] = record.id
     published = true
@@ -3301,6 +3639,12 @@ function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivatio
     error(err, 0)
   end
   assert(published, "battler sprites publish their slot")
+  -- A copy of a battler vanished at creation starts hidden, exactly
+  -- like the native sprite the script creates from that picture; a
+  -- battler vanishing later keeps its already visible copy.
+  if type(appearance) == "table" and appearance.vanished == true then
+    self:setAnimationSpriteDrawFlag(spriteSlot, false)
+  end
 end
 
 -- Reports whether one occurrence sprite slot already exists: script opcodes
@@ -3406,6 +3750,35 @@ function BattleScene:setBattlerSpriteOamMode(ownerKey, spriteSlot, mode)
   record.picture.oamMode = mode
 end
 
+-- Writes one per-copy native scale behind an effect task: the
+-- renderer multiplies the copy rectangle by scale/256 about its
+-- center. Scales clear when the slot releases.
+---@param ownerKey string source animation occurrence identity behind the slot
+---@param spriteSlot integer source managed-sprite slot under scaling
+---@param scaleX number native horizontal scale behind the copy (256 is natural size)
+---@param scaleY number native vertical scale behind the copy (256 is natural size)
+function BattleScene:setBattlerSpriteScale(ownerKey, spriteSlot, scaleX, scaleY)
+  assert(not self._released, "released scenes scale no battler sprites")
+  assert(type(ownerKey) == "string" and ownerKey ~= "", "sprite scales belong to a source occurrence")
+  assert(type(spriteSlot) == "number" and spriteSlot % 1 == 0 and spriteSlot >= 0, "sprite scales name a source slot")
+  assert(type(scaleX) == "number" and scaleX > 0, "sprite scales carry a positive horizontal scale")
+  assert(type(scaleY) == "number" and scaleY > 0, "sprite scales carry a positive vertical scale")
+  local slots = self._battlerSpriteSlots[ownerKey]
+  if slots == nil then
+    return
+  end
+  local effectId = slots[spriteSlot]
+  if effectId == nil then
+    return
+  end
+  local record = self._effects[effectId]
+  if record == nil or type(record.picture) ~= "table" then
+    return
+  end
+  record.picture.spriteScaleX = scaleX
+  record.picture.spriteScaleY = scaleY
+end
+
 -- Records one source battler-sprite draw flag in the system-global slot
 -- registry the native battlerSprites array owns: slots start drawn and
 -- SetBattlerSpriteVisible/StopBattlerSpriteDraw clear or set them by
@@ -3498,6 +3871,27 @@ function BattleScene:setAnimationSpritePaletteBlend(slot, intensity, targetColor
   record.paletteFade = { applied = true, intensity = intensity, targetColor = targetColor }
 end
 
+-- Records one battler-sprite gray tone on its slot: the native
+-- PaletteData_LoadNarc_CustomTint rewrites the sprite's own OBJ palette
+-- to grayscale times the tone, so the tone holds until the sprite is
+-- deleted or the tone is cleared with a nil write.
+---@param slot integer source battler-sprite slot under toning
+---@param tone integer? native gray tone coefficient 0..255, nil clears the tone
+function BattleScene:setAnimationSpriteGrayTone(slot, tone)
+  assert(not self._released, "released scenes tone no battler sprites")
+  assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "sprite gray tones name a source slot")
+  assert(
+    tone == nil or (type(tone) == "number" and tone % 1 == 0 and tone >= 0 and tone <= 0xFF),
+    "sprite gray tones carry a byte coefficient"
+  )
+  local record = self._animationSprites[slot]
+  if record == nil then
+    record = { draw = true, followStopped = false }
+    self._animationSprites[slot] = record
+  end
+  record.grayTone = tone
+end
+
 -- Sets one battler sprite's OBJ mosaic flag (ManagedSprite_SetMosaicFlag):
 -- the sprite then samples through the OBJ mosaic register until deleted.
 ---@param slot integer source battler-sprite slot under mosaic
@@ -3526,7 +3920,10 @@ function BattleScene:startAnimationSpriteDraw(loopIndex, spriteSlot)
     type(spriteSlot) == "number" and spriteSlot % 1 == 0 and spriteSlot >= 0,
     "sprite draw loops copy a source sprite slot"
   )
-  self._animationSpriteDrawLoops[loopIndex] = { slot = spriteSlot }
+  -- The native draw task joins the main queue, so its first run is the
+  -- tick after this start: the loop records the current scene tick and
+  -- only draws while the scene tick has moved past it.
+  self._animationSpriteDrawLoops[loopIndex] = { slot = spriteSlot, startTick = self._drawTick }
 end
 
 -- Opens one manager draw window: BattleAnimFunc_AnimateSprites draws the
@@ -3573,7 +3970,7 @@ end
 -- Returns a detached copy of one slot record, absent before any native
 -- draw or follow transition names the slot.
 ---@param slot integer source battler-sprite slot under reading
----@return { draw: boolean, followStopped: boolean, priority: integer?, drawPriority: integer?, paletteFade: table<string, unknown>?, mosaic: boolean }? detached slot record
+---@return { draw: boolean, followStopped: boolean, priority: integer?, drawPriority: integer?, paletteFade: table<string, unknown>?, grayTone: integer?, mosaic: boolean }? detached slot record
 function BattleScene:animationSprite(slot)
   assert(not self._released, "released scenes expose no battler sprites")
   local record = self._animationSprites[slot]
@@ -3587,6 +3984,7 @@ function BattleScene:animationSprite(slot)
     priority = record.priority,
     drawPriority = record.drawPriority,
     paletteFade = fade ~= nil and { applied = true, intensity = fade.intensity, targetColor = fade.targetColor } or nil,
+    grayTone = record.grayTone,
     mosaic = record.mosaic == true,
   }
 end
@@ -3641,6 +4039,15 @@ function BattleScene:effectViews()
     ids[index] = nil
   end
   table.sort(ids)
+  -- A draw loop only paints from the tick after it started; manager
+  -- windows opened by a running task paint on their opening tick.
+  local anyLoopReady = false
+  for _, loop in pairs(self._animationSpriteDrawLoops) do
+    if self._drawTick > (loop.startTick or 0) then
+      anyLoopReady = true
+      break
+    end
+  end
   for index, id in ipairs(ids) do
     local record = self._effects[id]
     local view = views[index]
@@ -3676,7 +4083,7 @@ function BattleScene:effectViews()
         end
       end
     end
-    local draw, priority, drawPriority, paletteFade, mosaic = nil, nil, nil, nil, nil
+    local draw, priority, drawPriority, paletteFade, grayTone, mosaic = nil, nil, nil, nil, nil, nil
     if type(picture) == "table" and type(picture.spriteSlot) == "number" then
       local slotRecord = self._animationSprites[picture.spriteSlot]
       mosaic = slotRecord ~= nil and slotRecord.mosaic == true or nil
@@ -3691,10 +4098,11 @@ function BattleScene:effectViews()
       -- manager is allocated, so copies need both the manager and an
       -- active draw loop or frame-loop window beside their own slot flag.
       draw = self._animationSpriteManagers["battler-sprite-manager"] == true
-        and (next(self._animationSpriteDrawLoops) ~= nil or next(self._animationSpriteDrawWindows) ~= nil)
+        and (anyLoopReady or next(self._animationSpriteDrawWindows) ~= nil)
         and (slotRecord == nil or slotRecord.draw ~= false)
       priority = slotRecord ~= nil and slotRecord.priority or nil
       drawPriority = slotRecord ~= nil and slotRecord.drawPriority or nil
+      grayTone = slotRecord ~= nil and slotRecord.grayTone or nil
     end
     view.id = record.id
     view.sourceKey = record.sourceKey
@@ -3703,6 +4111,7 @@ function BattleScene:effectViews()
     view.priority = priority
     view.drawPriority = drawPriority
     view.paletteFade = paletteFade
+    view.grayTone = grayTone
     view.mosaic = mosaic
     view.picture = picture
   end
@@ -3839,6 +4248,7 @@ function BattleScene:release()
   self._background = nil
   self._backgroundRasterizer = nil
   self._backgroundLayers = {}
+  self._backgroundPaletteCycle = nil
   self._pictureAnimations = {}
   self._pictureStates = {}
   self._pictureSources = {}
@@ -3853,6 +4263,7 @@ function BattleScene:release()
   self._animationJournals = {}
   self._animationSprites = {}
   self._animationSpriteDrawLoops = {}
+  self._drawTick = 0
   self._animationSpriteDrawWindows = {}
   self._animationSpriteManagers = {}
   self._animationSystemBlend = nil

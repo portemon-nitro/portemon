@@ -15,6 +15,7 @@ local function expectedSources()
   for _, field in ipairs({
     "ANIMATION_NARCS",
     "BACKGROUND_MEMBER_ROWS",
+    "BACKGROUND_PALETTE_CYCLE_MEMBERS",
     "BATTLER_PICTURE_TARGETS",
     "CONFIGURED_SPRITE_TASK_COUNT",
     "DISPATCH_ENTRIES",
@@ -50,8 +51,6 @@ local function expectedSources()
     "SPRITE_EFFECT_MODES",
     "SUPPORTING_OVERLAYS",
     "TRANSITION_NARC",
-    "VISUAL_TASK_KINDS",
-    "VISUAL_UPDATE_KINDS",
   }) do
     sources["BAS." .. field] = BAS[field]
   end

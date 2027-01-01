@@ -22,13 +22,6 @@ local function ownedActivation(args, context, kind, role)
   return Support.requiredActivation({ battlerTarget = battlerTarget }, context, kind)
 end
 
--- Battler picture row lift behind absolute-Y natives. The native machine
--- writes an absolute picture center Y of 0 (screen top) as its rise target;
--- the product layout puts the presented picture center at 40 minus the
--- battler picture height, the same row rule the ball cues use
--- (game/hgss/src/battle/BattleTimeline.lua, faint/ball appearance row).
-local PICTURE_ROW_CENTER = 40
-
 -- BattleAnimFunc_AttackerLeapOffscreen (battle_anim_move_effects.c): two
 -- gBattleAnimLeapOffscreenSteps scale phases with a five-tick rise between
 -- them, then the terminal vanish write. Each step is a
@@ -66,6 +59,12 @@ local function newLeapOffscreen(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "attacker")
   local parameters = Support.parameters(args, kind)
   local pictureInset = Support.pictureInsetFor(parameters, activation, kind)
+  local topology = type(context) == "table" and context.topology or nil
+  local attackerRecord = type(topology) == "table" and topology.attacker or nil
+  local pictureY = type(attackerRecord) == "table" and attackerRecord.pictureY or nil
+  if type(pictureY) ~= "number" then
+    Support.malformed(kind, "reads the attacker picture row")
+  end
   local body
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
@@ -151,12 +150,13 @@ local function newLeapOffscreen(kind, args, context, services)
   end
   body = Support.newBody(kind, services, {
     _activation = activation,
+    _occurrenceKey = context.occurrenceKey,
     _inset = pictureInset,
     _step = 1,
     _motion = nil,
     _rise = nil,
     _leg = "start",
-    _baseY = math.max(1, PICTURE_ROW_CENTER - pictureInset),
+    _baseY = math.floor(pictureY --[[@as number]]),
     _high = 0,
     _risen = 0,
   }, advance)
@@ -216,7 +216,7 @@ local function newSilhouetteCycle(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "attacker")
   local outEnd = 1 + SILHOUETTE_FADE_TICKS
   local holdEnd = outEnd + SILHOUETTE_HOLD_TICKS
-  local inEnd = holdEnd + SILHOUETTE_FADE_TICKS
+  local inEnd = holdEnd + SILHOUETTE_FADE_TICKS + 2
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -244,7 +244,7 @@ local function newSilhouetteCycle(kind, args, context, services)
       publishSilhouette(
         self,
         own._activation,
-        math.max(0, 16 - (tick - holdEnd)),
+        math.max(0, 16 - (tick - holdEnd - 1)),
         0,
         math.max(0, 16 - SILHOUETTE_BG_STEP * (tick - holdEnd - 1))
       )

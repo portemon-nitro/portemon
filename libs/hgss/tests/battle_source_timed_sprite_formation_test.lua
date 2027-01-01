@@ -87,6 +87,25 @@ local function tickUntilComplete(task, limit)
   return spent
 end
 
+local OWNER_KEY = "sprite-formation-probe:1:sprite-formation-probe"
+
+local function slotView(scene, slot)
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == slot then
+      return view
+    end
+  end
+  return nil
+end
+
+local function stageCopies(scene)
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, ATTACKER, false)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 1, DEFENDER, false)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 2, ATTACKER, false)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 3, DEFENDER, false)
+end
+
 -- A second task keeps an overlay on the untouched battler, so restoration
 -- proves the body only releases the picture it owns.
 local function pinBystander(scene, activation)
@@ -96,62 +115,80 @@ local function pinBystander(scene, activation)
 end
 
 -- BattleAnimFunc_AttackerSquashAfterimages (battle_anim_move_effects.c,
--- selector 22): the shown picture, three rounds of the gBattleAnimSquashAfterimageDelays
--- squash, the restore leg, and the destroy frame that hides the picture.
+-- selector 22): the hidden picture, three rounds in which three translucent
+-- copies wait out their own delays and squash in turn, the restore leg, and
+-- the destroy frame that releases the picture.
 function T.squash_squashes_holds_the_round_and_reseats_it()
   local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  for slot = 0, 2 do
+    scene:setBattlerSpriteSlot(OWNER_KEY, slot, ATTACKER, false)
+  end
   local task = spawn(scene, SQUASH_KIND)
   local opened = assert(scene:blendCoefficients(), "the callback writes the afterimage blend pair")
   Assert.equal(opened.blendCoefficientA, 12, "the copies squash inside the callback's sprite weight")
   Assert.equal(opened.blendCoefficientB, 6, "and the callback's battlefield weight")
+  for slot = 0, 2 do
+    local view = slotView(scene, slot)
+    Assert.equal(view.picture.oamMode, "translucent", "every copy is put in XLU OAM mode")
+    Assert.equal(view.picture.spriteScaleX, 256, "at the authored scale")
+    Assert.equal(scene:animationSprite(slot).drawPriority, slot + 1, "at its own draw priority")
+  end
 
   task:stepSourceTick({ tick = 1 })
-  Assert.equal(scene:pictureState(ATTACKER).pictureVisible, true, "the first state shows the picture")
+  Assert.equal(scene:pictureState(ATTACKER).vanished, true, "the first state hides the presented mon")
+  Assert.isNil(scene:pictureState(ATTACKER).affineWidth, "the picture itself never squashes")
   step(task, 2)
-  Assert.isNil(scene:pictureState(ATTACKER).affineWidth, "the delay frames only count down")
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 256, "the delay frames only count down")
   step(task, 1)
-  local first = scene:pictureState(ATTACKER)
-  Assert.equal(first.affineMode, true, "the squash drives the affine pair")
-  Assert.equal(first.affineWidth, 207, "the first squash tick covers one fifth of the way to 5/100")
-  Assert.equal(first.affineHeight, 207, "both axes squash together")
-  Assert.equal(first.pictureYOffset, 7, "the copy row is aligned through the scale offset")
+  local first = slotView(scene, 0)
+  Assert.equal(first.picture.spriteScaleX, 207, "the first squash tick covers one fifth of the way to 5/100")
+  Assert.equal(first.picture.spriteScaleY, 207, "both axes squash together")
+  Assert.equal(first.picture.spriteOffsetY, 7, "the copy row is aligned through the scale offset")
+  Assert.isTrue(first.draw, "the running task draws the battler sprite manager")
   step(task, 4)
-  local squashed = scene:pictureState(ATTACKER)
-  Assert.equal(squashed.affineWidth, 11, "the fifth squash tick reaches the fixed-point floor of 5/100")
-  Assert.equal(squashed.pictureYOffset, 38, "and parks the row at the flattened picture's offset")
-
-  -- The second and third copies wait 7 and 13 frames and own no scene write:
-  -- the presented squash is finished long before the round closes, and only
-  -- those delays decide when the next round starts.
-  step(task, 13)
-  Assert.equal(scene:pictureState(ATTACKER).affineWidth, 11, "the later copies only extend the round")
+  local squashed = slotView(scene, 0)
+  Assert.equal(squashed.picture.spriteScaleX, 11, "the fifth squash tick reaches the fixed-point floor of 5/100")
+  Assert.equal(squashed.picture.spriteOffsetY, 38, "and parks the row at the flattened copy's offset")
+  Assert.equal(slotView(scene, 1).picture.spriteScaleX, 256, "the second copy is still at full size on tick eight")
+  step(task, 5)
+  Assert.equal(slotView(scene, 1).picture.spriteScaleX, 11, "the second copy finishes its squash on tick thirteen")
+  Assert.equal(slotView(scene, 2).picture.spriteScaleX, 256, "and the third is still unsquashed")
+  step(task, 6)
+  Assert.equal(slotView(scene, 2).picture.spriteScaleX, 11, "the third copy finishes on tick nineteen")
   Assert.equal(task:status(), "running", "the round has not closed yet")
-  step(task, 3)
-  Assert.equal(
-    scene:pictureState(ATTACKER).affineWidth,
-    207,
-    "the second round re-seats the copies and squashes again nineteen ticks later"
-  )
+  step(task, 2)
+  for slot = 0, 2 do
+    Assert.equal(slotView(scene, slot).picture.spriteScaleX, 256, "the round close re-seats every copy")
+    Assert.equal(slotView(scene, slot).picture.spriteOffsetY, 0, "on the authored row")
+  end
   task:dispose()
 end
 
 function T.squash_restores_hides_the_picture_and_retires_on_its_native_tick()
   local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  for slot = 0, 2 do
+    scene:setBattlerSpriteSlot(OWNER_KEY, slot, ATTACKER, false)
+  end
   pinBystander(scene, DEFENDER)
   local task = spawn(scene, SQUASH_KIND)
-  step(task, 63)
-  Assert.equal(scene:pictureState(ATTACKER).affineWidth, 60, "the restore leg climbs one step per frame")
+  step(task, 64)
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 11, "the restore opening frame writes no new scale")
+  Assert.equal(slotView(scene, 0).picture.oamMode, "normal", "the restore opening returns every copy to normal OAM mode")
+  step(task, 1)
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 60, "the restore leg climbs one step per frame")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, 30, "and re-seats the row as it grows")
   step(task, 4)
-  local restored = scene:pictureState(ATTACKER)
-  Assert.equal(restored.affineWidth, 256, "the fifth restore tick returns the authored scale")
-  Assert.equal(restored.pictureYOffset, 0, "and the authored row")
+  local restored = slotView(scene, 0)
+  Assert.equal(restored.picture.spriteScaleX, 256, "the fifth restore tick returns the authored scale")
+  Assert.equal(restored.picture.spriteOffsetY, 0, "and the authored row")
   Assert.equal(task:status(), "running", "the exhausted restore frame has not retired the task")
+  Assert.equal(scene:pictureState(ATTACKER).vanished, true, "the picture reads vanished while the copies run")
 
   step(task, 2)
-  Assert.equal(task:status(), "complete", "the destroy frame retires the task on its sixty-ninth tick")
-  local hidden = assert(scene:pictureState(ATTACKER), "the destroy frame leaves the hidden picture pose")
-  Assert.equal(hidden.pictureVisible, false, "the source hides the shown picture for good")
-  Assert.isNil(hidden.affineWidth, "the terminal pose drops the transient affine overlay")
+  Assert.equal(task:status(), "complete", "the destroy frame retires the task on its seventy-first tick")
+  Assert.isNil(scene:pictureState(ATTACKER), "completion releases the owned picture")
   Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend register")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
 end
@@ -176,8 +213,8 @@ end
 -- BattleAnimFunc_RockOrShakeAttacker (battle_anim_move_effects.c, selector 27):
 -- a zero script arg 0 turns the attacker picture through the five
 -- gBattleAnimRockAttackerSteps rows, each played from its negative angle and
--- back. The callback's POKEPIC_YPIVOT 100 write has no scene expression, so
--- the rotation turns around the picture centre.
+-- back. The callback's POKEPIC_YPIVOT 100 write rides every rotation patch,
+-- so the mon sways from a point 100 pixels below its centre.
 function T.rock_turns_the_attacker_through_the_source_angle_rows()
   local scene = sceneWithPair()
   local task = spawn(scene, OSCILLATION_KIND)
@@ -191,6 +228,8 @@ function T.rock_turns_the_attacker_through_the_source_angle_rows()
     64322,
     "the 3640 row turns down to -1214 and the 16-bit ZROT store keeps that word"
   )
+  Assert.equal(scene:pictureState(ATTACKER).pivotY, 100, "the tilt turns about the callback's Y pivot")
+  Assert.isNil(scene:pictureState(ATTACKER).pivotX, "the rock writes no X pivot")
   step(task, 1)
   Assert.equal(scene:pictureState(ATTACKER).rotationZ, 1212, "the second tick lands one step past the upright pose")
   step(task, 1)
@@ -215,7 +254,8 @@ function T.rock_holds_the_zero_row_and_retires_on_the_destroy_frame()
   local parked = assert(scene:pictureState(ATTACKER), "the rock keeps the rotated picture")
   Assert.equal(parked.rotationZ, 0, "the fifth row's zero angle holds the picture upright")
   Assert.isNil(parked.pictureXOffset, "the rock never translates the picture")
-  Assert.isNil(parked.pictureYOffset, "the Y pivot write has no scene expression")
+  Assert.isNil(parked.pictureYOffset, "the rock never lifts the picture")
+  Assert.equal(parked.pivotY, 100, "the Y pivot stays published with the held rotation")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the rock never patches the target picture")
 
   step(task, 2)
@@ -244,7 +284,7 @@ end
 -- A non-zero script arg 0 runs the defender shake instead: the source reads
 -- args 1..4 as the amplitude, the per-phase tick interval, and the round count,
 -- and the machine seats the shake on its init frame before displacing the
--- picture against its authored position every active frame.
+-- picture by accumulating each frame's offset onto the live position.
 function T.shake_displaces_the_target_picture_on_the_lowered_words()
   local scene = sceneWithPair()
   local task = spawn(scene, OSCILLATION_KIND, {
@@ -263,10 +303,11 @@ function T.shake_displaces_the_target_picture_on_the_lowered_words()
   Assert.isNil(scene:pictureState(ATTACKER), "the shake never turns the attacker picture")
 
   step(task, 3)
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 0, "the two-tick interval holds one phase per step")
+  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 12, "held offsets accumulate onto the live position")
+  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, 4, "and on the vertical axis")
   step(task, 1)
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, -6, "the third phase mirrors the amplitude")
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, -2, "on both axes")
+  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 6, "the mirrored phase pulls the accumulated offset back")
+  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, 2, "on both axes")
 
   Assert.equal(
     tickUntilComplete(task),
@@ -307,11 +348,23 @@ end
 -- BattleAnimFunc_DarkSpriteJump (battle_anim_effects.c, selector 32): the fade
 -- frames walk the battlefield pair to 8/8, then the attacker's rising copy
 -- stretches to twice its height, shrinks its width to a tenth, and is hidden
--- again before the defender's copy drops from sixty-four pixels above.
+-- again before the defender's copy drops from sixty-four pixels above. Both
+-- real pictures keep their authored pose; slots 0 and 1 are the darkened
+-- translucent copies, slots 2 and 3 the partner afterimages.
 function T.affine_pair_raises_drops_and_fades_the_paired_pictures()
   local scene = sceneWithBystander()
   pinBystander(scene, BYSTANDER)
+  stageCopies(scene)
   local task = spawn(scene, AFFINE_PAIR_KIND)
+  for _, slot in ipairs({ 0, 1 }) do
+    local view = slotView(scene, slot)
+    Assert.equal(view.picture.oamMode, "translucent", "the dark copies are put in XLU OAM mode")
+    Assert.equal(view.priority, 1, "the dark copies composite at OAM priority 1")
+    Assert.equal(view.drawPriority, 100, "the dark copies carry draw priority 100")
+    Assert.isFalse(view.draw, "the callback hides every dark jump slot")
+  end
+  Assert.isFalse(slotView(scene, 2).draw, "the attacker partner copy starts hidden")
+  Assert.isFalse(slotView(scene, 3).draw, "the defender partner copy starts hidden")
   task:stepSourceTick({ tick = 1 })
   local opened = assert(scene:blendCoefficients(), "the fade-in frame opens the battlefield pair")
   Assert.equal(opened.blendCoefficientA, 0, "the sprite weight starts at zero")
@@ -328,58 +381,63 @@ function T.affine_pair_raises_drops_and_fades_the_paired_pictures()
   Assert.equal(balanced.blendCoefficientA, 8, "the eighth walk frame reaches the sprite weight")
   Assert.equal(balanced.blendCoefficientB, 8, "and the matching battlefield weight")
   Assert.isNil(scene:pictureState(ATTACKER), "the rise opens only after the walk is spent")
+  Assert.isFalse(slotView(scene, 0).draw, "the rising copy stays hidden through the fade-in")
 
   step(task, 1)
-  local raised = assert(scene:pictureState(ATTACKER), "the rise opens on the attacker picture")
-  Assert.equal(raised.affineWidth, 256, "at the authored width")
-  Assert.equal(raised.affineHeight, 256, "and height")
-  Assert.equal(raised.pictureYOffset, 0, "on the authored row")
+  local raised = slotView(scene, 0)
+  Assert.equal(raised.picture.spriteScaleX, 256, "the rise opens the copy at the authored width")
+  Assert.equal(raised.picture.spriteScaleY, 256, "and height")
+  Assert.isTrue(raised.draw, "the rise shows the darkened copy")
+  Assert.equal(raised.paletteFade.intensity, 8, "the rising copy is darkened toward black")
+  Assert.equal(raised.paletteFade.targetColor, 0, "the darkening targets black")
+  Assert.isFalse(slotView(scene, 2).draw, "a solo attacker shows no partner copy")
+  Assert.isNil(scene:pictureState(ATTACKER), "the attacker picture keeps its authored pose")
 
   step(task, 1)
-  local stretched = assert(scene:pictureState(ATTACKER))
-  Assert.equal(stretched.affineHeight, 288, "the first stretch tick covers one eighth of the doubling")
-  Assert.equal(stretched.affineWidth, 256, "while the width holds")
-  Assert.equal(stretched.pictureYOffset, -5, "the taller row lifts the picture by half the height it gains")
+  local stretched = slotView(scene, 0)
+  Assert.equal(stretched.picture.spriteScaleY, 288, "the first stretch tick covers one eighth of the doubling")
+  Assert.equal(stretched.picture.spriteScaleX, 256, "while the width holds")
+  Assert.equal(stretched.picture.spriteOffsetY, -5, "the taller row lifts the copy by half the height it gains")
 
   step(task, 6)
-  Assert.equal(
-    scene:pictureState(ATTACKER).affineHeight,
-    480,
-    "the seventh stretch tick stops one step short of double"
-  )
+  Assert.equal(slotView(scene, 0).picture.spriteScaleY, 480, "the seventh stretch tick stops one step short of double")
   step(task, 1)
-  local shrinking = assert(scene:pictureState(ATTACKER))
-  Assert.equal(shrinking.affineWidth, 198, "the width leg then shrinks a quarter of the way to a tenth")
-  Assert.equal(shrinking.affineHeight, 512, "at the doubled height the stretch reached")
-  Assert.equal(shrinking.pictureYOffset, -40, "and the flattened row offset of that height")
+  local shrinking = slotView(scene, 0)
+  Assert.equal(shrinking.picture.spriteScaleX, 198, "the width leg then shrinks a quarter of the way to a tenth")
+  Assert.equal(shrinking.picture.spriteScaleY, 512, "at the doubled height the stretch reached")
+  Assert.equal(shrinking.picture.spriteOffsetY, -40, "and the flattened row offset of that height")
 
   step(task, 3)
-  Assert.equal(scene:pictureState(ATTACKER).affineWidth, 25, "the fourth width step reaches a tenth of the picture")
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 25, "the fourth width step reaches a tenth of the picture")
   step(task, 1)
-  local parked = assert(scene:pictureState(ATTACKER), "the rise copy is hidden behind the authored picture")
-  Assert.equal(parked.affineWidth, 256, "which keeps its authored width")
-  Assert.equal(parked.affineHeight, 256, "and height")
-  Assert.equal(parked.pictureYOffset, 0, "and row")
+  Assert.isFalse(slotView(scene, 0).draw, "the exhausted width frame hides the rising copy")
+  Assert.isFalse(slotView(scene, 2).draw, "and its partner copy")
+  Assert.isNil(scene:pictureState(ATTACKER), "the attacker picture was never posed")
 
   Assert.isNil(scene:pictureState(DEFENDER), "the two-frame delay holds the target picture")
   step(task, 3)
-  local dropped = assert(scene:pictureState(DEFENDER), "the drop frame shows the target picture")
-  Assert.equal(dropped.pictureYOffset, -56, "one linear step below the sixty-four pixel reach")
-  Assert.equal(dropped.affineWidth, 51, "the falling copy opens on the two-tenths width")
-  Assert.equal(dropped.affineHeight, 512, "and twice its height")
+  local dropped = slotView(scene, 1)
+  Assert.equal(dropped.picture.spriteOffsetY, -96, "one linear step below the reach, pivoted forty pixels down")
+  Assert.equal(dropped.picture.spriteScaleX, 51, "the falling copy opens on the two-tenths width")
+  Assert.equal(dropped.picture.spriteScaleY, 512, "and twice its height")
+  Assert.isTrue(dropped.draw, "the drop shows the darkened copy")
+  Assert.equal(dropped.paletteFade.intensity, 8, "the falling copy is darkened toward black")
+  Assert.isFalse(slotView(scene, 3).draw, "a solo defender shows no partner copy")
+  Assert.isNil(scene:pictureState(DEFENDER), "the defender picture keeps its authored pose")
 
   step(task, 7)
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, 0, "seven fall ticks land the copy on the authored row")
+  Assert.equal(slotView(scene, 1).picture.spriteOffsetY, -40, "seven fall ticks land the copy on its pivot row")
   step(task, 1)
-  local landing = assert(scene:pictureState(DEFENDER))
-  Assert.equal(landing.affineWidth, 76, "the landing leg widens the copy one eighth per tick")
-  Assert.equal(landing.affineHeight, 480, "and lowers its doubled height")
+  local landing = slotView(scene, 1)
+  Assert.equal(landing.picture.spriteScaleX, 76, "the landing leg widens the copy one eighth per tick")
+  Assert.equal(landing.picture.spriteScaleY, 480, "and lowers its doubled height")
+  Assert.equal(landing.picture.spriteOffsetY, -35, "around the forty-pixel affine translation")
 
   step(task, 8)
-  local settled = assert(scene:pictureState(DEFENDER))
-  Assert.equal(settled.affineWidth, 256, "the exhausted landing frame holds the authored width")
-  Assert.equal(settled.affineHeight, 256, "and height")
-  Assert.equal(settled.pictureYOffset, 0, "on the authored row")
+  local settled = slotView(scene, 1)
+  Assert.equal(settled.picture.spriteScaleX, 256, "the exhausted landing frame holds the authored width")
+  Assert.equal(settled.picture.spriteScaleY, 256, "and height")
+  Assert.equal(settled.picture.spriteOffsetY, 0, "on the authored row")
 
   local fading = assert(scene:blendCoefficients(), "the landing frame starts the fade-out walk")
   Assert.equal(fading.blendCoefficientA, 8, "from the sprite weight the fade-in left")
@@ -403,14 +461,18 @@ end
 function T.affine_pair_cancellation_restores_both_pictures_once()
   local scene = sceneWithBystander()
   pinBystander(scene, BYSTANDER)
+  stageCopies(scene)
   local cancelled = spawn(scene, AFFINE_PAIR_KIND)
   step(cancelled, 30)
-  Assert.notNil(scene:pictureState(ATTACKER), "the pair owns the attacker picture mid-run")
-  Assert.notNil(scene:pictureState(DEFENDER), "and the target picture")
+  Assert.isNil(scene:pictureState(ATTACKER), "the pair never owns the attacker picture")
+  Assert.isNil(scene:pictureState(DEFENDER), "or the target picture")
+  Assert.isTrue(slotView(scene, 1).draw, "the falling copy draws mid-run")
+  Assert.equal(slotView(scene, 1).picture.spriteOffsetY, -56, "mid-fall the copy sits on its pivoted row")
   cancelled:cancel("withdrawn")
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the attacker picture")
   Assert.isNil(scene:pictureState(DEFENDER), "and the target picture")
+  Assert.isFalse(slotView(scene, 1).draw, "cancellation closes the manager draw window")
   Assert.isNil(scene:blendCoefficients(), "and drops the owned blend register")
   Assert.isTrue(scene:pictureState(BYSTANDER).pictureVisible == true, "cancellation never touches a third picture")
   cancelled:cancel("repeated")

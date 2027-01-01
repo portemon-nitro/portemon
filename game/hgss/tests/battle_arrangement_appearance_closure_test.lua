@@ -501,6 +501,12 @@ function T.transformed_request_freezes_the_donor_appearance()
     "setup: the transform freezes its donor appearance for later calls"
   )
   Assert.equal(appearance.species, "GEODUDE", "setup: the frozen donor appearance names the donor species")
+  local attacker = assert(request.playback.topology.attacker, "setup: the transform freezes its attacker binding")
+  Assert.equal(
+    attacker.otherPortraitSelector,
+    "GEODUDE/0/male/plain/back",
+    "setup: the frozen binding stages the donor portrait in the attacker facing"
+  )
   local shown = battler(timeline:battlers(), 1)
   Assert.equal(shown.species, "EEVEE", "the cue player never swaps the displayed appearance synchronously")
 end

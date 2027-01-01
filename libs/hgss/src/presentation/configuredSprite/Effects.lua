@@ -66,8 +66,10 @@ local function newGrowRockShrink(kind, args, context, services)
         sprite.scaleX = scale.x / 256
         sprite.scaleY = scale.y / 256
       else
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -124,9 +126,9 @@ local function newStackOnDefender(kind, args, context, services)
   local defender = Support.defender(context, kind)
   local records = {}
   local sprites = {}
-  local y = defender.center.y + 16
+  local y = defender.picture.y + 16
   for index = 1, 4 do
-    local sprite = Support.sprite(defender.center.x, y)
+    local sprite = Support.sprite(defender.picture.x, y)
     sprite.hidden = true
     local record = newScaleSprite(sprite)
     record.flip = index % 2 == 0
@@ -141,7 +143,6 @@ local function newStackOnDefender(kind, args, context, services)
   local timer = 0
   local shown = 0
   local shake = Support.shake(4, 0, 1, 1)
-  local baseX, baseY = defender.center.x, defender.center.y
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -159,8 +160,8 @@ local function newStackOnDefender(kind, args, context, services)
     elseif state == "shake" then
       if shake:step() then
         self:publishPicture(defender.activation, {
-          centerX = baseX + shake.x,
-          centerY = baseY + shake.y,
+          pictureXOffset = shake.x,
+          pictureYOffset = shake.y,
         })
       else
         state = "scale"
@@ -171,8 +172,10 @@ local function newStackOnDefender(kind, args, context, services)
         active = updateScaleSprite(record)
       end
       if not active then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -194,8 +197,8 @@ local function newBoomerang(kind, args, context, services)
   local attacker = Support.attacker(context, kind)
   local defender = Support.defender(context, kind)
   local direction = Support.sideSignByMode(attacker)
-  local attackerX, attackerY = attacker.center.x, attacker.center.y
-  local defenderX, defenderY = defender.center.x, defender.center.y
+  local attackerX, attackerY = attacker.picture.x, attacker.picture.y
+  local defenderX, defenderY = defender.picture.x, defender.picture.y
   local lean = Support.linear(0, direction * -16, 0, 0, 4)
   local arc = Support.linearSin(attackerX, defenderX, attackerY, defenderY, 10, 2 * 65536)
   local sprite = Support.sprite(attackerX, attackerY)
@@ -203,8 +206,8 @@ local function newBoomerang(kind, args, context, services)
   local state = "lean-back"
   local function publishLean(body)
     body:publishPicture(attacker.activation, {
-      centerX = attackerX + lean.x,
-      centerY = attackerY + lean.y,
+      pictureXOffset = lean.x,
+      pictureYOffset = lean.y,
     })
   end
   ---@param self ConfiguredSpriteBody body under advancement
@@ -222,7 +225,7 @@ local function newBoomerang(kind, args, context, services)
       if lean:step() then
         publishLean(self)
       else
-        self:publishPicture(attacker.activation, { centerX = attackerX, centerY = attackerY })
+        self:publishPicture(attacker.activation, { pictureXOffset = 0, pictureYOffset = 0 })
         lean = Support.linear(0, -(direction * 32), 0, 0, 4)
         state = "throw"
       end
@@ -254,9 +257,11 @@ local function newBoomerang(kind, args, context, services)
       if lean:step() then
         publishLean(self)
       else
-        self:publishPicture(attacker.activation, { centerX = attackerX, centerY = attackerY })
-        return true
+        self:publishPicture(attacker.activation, { pictureXOffset = 0, pictureYOffset = 0 })
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -278,7 +283,7 @@ local function newRiseStretch(kind, args, context, services)
   local attacker = Support.attacker(context, kind)
   local dirX = Support.sideSignByMode(attacker)
   local dirY = Support.sideSign(attacker)
-  local baseX, baseY = attacker.center.x, attacker.center.y
+  local baseX, baseY = attacker.picture.x, attacker.picture.y
   local picScale = Support.scaleMotion(10, 15, 10, 15, 10, 12)
   local picState = "stretch"
   local spriteX = baseX + dirX * 32
@@ -295,8 +300,6 @@ local function newRiseStretch(kind, args, context, services)
       affineMode = true,
       affineWidth = 256,
       affineHeight = picScale.y,
-      centerX = baseX,
-      centerY = baseY,
     })
   end
   ---@param self ConfiguredSpriteBody body under advancement
@@ -318,8 +321,6 @@ local function newRiseStretch(kind, args, context, services)
             affineMode = true,
             affineWidth = 256,
             affineHeight = 256,
-            centerX = baseX,
-            centerY = baseY,
           })
           picState = "done"
         end
@@ -337,16 +338,20 @@ local function newRiseStretch(kind, args, context, services)
     elseif state == "fade" then
       if blend:step() then
         self:writeBlend(blend.x, blend.y)
-        sprite.alpha = math.max(0, math.min(1, blend.x / 16))
       else
         sprite.hidden = true
-        return true
+        state = "done"
       end
+    elseif state == "done" then
+      state = "end"
+    elseif state == "end" then
+      return true
     end
     return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   body:setSprites({ sprite })
+  body:writeBlend(31, 26)
   return body
 end
 Effects["sprite-rise-stretch"] = newRiseStretch
@@ -393,10 +398,16 @@ local function newPulseBrightness(kind, args, context, services)
     body:writeBlend(motion.x, motion.y)
     sprite.alpha = math.max(0, math.min(1, motion.x / 16))
   end
-  local function updatePulse(self)
-    local blendActive = blend:step()
-    if blendActive then
-      publishBlend(self, blend)
+  local function updatePulse(self, skipBlendStep)
+    -- The blend runs as its own task in the source: on the round's
+    -- setup tick only the start coefficients stand, and the first
+    -- blend step lands on the next tick.
+    local blendActive = true
+    if skipBlendStep ~= true then
+      blendActive = blend:step()
+      if blendActive then
+        publishBlend(self, blend)
+      end
     end
     if pulseState == "grow" then
       if scale:step() then
@@ -440,7 +451,7 @@ local function newPulseBrightness(kind, args, context, services)
         startRound()
         self:writeBlend(16, 0)
         sprite.alpha = 1
-        updatePulse(self)
+        updatePulse(self, true)
         round = "update"
       elseif updatePulse(self) then
         repeats = repeats - 1
@@ -470,7 +481,7 @@ local function newPulseBrightness(kind, args, context, services)
         timer = timer - 1
       end
       if timer == -1 then
-        if brightnessTicks <= 8 then
+        if brightnessTicks < 8 then
           brightnessTicks = brightnessTicks + 1
           brightness = math.min(16, brightnessTicks * 2)
           self:writeCompositor({
@@ -480,7 +491,7 @@ local function newPulseBrightness(kind, args, context, services)
               planes = { world3d = true, transition = true, battlefield = true },
             },
           })
-        elseif brightnessTicks <= 16 then
+        elseif brightnessTicks < 16 then
           brightnessTicks = brightnessTicks + 1
           brightness = math.max(0, 16 - (brightnessTicks - 8) * 2)
           self:writeCompositor({
@@ -517,8 +528,10 @@ local function newPulseBrightness(kind, args, context, services)
         publishBlend(self, outBlend)
       else
         sprite.hidden = true
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -552,8 +565,8 @@ local function updateFanPulse(body, pulse)
       affineMode = true,
       affineWidth = pulse.motion.x,
       affineHeight = pulse.motion.y,
-      centerX = pulse.role.center.x,
-      centerY = Support.alignY(pulse.baseY, 0, pulse.motion.curY, 0),
+      pictureXOffset = 0,
+      pictureYOffset = Support.alignY(pulse.baseY, pulse.role.pictureHeight, pulse.motion.curY, 0) - pulse.baseY,
     })
   end
   if pulse.state == "widen" then
@@ -581,8 +594,8 @@ local function updateFanPulse(body, pulse)
       affineMode = true,
       affineWidth = 256,
       affineHeight = 256,
-      centerX = pulse.role.center.x,
-      centerY = pulse.baseY,
+      pictureXOffset = 0,
+      pictureYOffset = 0,
     })
     pulse.state = "done"
     return true
@@ -600,13 +613,13 @@ end
 ---@return ConfiguredSpriteBody runnable body
 local function newFanAroundAttacker(kind, args, context, services)
   local attacker = Support.attacker(context, kind)
-  local spriteX, spriteY = attacker.center.x, attacker.center.y
+  local spriteX, spriteY = attacker.picture.x, attacker.picture.y
   local sprites = {}
   local timers = {}
   for i = 0, 5 do
     local angle = math.floor(i / 2) * 0x1555
-    local dx = math.floor(Support.cosIdx(angle) * 48 / Support.FX + 0.5)
-    local dy = math.floor(Support.sinIdx(angle) * 48 / Support.FX + 0.5)
+    local dx = math.floor(Support.cosIdx(angle) * 48 / Support.FX)
+    local dy = math.floor(Support.sinIdx(angle) * 48 / Support.FX)
     local x = spriteX
     if i % 2 == 0 then
       x = spriteX + dx
@@ -626,7 +639,7 @@ local function newFanAroundAttacker(kind, args, context, services)
   local pulse = nil --[[@as table<string, unknown>]]
   local pulseDone = false
   local function startSprite(self, target)
-    pulse = newFanPulse(attacker, attacker.center.y)
+    pulse = newFanPulse(attacker, attacker.picture.y)
     pulseDone = false
     Support.startSpriteAnim(target, self:bank(), kind, 2, 55)
     state = "wait-sprite"
@@ -666,8 +679,10 @@ local function newFanAroundAttacker(kind, args, context, services)
         done = not Support.isAnimated(sprites[i], bank, kind)
       end
       if done then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -694,7 +709,8 @@ local function newShrinkAttacker(kind, args, context, services)
   local scale = Support.scaleMotion(10, 0, 10, 0, 10, 8)
   local move = Support.linear(0, 0, 0, 0, 1)
   local leave = Support.linear(0, 0, 0, 0, 1)
-  local picX, picY = baseX, baseY
+  local picX, picY = attacker.picture.x, attacker.picture.y
+  local basePicX, basePicY = picX, picY
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -718,16 +734,16 @@ local function newShrinkAttacker(kind, args, context, services)
         affineMode = true,
         affineWidth = scale.x,
         affineHeight = scale.y,
-        centerX = picX,
-        centerY = picY,
+        pictureXOffset = picX - basePicX,
+        pictureYOffset = picY - basePicY,
       })
       if not active then
         self:publishPicture(attacker.activation, {
           affineMode = true,
           affineWidth = 256,
           affineHeight = 256,
-          centerX = picX,
-          centerY = picY,
+          pictureXOffset = picX - basePicX,
+          pictureYOffset = picY - basePicY,
           vanished = true,
           pictureVisible = false,
         })
@@ -747,8 +763,10 @@ local function newShrinkAttacker(kind, args, context, services)
       if leave:step() then
         sprite.y = leave.y
       else
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -801,7 +819,13 @@ end
 ---@return ConfiguredSpriteBody runnable body
 local function newScaleOverDefender(kind, args, context, services)
   local defender = Support.defender(context, kind)
-  local baseX, baseY = defender.center.x, defender.center.y
+  local topology = Support.topology(context, kind)
+  local targets = topology.targets --[[@as table<integer, table<string, unknown>>]]
+  local shadowHeight = targets[1].shadowHeight --[[@as number]]
+  if type(shadowHeight) ~= "number" then
+    Support.malformed(kind, "reads the defender shadow height")
+  end
+  local baseX, baseY = defender.picture.x, defender.picture.y - shadowHeight
   local sprites = {}
   for index = 1, 3 do
     local sprite = Support.sprite(baseX, baseY)
@@ -842,8 +866,8 @@ local function newScaleOverDefender(kind, args, context, services)
     elseif state == "shake" then
       if shake:step() then
         self:publishPicture(defender.activation, {
-          centerX = baseX + shake.x,
-          centerY = baseY + shake.y,
+          pictureXOffset = shake.x,
+          pictureYOffset = shake.y - shadowHeight,
         })
       else
         state = "shrink"
@@ -887,7 +911,7 @@ Effects["sprite-scale-over-defender"] = newScaleOverDefender
 local function newOrbitAttacker(kind, args, context, services, bobbing)
   local attacker = Support.attacker(context, kind)
   local direction = Support.sideSignByMode(attacker)
-  local x, y = attacker.center.x, attacker.center.y
+  local x, y = attacker.picture.x, attacker.picture.y
   local sprites = {}
   local paths = {}
   for i = 0, 5 do
@@ -908,6 +932,10 @@ local function newOrbitAttacker(kind, args, context, services, bobbing)
     for i = 1, 6 do
       Support.stepSin(paths[i])
       local sprite = sprites[i]
+      -- The orbiting copies pass behind the attacker picture while
+      -- their path angle faces away from the viewer.
+      local angleX = paths[i].angleX
+      sprite.priority = angleX >= 0x3FFF and angleX <= 0xBF49 and 1 or 2
       if bobbing then
         local offset = math.floor(Support.sinIdx((paths[i].angleX * 5) % 0x10000) * 10 * direction / Support.FX)
         sprite.x = x + paths[i].x
@@ -922,6 +950,16 @@ local function newOrbitAttacker(kind, args, context, services, bobbing)
   ---@return boolean? retired
   local function advance(self)
     if state == "fade-in" then
+      -- The setup tick only writes the start coefficients; the blend
+      -- task takes its first step on the next tick.
+      self:writeBlend(1, 15)
+      for _, sprite in ipairs(sprites) do
+        sprite.alpha = 1 / 16
+      end
+      state = "wait-fade-in"
+      updatePaths()
+    elseif state == "wait-fade-in" then
+      updatePaths()
       if blend:step() then
         self:writeBlend(blend.x, blend.y)
         for _, sprite in ipairs(sprites) do
@@ -931,7 +969,6 @@ local function newOrbitAttacker(kind, args, context, services, bobbing)
         state = "orbit"
         timer = 28
       end
-      updatePaths()
     elseif state == "orbit" then
       updatePaths()
       timer = timer - 1
@@ -947,8 +984,10 @@ local function newOrbitAttacker(kind, args, context, services, bobbing)
           sprite.alpha = math.max(0, math.min(1, blend.x / 16))
         end
       else
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -990,7 +1029,7 @@ local function newFloatingStream(kind, args, context, services)
   local attacker = Support.attacker(context, kind)
   local dirX = Support.sideSignByMode(attacker)
   local dirY = Support.sideSign(attacker)
-  local x, y = attacker.center.x, attacker.center.y
+  local x, y = attacker.picture.x, attacker.picture.y
   local sprites = {}
   local motions = {}
   local anims = {}
@@ -1062,24 +1101,35 @@ local function newFadeAnim(kind, args, context, services)
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
-    if state == "fade-in" or state == "wait-anim" or state == "fade-out" then
-      if state == "wait-anim" and not Support.isAnimated(sprite, self:bank(), kind) then
+    if state == "fade-in" then
+      -- The setup tick only writes the start coefficients; the blend
+      -- task takes its first step on the next tick.
+      self:writeBlend(0, 16)
+      sprite.alpha = 0
+      state = "wait-fade-in"
+    elseif state == "wait-fade-in" then
+      if blend:step() then
+        self:writeBlend(blend.x, blend.y)
+        sprite.alpha = math.max(0, math.min(1, blend.x / 16))
+      else
+        state = "wait-anim"
+        sprite.alpha = 1
+      end
+    elseif state == "wait-anim" then
+      if not Support.isAnimated(sprite, self:bank(), kind) then
         state = "fade-out"
         blend = Support.linear(16, 0, 0, 16, 8)
-        return false
       end
-      if state ~= "wait-anim" then
-        if blend:step() then
-          self:writeBlend(blend.x, blend.y)
-          sprite.alpha = math.max(0, math.min(1, blend.x / 16))
-        elseif state == "fade-in" then
-          state = "wait-anim"
-          sprite.alpha = 1
-        elseif state == "fade-out" then
-          sprite.hidden = true
-          return true
-        end
+    elseif state == "fade-out" then
+      if blend:step() then
+        self:writeBlend(blend.x, blend.y)
+        sprite.alpha = math.max(0, math.min(1, blend.x / 16))
+      else
+        sprite.hidden = true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -1153,8 +1203,10 @@ local function newRisingShrink(kind, args, context, services)
     elseif state == "wait" then
       update(1)
       if update(2) then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -1190,10 +1242,14 @@ local function newRowSequence(kind, args, context, services)
     visibleTimes[i + 1] = 16
     anims[i + 1] = math.floor(i / 2)
   end
+  local ended = false
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local _ = self
+    if ended then
+      return true
+    end
     local done = false
     for index = 1, 6 do
       if delays[index] > 0 then
@@ -1210,7 +1266,10 @@ local function newRowSequence(kind, args, context, services)
         done = true
       end
     end
-    return done
+    if done then
+      ended = true
+    end
+    return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   local bank = body:bank()
@@ -1321,12 +1380,17 @@ local function newZigzagFlash(kind, args, context, services)
     leg = Support.linear(0, step[1], 0, step[2], 4)
   end
   local function setPictureFade(self, start, finish)
-    local roles = { Support.attacker(context, kind) }
-    for _, target in ipairs(Support.targets(context, kind)) do
-      roles[#roles + 1] = target
+    local topology = Support.topology(context, kind)
+    local sourceBattlers = topology.sourceBattlers --[[@as table<integer, table<string, unknown>>?]]
+    if type(sourceBattlers) ~= "table" then
+      Support.malformed(kind, "reads every presented battler for its picture flash")
     end
-    for _, role in ipairs(roles) do
-      self:publishPicture(role.activation, {
+    sourceBattlers = assert(sourceBattlers)
+    for _, record in ipairs(sourceBattlers) do
+      if type(record.combatant) ~= "number" or type(record.activation) ~= "number" then
+        Support.malformed(kind, "addresses every presented battler by combatant and activation")
+      end
+      self:publishPicture({ combatant = record.combatant, activation = record.activation }, {
         paletteFade = { start = start, finish = finish, framesPer = 0, targetColor = 0x7FFF },
       })
     end
@@ -1407,6 +1471,7 @@ local function newZigzagFlash(kind, args, context, services)
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   body:setSprites({ sprite })
+  body:writeBlend(31, 26)
   return body
 end
 Effects["sprite-zigzag-flash"] = newZigzagFlash

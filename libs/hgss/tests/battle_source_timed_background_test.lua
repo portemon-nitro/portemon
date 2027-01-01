@@ -37,8 +37,24 @@ local function occurrenceContext(defenderSideType)
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = defenderSideType or 1 } },
+      attacker = {
+        combatant = 1,
+        activation = 1,
+        slot = "solo-player",
+        sideType = 0,
+        pictureY = 104,
+        shadowHeight = 4,
+      },
+      targets = {
+        {
+          combatant = 3,
+          activation = 3,
+          slot = "solo-enemy",
+          sideType = defenderSideType or 1,
+          pictureY = 104,
+          shadowHeight = 4,
+        },
+      },
     },
     event = { sequence = 1, actionId = 1, hitIndex = 1, effectKey = "background-wave-probe" },
     visualSeed = 4242,
@@ -67,6 +83,14 @@ local function spawn(scene, kind, context)
     taskContext = TASK_CONTEXT[kind],
     parameters = {},
   }, context or occurrenceContext(), services(scene)))
+end
+
+-- The effect-over-battlefield blend pair the wave bodies now publish
+-- through the compositor instead of the shared scalar registers.
+local function compositorBlend(scene)
+  local main = scene:animationFrame().main
+  local compositor = type(main) == "table" and main.compositor or nil
+  return type(compositor) == "table" and compositor.blend or nil
 end
 
 local function step(task, count)
@@ -104,22 +128,38 @@ function T.background_picture_wipe_ramps_holds_and_walks_the_effect_blend()
   local scene = sceneWithPair()
   local task = spawn(scene, "battle-background-picture-wipe-transition", occurrenceContext(2))
   Assert.equal(task:status(), "pending", "the wipe opens pending")
-  local opened = assert(scene:blendCoefficients(), "the callback writes its register pair before the first frame")
-  Assert.equal(opened.blendCoefficientA, 0, "the effect layer starts fully transparent")
-  Assert.equal(opened.blendCoefficientB, 16, "the battlefield starts at the full blend weight")
+  local opened = assert(compositorBlend(scene), "the callback writes its register pair before the first frame")
+  Assert.equal(opened.eva, 0, "the effect layer starts fully transparent")
+  Assert.equal(opened.evb, 16, "the battlefield starts at the full blend weight")
+  local openedFrame = scene:animationFrame()
+  Assert.isTrue(openedFrame.main.compositor.firstTarget.transition == true, "the effect layer is the blend first target")
+  Assert.isTrue(openedFrame.main.compositor.secondTarget.battlefield == true, "the battlefield is the blend second target")
+  Assert.isTrue(openedFrame.main.compositor.secondTarget.world3d == true, "the 3D layer is the blend second target")
+  Assert.isTrue(openedFrame.main.compositor.objTargets.second == true, "objects are the blend second target")
+  Assert.isNil(scene:blendCoefficients(), "the wave writes no shared scalar register pair")
   Assert.isNil(scene:pictureState(DEFENDER), "the callback frame hides no picture yet")
   task:stepSourceTick({ tick = 1 })
   local hidden = scene:pictureState(DEFENDER)
   Assert.equal(hidden.vanished, true, "the hide state writes POKEPIC_VANISHED on its own frame")
   Assert.equal(hidden.pictureVisible, false, "the vanished picture draws nothing")
-  step(task, 3)
-  local walked = assert(scene:blendCoefficients())
-  Assert.equal(walked.blendCoefficientA, 1, "the fourth walk tick spends its first whole coefficient")
-  Assert.equal(walked.blendCoefficientB, 14, "the battlefield weight falls with the effect weight")
+  Assert.equal(scene:animationSprite(0).priority, 2, "the drawn copy rides at OAM priority 2")
+  Assert.isTrue(scene:animationSprite(0).draw == true, "the drawn battler type draws its sprite copy")
+  -- The wave runs over rows 60..140 (centre 100): buffer index 78 sits on
+  -- screen row 79 and carries the eighteenth table value, five pixels.
+  local firstRows = scene:animationFrame()
+  Assert.equal(firstRows.scanlineLayer, "transition", "the wave drives the effect layer registers")
+  Assert.equal(firstRows.scanlines[80].x, -5, "the first wave frame publishes the negated table value")
+  Assert.equal(firstRows.scanlines[61].x, 0, "rows above the wave stay at rest")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(scene:animationFrame().scanlines[79].x, -5, "the wave pattern moves one row per tick")
+  step(task, 2)
+  local walked = assert(compositorBlend(scene))
+  Assert.equal(walked.eva, 1, "the fourth walk tick spends its first whole coefficient")
+  Assert.equal(walked.evb, 14, "the battlefield weight falls with the effect weight")
   step(task, 20)
-  local reached = assert(scene:blendCoefficients())
-  Assert.equal(reached.blendCoefficientA, 7, "the walk reaches its truncated EVA endpoint")
-  Assert.equal(reached.blendCoefficientB, 8, "the EVB endpoint truncates one step further")
+  local reached = assert(compositorBlend(scene))
+  Assert.equal(reached.eva, 7, "the walk reaches its truncated EVA endpoint")
+  Assert.equal(reached.evb, 8, "the EVB endpoint truncates one step further")
   local scroll = scene:scroll()
   Assert.equal(scroll.x, 0, "the scanline wave never fakes a battlefield viewport sweep")
   Assert.equal(scroll.y, 0, "the scanline wave never fakes a battlefield viewport sweep")
@@ -129,21 +169,21 @@ function T.background_picture_wipe_ramps_holds_and_walks_the_effect_blend()
   -- reached pair writes the first reverse coefficient one frame after it
   -- starts the walk.
   step(task, 33)
-  local held = assert(scene:blendCoefficients())
-  Assert.equal(held.blendCoefficientA, 7, "the hold frames write no coefficient of their own")
-  Assert.equal(held.blendCoefficientB, 8, "the hold keeps the reached pair")
+  local held = assert(compositorBlend(scene))
+  Assert.equal(held.eva, 7, "the hold frames write no coefficient of their own")
+  Assert.equal(held.evb, 8, "the hold keeps the reached pair")
   task:stepSourceTick({ tick = 1 })
-  local restarted = assert(scene:blendCoefficients())
-  Assert.equal(restarted.blendCoefficientA, 7, "the frame that starts the reverse walk writes no register")
-  Assert.equal(restarted.blendCoefficientB, 8, "the frame that starts the reverse walk writes no register")
+  local restarted = assert(compositorBlend(scene))
+  Assert.equal(restarted.eva, 7, "the frame that starts the reverse walk writes no register")
+  Assert.equal(restarted.evb, 8, "the frame that starts the reverse walk writes no register")
   task:stepSourceTick({ tick = 1 })
-  local reversing = assert(scene:blendCoefficients())
-  Assert.equal(reversing.blendCoefficientA, 7, "the reverse walk starts from the mirrored eight-coefficient pair")
-  Assert.equal(reversing.blendCoefficientB, 8, "the battlefield weight starts rising again")
+  local reversing = assert(compositorBlend(scene))
+  Assert.equal(reversing.eva, 7, "the reverse walk starts from the mirrored eight-coefficient pair")
+  Assert.equal(reversing.evb, 8, "the battlefield weight starts rising again")
   step(task, 23)
-  local crossedBack = assert(scene:blendCoefficients())
-  Assert.equal(crossedBack.blendCoefficientA, 0, "the reverse walk returns the effect layer to zero")
-  Assert.equal(crossedBack.blendCoefficientB, 15, "the reverse walk returns the battlefield weight")
+  local crossedBack = assert(compositorBlend(scene))
+  Assert.equal(crossedBack.eva, 0, "the reverse walk returns the effect layer to zero")
+  Assert.equal(crossedBack.evb, 15, "the reverse walk returns the battlefield weight")
   Assert.equal(scene:pictureState(DEFENDER).vanished, true, "the picture stays hidden through the reverse walk")
   task:dispose()
 end
@@ -158,17 +198,17 @@ function T.background_picture_wipe_retires_on_its_native_tick_and_restores()
     "24 walk ticks, 33 hold frames, 24 reverse ticks, and four closing frames take 85"
   )
   Assert.isNil(scene:pictureState(DEFENDER), "completion restores the hidden picture")
-  Assert.isNil(scene:blendCoefficients(), "completion drops the owned register pair")
+  Assert.isNil(compositorBlend(scene), "completion drops the owned blend pair")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the bystander overlay survives completion")
 
   local cancelled = spawn(scene, "battle-background-picture-wipe-transition", occurrenceContext(2))
   step(cancelled, 40)
   Assert.notNil(scene:pictureState(DEFENDER), "the wave owns the picture mid-run")
-  Assert.notNil(scene:blendCoefficients(), "the walk owns the register pair mid-run")
+  Assert.notNil(compositorBlend(scene), "the walk owns the blend pair mid-run")
   cancelled:cancel("withdrawn")
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.isNil(scene:pictureState(DEFENDER), "cancellation restores the owned picture")
-  Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned register pair")
+  Assert.isNil(compositorBlend(scene), "cancellation drops the owned blend pair")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "cancellation never touches the attacker side")
   cancelled:cancel("repeated")
   cancelled:dispose()
@@ -181,9 +221,16 @@ function T.background_picture_wipe_keeps_an_undrawn_defender_picture()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
   local task = spawn(scene, "battle-background-picture-wipe-transition")
-  Assert.equal(tickUntilComplete(task), 85, "the undrawn branch runs the same blend machine")
+  task:stepSourceTick({ tick = 1 })
+  Assert.isFalse(scene:animationSprite(0).draw == true, "the undrawn type leaves its sprite copy undrawn")
+  Assert.deepEqual(
+    scene:animationFrame().main.compositor.priority,
+    { transition = 1, world3d = 2 },
+    "the undrawn type raises the effect layer over the 3D layer"
+  )
+  Assert.equal(tickUntilComplete(task), 84, "the undrawn branch runs the same blend machine")
   Assert.equal(scene:pictureState(DEFENDER).pictureVisible, true, "the undrawn copy never hides the picture")
-  Assert.isNil(scene:blendCoefficients(), "completion drops the owned register pair")
+  Assert.isNil(compositorBlend(scene), "completion drops the owned blend pair")
 end
 
 -- BattleAnimFunc_WaveAttackerOnBg (battle_anim_move_effects.c, selector 55
@@ -193,23 +240,46 @@ end
 -- the sixteenth writes the truncated endpoint.
 function T.pokemon_picture_vanish_affine_walks_the_fade_and_holds_the_wave()
   local scene = sceneWithPair()
+  local ownerKey = "background-wave-probe:1:background-wave-probe"
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(ownerKey, 0, ATTACKER, false)
+  scene:setBattlerSpriteSlot(ownerKey, 1, ATTACKER, false)
   local task = spawn(scene, "pokemon-picture-vanish-affine-transition")
   Assert.equal(task:status(), "pending", "the wave opens pending")
-  Assert.isNil(scene:blendCoefficients(), "the callback itself writes no register pair")
+  Assert.isNil(compositorBlend(scene), "the callback itself writes no blend pair")
+  local function slotOamMode(slot)
+    for _, view in ipairs(scene:effectViews()) do
+      if type(view.picture) == "table" and view.picture.spriteSlot == slot then
+        return view.picture.oamMode
+      end
+    end
+    return nil
+  end
+  Assert.equal(slotOamMode(0), "object-window", "slot 0 becomes the object window silhouette")
+  Assert.equal(slotOamMode(1), "translucent", "slot 1 becomes the translucent copy")
+  local staged = scene:animationFrame()
+  local windows = assert(staged.main.compositor.windows, "the callback stages the object window masks")
+  Assert.isTrue(windows.objWindow.mask.transition == true, "the effect layer shows inside the silhouette")
+  Assert.isTrue(windows.objWindow.mask.battlefield == false, "the battlefield hides inside the silhouette")
+  Assert.isTrue(windows.objWindow.mask.objects == true, "objects show inside the silhouette")
+  Assert.isTrue(windows.outside.mask.transition == false, "the effect layer hides outside the silhouette")
+  Assert.isTrue(windows.outside.mask.battlefield == true, "the battlefield shows outside the silhouette")
+  Assert.equal(staged.main.planes.bg2.source, "battlefield", "BG2 carries a copy of the battle background")
   task:stepSourceTick({ tick = 1 })
   local hidden = scene:pictureState(ATTACKER)
   Assert.equal(hidden.vanished, true, "the hide state writes POKEPIC_VANISHED on its own frame")
-  local opened = assert(scene:blendCoefficients())
-  Assert.equal(opened.blendCoefficientA, 15, "the walk spends seven eighths of a coefficient per frame")
-  Assert.equal(opened.blendCoefficientB, 2, "the battlefield weight starts at its authored word")
+  local opened = assert(compositorBlend(scene))
+  Assert.equal(opened.eva, 15, "the walk spends seven eighths of a coefficient per frame")
+  Assert.equal(opened.evb, 2, "the battlefield weight starts at its authored word")
+  Assert.isTrue(opened and scene:animationFrame().main.compositor.secondTarget.battlefield == true, "the battlefield is the blend second target")
   task:stepSourceTick({ tick = 1 })
-  local walked = assert(scene:blendCoefficients())
-  Assert.equal(walked.blendCoefficientA, 14, "the second walk tick drops one whole coefficient")
-  Assert.equal(walked.blendCoefficientB, 3, "the battlefield weight rises with the effect weight")
+  local walked = assert(compositorBlend(scene))
+  Assert.equal(walked.eva, 14, "the second walk tick drops one whole coefficient")
+  Assert.equal(walked.evb, 3, "the battlefield weight rises with the effect weight")
   step(task, 14)
-  local reached = assert(scene:blendCoefficients())
-  Assert.equal(reached.blendCoefficientA, 2, "the walk reaches its authored EVA endpoint")
-  Assert.equal(reached.blendCoefficientB, 16, "the walk reaches its authored EVB endpoint")
+  local reached = assert(compositorBlend(scene))
+  Assert.equal(reached.eva, 2, "the walk reaches its authored EVA endpoint")
+  Assert.equal(reached.evb, 16, "the walk reaches its authored EVB endpoint")
   Assert.isNil(scene:pictureState(DEFENDER), "the defender picture stays untouched")
 
   -- The wave gate waits for the opening walk's closing frame and then counts
@@ -217,26 +287,36 @@ function T.pokemon_picture_vanish_affine_walks_the_fade_and_holds_the_wave()
   -- the frame after the wave retires.
   step(task, 1)
   Assert.equal(task:status(), "running", "the wave gate opens the wave on the walk's closing frame")
-  local held = assert(scene:blendCoefficients())
-  Assert.equal(held.blendCoefficientA, 2, "the wave frames write no coefficient of their own")
-  Assert.equal(held.blendCoefficientB, 16, "the wave keeps the reached pair")
-  step(task, 119)
-  local heldPair = assert(scene:blendCoefficients())
-  Assert.equal(heldPair.blendCoefficientA, 2, "the wave frames write no coefficient of their own")
-  Assert.equal(heldPair.blendCoefficientB, 16, "the wave keeps the reached pair")
+  local held = assert(compositorBlend(scene))
+  Assert.equal(held.eva, 2, "the wave frames write no coefficient of their own")
+  Assert.equal(held.evb, 16, "the wave keeps the reached pair")
   task:stepSourceTick({ tick = 1 })
-  local freed = assert(scene:blendCoefficients())
-  Assert.equal(freed.blendCoefficientA, 2, "the frame that frees the wave writes no register")
-  Assert.equal(freed.blendCoefficientB, 16, "the frame that frees the wave writes no register")
+  local waved = scene:animationFrame()
+  Assert.equal(waved.scanlineLayer, "transition", "the wave drives the effect layer registers")
+  Assert.equal(waved.scanlines[12].x, -4, "buffer row 10 carries the fourth wave value on the first wave frame")
+  Assert.equal(waved.scanlines[137].x, 12, "buffer row 135 carries the negative wave peak")
+  Assert.equal(waved.scanlines[1].x, 0, "screen row 0 stays unshifted")
+  step(task, 118)
+  local heldPair = assert(compositorBlend(scene))
+  Assert.equal(heldPair.eva, 2, "the wave frames write no coefficient of their own")
+  Assert.equal(heldPair.evb, 16, "the wave keeps the reached pair")
   task:stepSourceTick({ tick = 1 })
-  local reversing = assert(scene:blendCoefficients())
-  Assert.equal(reversing.blendCoefficientA, 2, "the mirrored walk starts from its authored pair")
-  Assert.equal(reversing.blendCoefficientB, 15, "the battlefield weight walks back down")
+  local freed = assert(compositorBlend(scene))
+  Assert.equal(freed.eva, 2, "the frame that frees the wave writes no register")
+  Assert.equal(freed.evb, 16, "the frame that frees the wave writes no register")
+  task:stepSourceTick({ tick = 1 })
+  local reversing = assert(compositorBlend(scene))
+  Assert.equal(reversing.eva, 2, "the mirrored walk starts from its authored pair")
+  Assert.equal(reversing.evb, 15, "the battlefield weight walks back down")
   step(task, 15)
-  local crossedBack = assert(scene:blendCoefficients())
-  Assert.equal(crossedBack.blendCoefficientA, 16, "the mirrored walk returns the effect weight")
-  Assert.equal(crossedBack.blendCoefficientB, 2, "the mirrored walk returns the battlefield weight")
+  local crossedBack = assert(compositorBlend(scene))
+  Assert.equal(crossedBack.eva, 16, "the mirrored walk returns the effect weight")
+  Assert.equal(crossedBack.evb, 2, "the mirrored walk returns the battlefield weight")
   Assert.equal(scene:pictureState(ATTACKER).vanished, true, "the picture stays hidden through the wave")
+  task:stepSourceTick({ tick = 1 })
+  local restored = assert(scene:pictureState(ATTACKER), "the closing walk frame shows the picture again")
+  Assert.equal(restored.vanished, false, "the restore frame clears POKEPIC_VANISHED")
+  Assert.isNil(restored.pictureVisible, "the restore frame writes no crop flag")
   task:dispose()
 end
 
@@ -248,16 +328,17 @@ function T.pokemon_picture_vanish_affine_restores_the_picture_before_retiring()
   Assert.equal(tickUntilComplete(task), 155, "16 fade ticks, 121 gate and wave frames, and 18 closing frames take 155")
   Assert.equal(task:status(), "complete", "the wave retires on its default frame")
   Assert.isNil(scene:pictureState(ATTACKER), "completion restores the hidden picture")
-  Assert.isNil(scene:blendCoefficients(), "completion drops the owned register pair")
+  Assert.isNil(compositorBlend(scene), "completion drops the owned blend pair")
+  Assert.isTrue(scene:animationFrame().main.planes.bg2.cleared == true, "the end state clears the effect layer copy")
 
   local cancelled = spawn(scene, "pokemon-picture-vanish-affine-transition")
   step(cancelled, 5)
   Assert.notNil(scene:pictureState(ATTACKER), "the wave owns the picture mid-run")
-  Assert.notNil(scene:blendCoefficients(), "the walk owns the register pair mid-run")
+  Assert.notNil(compositorBlend(scene), "the walk owns the blend pair mid-run")
   cancelled:cancel("withdrawn")
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
-  Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned register pair")
+  Assert.isNil(compositorBlend(scene), "cancellation drops the owned blend pair")
   cancelled:cancel("repeated")
   cancelled:dispose()
 end
@@ -408,9 +489,9 @@ function T.background_palette_scroll_darkens_then_shakes_the_battlefield()
   Assert.equal(opening.amount, 0, "the darken applies its opening zero coefficient inside the call")
   Assert.equal(opening.color.r, 0, "the darken targets RGB_BLACK")
   step(task, 7)
-  Assert.equal(compositorFade(scene).amount, 6, "the fourth application of the fade publishes six")
+  Assert.equal(compositorFade(scene).amount, 8, "the darken's fourth application lands on tick eight")
   step(task, 2)
-  Assert.equal(compositorFade(scene).amount, 8, "the wait frame between applications writes no coefficient")
+  Assert.equal(compositorFade(scene).amount, 10, "the darken reaches its own tenth coefficient on tick ten")
   Assert.isNil(scene:pictureState(ATTACKER), "the darken shakes no picture yet")
   Assert.equal(scene:scroll().x, 0, "the darken moves no viewport")
 
@@ -521,24 +602,45 @@ function T.battle_display_window_palette_ramps_to_white_and_fades_back()
   local scene = sceneWithPair()
   local task = spawn(scene, "battle-display-window-palette-transition")
   Assert.equal(task:status(), "pending", "the sweep opens pending")
+  local function windowOf()
+    return scene:animationFrame().main.compositor.windows
+  end
   task:stepSourceTick({ tick = 1 })
   Assert.isTrue(
     scene:animationFrame().main.compositor.battlefieldFade == nil,
-    "the init frame only arms the window registers"
+    "the init frame arms the window before the fade starts"
   )
+  local armed = assert(windowOf(), "the init frame stages the sweep window")
+  Assert.equal(armed.win0.x, 0, "the armed window spans the screen from the left edge")
+  Assert.equal(armed.win0.width, 255, "the armed window spans the full width")
+  Assert.equal(armed.win0.height, 191, "the armed window spans every row but the last")
+  Assert.isTrue(armed.win0.mask.battlefield == true, "the battlefield shows inside the window")
+  Assert.isTrue(armed.outside.mask.battlefield == false, "the battlefield hides outside the window")
+  Assert.isTrue(armed.outside.mask.transition == true, "the effect layer shows outside the window")
   step(task, 8)
   local opening = compositorFade(scene)
   Assert.equal(opening.amount, 0, "the fade applies its opening coefficient inside the call")
   Assert.equal(opening.color.r, 31, "the flash targets RGB_WHITE")
+  Assert.equal(windowOf().win0.width, 255, "the window still spans the screen when the fade opens")
   step(task, 3)
   Assert.equal(compositorFade(scene).amount, 6, "the fade spends two coefficients per frame")
+  local sweeping = assert(windowOf().win0, "the sweep keeps its window staged")
+  Assert.equal(sweeping.x, 48, "the third sweep tick closes the window to column 48")
+  Assert.equal(sweeping.width, 159, "the third sweep tick leaves a 159-pixel opening")
   step(task, 5)
   Assert.equal(compositorFade(scene).amount, 16, "the sweep ends on the fully white palette")
+  Assert.equal(windowOf().win0.x, 127, "the last sweep tick closes on the centre column")
+  Assert.equal(windowOf().win0.width, 1, "the last sweep tick leaves a one-pixel opening")
   Assert.equal(scene:scroll().x, 0, "the window sweep writes no battlefield viewport")
 
   -- WINDOW_SWEEP_STATE_WAIT_FLASH holds until the white fade clears, then
   -- closes the window and fades the palette back from sixteen to zero.
-  step(task, 5)
+  step(task, 1)
+  Assert.equal(windowOf().win0.width, 1, "the closed window holds until the return fade starts")
+  step(task, 1)
+  Assert.isTrue(windowOf().outside.mask.battlefield == true, "the return fade drops the window restriction")
+  Assert.equal(windowOf().win0.width, 255, "the return fade reopens the full-width window")
+  step(task, 3)
   Assert.equal(compositorFade(scene).amount, 10, "the return fade spends two coefficients per frame")
   step(task, 5)
   Assert.equal(compositorFade(scene).amount, 0, "the return fade closes on the opaque palette")
@@ -564,6 +666,7 @@ function T.battle_display_window_palette_cancels_with_one_restore()
     scene:animationFrame().main.compositor.battlefieldFade == nil,
     "cancellation drops the owned battlefield fade once"
   )
+  Assert.isNil(scene:animationFrame().main.compositor.windows, "cancellation leaves no sweep window behind")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "cancellation never touches a picture overlay")
   task:cancel("repeated")
   task:dispose()

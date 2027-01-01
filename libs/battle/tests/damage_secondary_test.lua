@@ -857,6 +857,81 @@ function T.brick_break_drops_the_defender_screens()
   Assert.isFalse(ctx:hasBattleEffect(2, "reflect"), "brick break drops the screen")
 end
 
+-- Brick Break branches its strike moment on the screens standing
+-- before the blow: raised screens freeze the broken branch, clear
+-- sides keep the default branch, and either way one strike plays.
+function T.brick_break_branches_on_the_screens_before_the_blow()
+  damageOwner("brick break owns its screen branch")
+  local Execution = SessionFixture.requirePresent(
+    "libs.battle.src.gen4.MoveExecution",
+    "the shared move continuation owns native hit progression"
+  )
+  local NativeEffectHandlers = SessionFixture.requirePresent(
+    "libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers",
+    "native definitions resolve for typed battle-local writes"
+  )
+  for _, screened in ipairs({ true, false }) do
+    local state = liveState()
+    local ctx = liveContext(state)
+    if screened then
+      ctx:addBattleEffect(
+        NativeEffectHandlers.definitionFor("lightscreen"),
+        { kind = "side", side = 2 },
+        { kind = "move", combatant = 2 },
+        { version = 1, turns = 5 }
+      )
+    end
+    local facts = moveFacts(
+      "BRICK_BREAK",
+      { power = 75, accuracy = 100, category = "physical", moveType = "fighting" }
+    )
+    local node = Execution.start({
+      actionId = 904,
+      actor = { combatant = 1 },
+      requestedMove = "BRICK_BREAK",
+      executingMove = "BRICK_BREAK",
+      ppOwnerSlot = 0,
+      selectedTarget = SessionFixture.positionTarget(2),
+      targets = { { combatant = 2 } },
+      moves = { { move = "BRICK_BREAK", pp = 10, ppUps = 0 } },
+      moveFacts = facts,
+      combat = probeCombat(5, 16, 16),
+      burned = false,
+      guts = false,
+      weather = "none",
+      weatherSuppressed = false,
+      abilities = { user = "NONE", foe = "NONE" },
+      attackerTypes = { "fighting" },
+      defenderTypes = { [2] = { "normal" } },
+      typeChart = chart(),
+      friendship = 255,
+      stream = BattleRng.new(FIXED_SEED),
+    })
+    for _ = 1, 8 do
+      node = Execution.step(ctx, node)
+      local record = node --[[@as table<string, unknown>]]
+      if record.kind == "complete" and record.frame == nil then
+        break
+      end
+    end
+    local finished = node --[[@as table<string, unknown>]]
+    Assert.equal(finished.result, "hit", "brick break connects")
+    local branches = {}
+    for _, event in ipairs(state.outbox) do
+      local record = event --[[@as table<string, unknown>]]
+      local presentation = record.presentation
+      if record.kind == "struck" and type(presentation) == "table" and type(presentation.execution) == "table" then
+        branches[#branches + 1] = presentation.execution.branch
+      end
+    end
+    Assert.deepEqual(
+      branches,
+      screened and { "screens-broken" } or { "default" },
+      screened and "raised screens freeze the broken branch" or "clear sides keep the default branch"
+    )
+  end
+end
+
 -- Item-taking strikes record their ordered intent after landing.
 function T.item_taking_strikes_record_their_intent()
   damageOwner("item-taking strikes own their intent")
@@ -904,6 +979,7 @@ function T.item_taking_strikes_record_their_intent()
       stream = BattleRng.new(FIXED_SEED),
     })
     local intents = {}
+    local intentFacts = {}
     for _ = 1, 8 do
       node = Execution.step(ctx, node)
       local record = node --[[@as table<string, unknown>]]
@@ -919,10 +995,22 @@ function T.item_taking_strikes_record_their_intent()
       local payload = event --[[@as table<string, unknown>]]
       if payload.kind == "item-intent" then
         intents[#intents + 1] = payload.payload
+        intentFacts[#intentFacts + 1] = payload.presentation
       end
     end
     Assert.equal(#intents, 1, entry.move .. " records one item intent")
     Assert.equal((intents[1] --[[@as table<string, unknown>]]).mode, entry.mode, entry.move .. " names its operation")
+    local intentExecution = type(intentFacts[1]) == "table" and intentFacts[1].execution or nil
+    if entry.mode == "steal" then
+      Assert.isTrue(type(intentExecution) == "table", entry.move .. " carries its transfer moment")
+      Assert.equal(intentExecution.moment, "transfer-complete", entry.move .. " names the transfer moment")
+      Assert.equal(intentExecution.branch, "default", entry.move .. " transfers on the default branch")
+      Assert.equal(intentExecution.executedMove, entry.move, entry.move .. " replays its own animation")
+      Assert.equal(intentExecution.attacker.combatant, 1, entry.move .. " replays on the thief")
+      Assert.equal(intentExecution.defender.combatant, 2, entry.move .. " replays against the victim")
+    else
+      Assert.isNil(intentExecution, entry.move .. " carries no second animation moment")
+    end
   end
 end
 

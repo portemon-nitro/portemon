@@ -1359,14 +1359,21 @@ function T.operation_fields_reject_values_outside_their_declared_kind()
     },
     {
       valid = {
-        op = "update-battle-visual",
-        taskKind = "battle-palette-fade",
-        updateKind = "increase-x",
-        values = { 1, 2, 3 },
+        op = "start-visual-task",
+        taskKind = "battle-background-resource-load",
+        switchFunc = 1,
+        values = { 26, 0 },
+        resourceKeys = {
+          character = "battle/background/test/character",
+          palette = "battle/background/test/palette",
+          screenDefault = "battle/background/test/screen-default",
+          screenAlternate = "battle/background/test/screen-alternate",
+        },
+        runtimeSelection = "battle-background-screen-selection",
       },
-      field = "updateKind",
-      invalid = "native-axis-2",
-      diagnostic = "updateKind is unknown",
+      field = "switchFunc",
+      invalid = 6,
+      diagnostic = ".switchFunc must be an integer background switch function in 0..5",
     },
     {
       valid = {

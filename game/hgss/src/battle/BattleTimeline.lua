@@ -6228,6 +6228,11 @@ local OTHER_TRANSLATORS = {
   -- narrates through its status event (BATTLE_SUBSCRIPT_FALL_ASLEEP), and
   -- a running Encore counts down without a line until it ends.
   ["switch-ready"] = translateSilent,
+  -- Animation-only moments (their execution facts own the root):
+  -- the focus preparation and the snatch interception narrate
+  -- beside the move events that follow them.
+  ["focus-preparation"] = translateSilent,
+  ["snatch-interception"] = translateSilent,
   expire = Interrupts.expire,
   flee = translateFlee,
   missed = translateMissed,

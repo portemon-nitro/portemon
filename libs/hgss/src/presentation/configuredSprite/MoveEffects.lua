@@ -4,6 +4,7 @@
 -- defender trail. Every phase table and tick boundary is the pinned
 -- source's, including the authored data tables in asm/battle_anim_data.s.
 
+local BattleSlotCenters = require("libs.hgss.src.presentation.BattleSlotCenters")
 local Support = require("libs.hgss.src.presentation.configuredSprite.Support")
 
 local MoveEffects = {}
@@ -71,7 +72,11 @@ local function newBlinkScaleFade(kind, args, context, services)
     Support.malformed(kind, "carries its native sprite-copy count")
   end
   local defender = Support.defender(context, kind)
-  local center = defender.center
+  local center = BattleSlotCenters.get(defender.side == "player" and "solo-player" or "solo-enemy")
+  if center == nil then
+    Support.malformed(kind, "anchors its copies on the solo defender spot")
+  end
+  center = assert(center)
   local sprites = {}
   local blinkTimers = {}
   local visible = {}
@@ -140,18 +145,18 @@ local function newBlinkScaleFade(kind, args, context, services)
       eva = math.max(0, eva - 1)
       evb = math.min(15, evb + 1)
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       if eva == 0 and evb == 15 then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     tickAll(bank)
     return false
   end
   local body = Support.newBody(kind, args, context, services, {}, advance)
   body:setSprites(sprites)
+  body:writeBlend(15, 0)
   return body
 end
 MoveEffects["sprite-blink-scale-fade"] = newBlinkScaleFade
@@ -252,6 +257,9 @@ local function newOrbitingTrail(kind, args, context, services)
     newMotionSprite(attacker.center.x, attacker.center.y, mainOrbit, mainSpeed, mainOrbit.stepX),
     newMotionSprite(attacker.center.x, attacker.center.y, mainOrbit, mainSpeed, mainOrbit.stepX),
   }
+  main.sprite.xlu = true
+  trails[1].sprite.xlu = true
+  trails[2].sprite.xlu = true
   trails[1].sprite.hidden = true
   trails[2].sprite.hidden = true
   local state = "start"
@@ -259,13 +267,8 @@ local function newOrbitingTrail(kind, args, context, services)
   local index = 0
   local blend = 0
   local function publishBlend(body)
-    local eva = 31 - math.floor(blend / 10)
-    local evb = math.floor(blend / 10)
-    body:writeBlend(eva, evb)
-    local alpha = Support.blendAlpha(blend, 310)
-    for _, record in ipairs({ main, trails[1], trails[2] }) do
-      record.sprite.alpha = alpha
-    end
+    local step = math.floor(blend / 10)
+    body:writeBlend(step, 31 - step)
   end
   ---@param self ConfiguredSpriteBody body under advancement
   ---@return boolean? retired
@@ -282,7 +285,7 @@ local function newOrbitingTrail(kind, args, context, services)
       end
     elseif state == "reset-blend" then
       blend = 310
-      publishBlend(self)
+      self:writeBlend(31, 31)
       state = "orbit"
     elseif state == "orbit" then
       if timer <= 0 then
@@ -315,8 +318,10 @@ local function newOrbitingTrail(kind, args, context, services)
       blend = math.max(0, blend - 10)
       publishBlend(self)
       if blend <= 0 then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -327,7 +332,7 @@ end
 MoveEffects["sprite-orbit-trail"] = newOrbitingTrail
 
 -- BattleAnimSpriteFunc_CrossingSprites (battle_anim_move_effects.c): the
--- defender picture squashes through the pinned scale rounds, the two copies
+-- attacker picture squashes through the pinned scale rounds, the two copies
 -- lower into view, fade in, then cross five times on signed arcs before the
 -- blend fades out.
 ---@param kind string task kind under construction
@@ -342,11 +347,14 @@ local function newCrossingSprites(kind, args, context, services)
     Support.malformed(kind, "carries its native sprite-copy count")
   end
   local defender = Support.defender(context, kind)
+  local attacker = Support.attacker(context, kind)
   local sprites = {}
   for index = 1, count do
     sprites[index] = Support.sprite(defender.center.x, defender.center.y)
     sprites[index].xlu = true
     sprites[index].elapsed = 0
+    sprites[index].hidden = true
+    sprites[index].alpha = 0
   end
   sprites[1].x, sprites[1].y = 100, 54
   sprites[2].x, sprites[2].y = 180, 39
@@ -357,14 +365,12 @@ local function newCrossingSprites(kind, args, context, services)
   local eva, evb = 0, 16
   local paths = {} --[[@as table<integer, ConfiguredLinearSinPath>]]
   local distance = 0
-  local baseY = defender.center.y
   local function writeScale(body)
-    body:publishPicture(defender.activation, {
+    body:publishPicture(attacker.activation, {
       affineMode = true,
       affineWidth = scale.x,
       affineHeight = scale.y,
-      centerX = defender.center.x,
-      centerY = baseY + Support.scaleYOffset(0, scale.curY),
+      pictureYOffset = Support.scaleYOffset(attacker.pictureHeight or 0, scale.curY),
     })
   end
   ---@param self ConfiguredSpriteBody body under advancement
@@ -397,6 +403,9 @@ local function newCrossingSprites(kind, args, context, services)
         sprites[2].y = sprites[2].y + 2
       else
         state = "fade-in"
+        for _, sprite in ipairs(sprites) do
+          sprite.hidden = false
+        end
       end
     elseif state == "fade-in" then
       if sprites[1].y <= 104 then
@@ -465,10 +474,20 @@ local function newCrossingSprites(kind, args, context, services)
         sprite.alpha = eva / 16
       end
       if evaDone and evbDone then
-        return true
+        state = "end"
       end
     else
       return true
+    end
+    -- Every tick the copies re-derive their layer from their pose:
+    -- above the midline or right of center draws in front, elsewhere
+    -- behind the pictures.
+    for _, sprite in ipairs(sprites) do
+      if sprite.y < 80 or sprite.x > 128 then
+        sprite.priority = 1
+      else
+        sprite.priority = 2
+      end
     end
     if state == "fade-in" or state == "aim" or state == "start-cross" or state == "cross" or state == "fade-out" then
       for _, sprite in ipairs(sprites) do
@@ -511,9 +530,6 @@ local function newThrowArc(kind, args, context, services)
     ["player-side-slot-2"] = "player-side-slot-1",
     ["enemy-side-slot-2"] = "enemy-side-slot-1",
   }
-  if slotPair[attacker.slot] == defender.slot then
-    sign = -sign
-  end
   local path = Support.linearSin(
     attackerX,
     defenderX + offsetX * sign,
@@ -522,6 +538,9 @@ local function newThrowArc(kind, args, context, services)
     duration,
     height * Support.FX
   )
+  if slotPair[attacker.slot] == defender.slot then
+    sign = -sign
+  end
   local rotation = sign > 0 and Support.value(0x0E38 * sign, 0x5C71 * sign, 10)
     or Support.value(0x3FFF * sign, 0x5C71 * sign, 10)
   local sprite = Support.sprite(path.x, path.y)
@@ -552,6 +571,106 @@ local function newThrowArc(kind, args, context, services)
   return body
 end
 MoveEffects["sprite-throw-arc"] = newThrowArc
+
+-- BattleAnimSpriteFunc_StretchFadeSprite (battle_anim_move_effects.c,
+-- selector 49): the script-created wave sprite opens flattened at
+-- 100% by 5%, stretches to 60% by 150% while the blend pair ramps,
+-- holds, then shrinks to 150% by 10% before both created sprites are
+-- freed. The player attacker's sprite sits at (76, 120) behind the
+-- pictures' front layer; the enemy attacker's at (144, 64).
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return ConfiguredSpriteBody runnable body
+local function newStretchFadeSprite(kind, args, context, services)
+  local attacker = Support.attacker(context, kind)
+  local enemy = attacker.side == "enemy"
+  local slot = enemy and 1 or 0
+  local created = args.createdSpriteKeys
+  local bankKeys = type(created) == "table" and created[slot] or args.resourceKeys
+  if type(bankKeys) ~= "table" then
+    Support.malformed(kind, "reads the script-created sprite resources for slot " .. slot)
+  end
+  bankKeys = assert(bankKeys)
+  local stageArgs = {}
+  for field, value in pairs(args) do
+    stageArgs[field] = value
+  end
+  stageArgs.resourceKeys = {
+    character = bankKeys.character,
+    palette = bankKeys.palette,
+    cell = bankKeys.cell or bankKeys.multiCell,
+    animation = bankKeys.animation or bankKeys.multiAnimation,
+  }
+  local baseX = enemy and 144 or 76
+  local baseY = enemy and 64 or 120
+  local sprite = Support.sprite(baseX, baseY)
+  sprite.xlu = true
+  sprite.priority = enemy and 1 or 2
+  local entry = Support.scaleMotion(100, 100, 100, 5, 100, 1)
+  entry:step()
+  sprite.scaleX = entry.x / 256
+  sprite.scaleY = entry.y / 256
+  sprite.x = baseX
+  sprite.y = baseY + Support.scaleYOffset(16, entry.curY)
+  local state = "init"
+  local motion = nil --[[@as SourceTimedScaleMotion?]]
+  local hold = 0
+  local eva, evb = 0, 31
+  ---@param self ConfiguredSpriteBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local bank = self:bank()
+    if state == "done" then
+      return true
+    end
+    if state == "init" then
+      motion = Support.scaleMotion(100, 60, 5, 150, 100, 12)
+      state = "stretch"
+    elseif state == "hold" then
+      hold = hold + 1
+      if hold >= 4 then
+        state = "shrink"
+      end
+    else
+      local stepping = motion --[[@as SourceTimedScaleMotion]]
+      local active = stepping:step()
+      if not active then
+        if state == "stretch" then
+          motion = Support.scaleMotion(60, 150, 150, 10, 100, 12)
+          hold = 0
+          state = "hold"
+        else
+          state = "done"
+        end
+      else
+        if state == "stretch" then
+          eva = math.min(31, eva + 1)
+          evb = math.max(4, evb - 1)
+        else
+          eva = math.max(0, eva - 1)
+          evb = math.min(31, evb + 1)
+        end
+        sprite.scaleX = stepping.x / 256
+        sprite.scaleY = stepping.y / 256
+        sprite.x = baseX
+        sprite.y = baseY + Support.scaleYOffset(16, stepping.curY)
+        self:writeScalar({ blendCoefficientA = eva, blendCoefficientB = evb })
+      end
+    end
+    Support.tickFrame(sprite, bank, kind)
+    return false
+  end
+  local body = Support.newBody(kind, stageArgs, context, services, {}, advance)
+  Support.setAnim(sprite, enemy and 1 or 0, body:bank(), kind)
+  body:setSprites({ sprite })
+  -- The callback opens the pair at SetBlendWithBattleBg(-1, -1)
+  -- (26/5) before its task starts, over the flattened entry pose.
+  body:writeScalar({ blendCoefficientA = 26, blendCoefficientB = 5 })
+  return body
+end
+MoveEffects["pokemon-picture-affine-sprite-entry-transition"] = newStretchFadeSprite
 
 -- BattleAnimSpriteFunc_BlinkSpritesCenter (battle_anim_move_effects.c): the
 -- copies sit at (128, 80), fade in over fifteen ticks, hold forty-five, and
@@ -594,9 +713,6 @@ local function newBlinkCenter(kind, args, context, services)
       eva = math.min(15, eva + 1)
       evb = math.max(0, evb - 1)
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       timer = timer + 1
       if timer >= 45 then
         state = "fade-out"
@@ -605,12 +721,11 @@ local function newBlinkCenter(kind, args, context, services)
       eva = math.max(0, eva - 1)
       evb = math.min(15, evb + 1)
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       if eva == 0 and evb == 15 then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     for _, sprite in ipairs(sprites) do
       Support.tickFrame(sprite, bank, kind)
@@ -668,9 +783,6 @@ local function newSlidingPairs(kind, args, context, services)
       eva = math.min(15, eva + 1)
       evb = math.max(0, evb - 1)
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       if eva == 15 and evb == 0 then
         state = "start-pair"
       end
@@ -722,12 +834,11 @@ local function newSlidingPairs(kind, args, context, services)
         stopAnimation = true
       end
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       if eva == 0 and evb == 15 then
-        return true
+        state = "end"
       end
+    elseif state == "end" then
+      return true
     end
     if state ~= "fade-out" and not stopAnimation then
       for _, sprite in ipairs(sprites) do
@@ -879,8 +990,12 @@ local function newPopScatter(kind, args, context, services)
         end
       end
       if done then
-        return true
+        state = "delete"
       end
+    elseif state == "delete" then
+      state = "end"
+    elseif state == "end" then
+      return true
     end
     return false
   end
@@ -977,6 +1092,10 @@ local function newFlashAroundAttacker(kind, args, context, services)
   end
   sprites[2].flipH = true
   sprites[3].flipH = true
+  for index = 1, 4 do
+    local front = (attacker.side == "player" and index % 2 == 1) or (attacker.side == "enemy" and index % 2 == 0)
+    sprites[index].drawPriority = front and 10 or 18
+  end
   local eva, evb = nil, nil
   local flashing = false
   ---@param self ConfiguredSpriteBody body under advancement
@@ -993,14 +1112,10 @@ local function newFlashAroundAttacker(kind, args, context, services)
     end
     local main = timers[1]
     local flash = nil
-    if main >= 50 and main <= 108 then
-      local phase = math.floor((main - 50) / 10)
-      local localTick = (main - 50) % 10
-      if localTick <= 7 then
-        flash = phase % 2 == 0 and localTick * 2 or 14 - localTick * 2
-      else
-        flash = 0
-      end
+    if main >= 51 and main <= 110 then
+      local phase = math.floor((main - 51) / 10)
+      local stepInPhase = math.min(7, (main - 51) % 10)
+      flash = phase % 2 == 0 and stepInPhase * 2 or 14 - stepInPhase * 2
     end
     for _, sprite in ipairs(sprites) do
       if flash ~= nil and flash > 0 then
@@ -1020,9 +1135,6 @@ local function newFlashAroundAttacker(kind, args, context, services)
       eva = math.max(0, eva - 1)
       evb = math.min(15, evb + 1)
       self:writeBlend(eva, evb)
-      for _, sprite in ipairs(sprites) do
-        sprite.alpha = eva / 15
-      end
       if eva == 0 and evb == 15 then
         return true
       end
@@ -1047,7 +1159,9 @@ MoveEffects["sprite-flash-around-attacker"] = newFlashAroundAttacker
 local function newTrailToDefender(kind, args, context, services)
   local attacker = Support.attacker(context, kind)
   local defender = Support.defender(context, kind)
-  local path = Support.linear(attacker.center.x, defender.center.x, attacker.center.y, defender.center.y, 20)
+  local attackerX, attackerY = Support.pictureCenter(services.scene, attacker)
+  local defenderX, defenderY = Support.pictureCenter(services.scene, defender)
+  local path = Support.linear(attackerX, defenderX, attackerY, defenderY, 20)
   local sprites = {}
   local skip = attacker.side == "enemy"
   local frame = 0
@@ -1072,12 +1186,19 @@ local function newTrailToDefender(kind, args, context, services)
   end
   while count < 8 do
     count = count + 1
-    sprites[count] = Support.sprite(defender.center.x, defender.center.y)
+    sprites[count] = Support.sprite(defenderX, defenderY)
   end
   for index = 2, 8 do
     if index % 2 == 0 then
       sprites[index].flipH = true
     end
+  end
+  -- The four copies nearest a player attacker sit behind its picture;
+  -- an enemy attacker reverses the halves.
+  for index = 1, 8 do
+    local behind = attacker.side == "enemy" and index > 4 or index <= 4
+    sprites[index].priority = behind and 3 or 1
+    sprites[index].drawPriority = 9 - index
   end
   local timers = {}
   for index = 1, 8 do

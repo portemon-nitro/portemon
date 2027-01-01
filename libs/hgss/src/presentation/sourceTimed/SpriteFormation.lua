@@ -28,6 +28,56 @@ local function ownedActivation(args, context, kind, role)
   return Support.requiredActivation({ battlerTarget = role or "attacker" }, context, kind)
 end
 
+-- The occurrence identity behind the script-staged battler sprite copies:
+-- the same launch, packet, and occurrence words the slot staging reads.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param kind string task kind under diagnosis
+---@return string occurrence owner key behind the battler sprite slots
+local function slotOwnerKey(context, kind)
+  local occurrenceId = type(context) == "table" and (context.occurrenceId or context.programKey) or nil
+  if
+    type(context) ~= "table"
+    or type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  return context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+end
+
+-- gBattleAnimDarkSpriteDrawFlags (asm/battle_anim_data.s): the partner
+-- afterimage of a battler is drawn only for battler types 2 and 5. A
+-- battler the topology does not present keeps its afterimage hidden.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param combatant number combatant whose partner copy is under reading
+---@return boolean shown true when the partner copy draws
+local function partnerShown(context, combatant)
+  local topology = type(context) == "table" and context.topology or nil
+  local candidates = {}
+  if type(topology) == "table" then
+    candidates[#candidates + 1] = topology.attacker
+    candidates[#candidates + 1] = topology.defender
+    if type(topology.targets) == "table" then
+      for _, target in ipairs(topology.targets) do
+        candidates[#candidates + 1] = target
+      end
+    end
+    local sources = type(context.sourceBattlers) == "table" and context.sourceBattlers or topology.sourceBattlers
+    if type(sources) == "table" then
+      for _, candidate in ipairs(sources) do
+        candidates[#candidates + 1] = candidate
+      end
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == "table" and candidate.combatant == combatant then
+      return candidate.sideType == 2 or candidate.sideType == 5
+    end
+  end
+  return false
+end
+
 -- gBattleAnimSquashAfterimageDelays (asm/battle_anim_data.s): the frames each
 -- of the three copies waits before its five-tick 100 -> 5 squash.
 local SQUASH_AFTERIMAGE_DELAYS = { 2, 7, 13 }
@@ -38,23 +88,20 @@ local SQUASH_SCALE_TICKS = 5
 local SQUASH_ROUNDS = 3
 local SQUASH_BLEND_A = 12 -- reg_G2_BLDALPHA written by the callback
 local SQUASH_BLEND_B = 6
--- A copy reports done on the frame after its last squash step, so a round
--- closes once the latest copy has spent its delay, its five steps, and that
--- frame.
-local SQUASH_ROUND_TICKS = 0
-for _, delay in ipairs(SQUASH_AFTERIMAGE_DELAYS) do
-  SQUASH_ROUND_TICKS = math.max(SQUASH_ROUND_TICKS, delay + SQUASH_SCALE_TICKS + 2)
-end
+local SQUASH_IDENTITY_SCALE = 256
+
+---@class SourceTimedSquashCopy
+---@field state string delay, scale, or done inside a squash round
+---@field timer integer delay frames spent
+---@field motion SourceTimedScaleMotion? scale leg under advancement
 
 ---@class SourceTimedThreeSpriteSquash
 ---@field _activation table<string, unknown> attacker picture the squash owns
 ---@field _inset integer battler picture height behind the row alignment
+---@field _ownerKey string occurrence identity behind the three copies
 ---@field _phase string current native state
 ---@field _round integer squash rounds completed
----@field _roundTicks integer ticks left inside the current round
----@field _timer integer delay frames spent by the presented copy
----@field _copyState string presented copy state inside the squash round
----@field _motion SourceTimedScaleMotion? presented copy scale under advancement
+---@field _copies SourceTimedSquashCopy[] the three afterimage copies
 
 -- BattleAnimUtil_InitScaleMotionXY row of the squash and restore legs: the
 -- source moves both axes between the same 1/100 scale words.
@@ -65,32 +112,25 @@ local function squashMotion(startWord, endWord)
   return Support.scaleMotion(startWord, endWord, startWord, endWord, SQUASH_SCALE_DIVISOR, SQUASH_SCALE_TICKS)
 end
 
+-- One copy's stepped scale and aligned row for this frame.
 ---@param sourceTimedBody SourceTimedBody body under publication
 ---@param own SourceTimedThreeSpriteSquash run state behind the pose
-local function publishSquash(sourceTimedBody, own)
-  local motion = own._motion --[[@as SourceTimedScaleMotion]]
-  sourceTimedBody:publishPicture(own._activation --[[@as table<string, unknown>]], {
-    affineMode = true,
-    affineWidth = motion.x,
-    affineHeight = motion.y,
-    -- BattleAnimUtil_AlignSpriteToScale aligns each copy to the picture row
-    -- through the scale offset and the attacker's battler picture height.
-    pictureYOffset = Support.alignY(0, own._inset or 0, motion.curY, 0),
-  })
+---@param copyIndex integer copy under publication, 1..3
+local function publishSquashCopy(sourceTimedBody, own, copyIndex)
+  local motion = own._copies[copyIndex].motion --[[@as SourceTimedScaleMotion]]
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, copyIndex - 1, motion.x, motion.y)
+  scene.applyBattlerSpriteOffset(scene, own._ownerKey, copyIndex - 1, 0, Support.alignY(0, own._inset, motion.curY, 0))
 end
 
 -- BattleAnimFunc_AttackerSquashAfterimages (battle_anim_move_effects.c,
--- selector 22 of gBattleAnimFuncTable) shows the attacker picture and runs
--- three rounds in which three script-created copies of its battler sprite wait
--- out gBattleAnimSquashAfterimageDelays, squash to 5/100 over five ticks each,
--- then restore from 5/100 to 100/100 before the destroy frame hides the
--- picture. The scene presents the mon itself, so the body squashes the
--- presented picture along the first copy's delay and keeps the callback's
--- reg_G2_BLDALPHA pair; the native picture scale stays authored throughout.
--- The second and third copies (delays 7 and 13), the per-copy draw priorities
--- (i + 1), their XLU OAM mode, their double affine overwrite mode, and their
--- per-sprite frame ticks have no scene expression; those later delays alone
--- set the round length.
+-- selector 22 of gBattleAnimFuncTable) runs three rounds in which three
+-- translucent script-created copies of the attacker's battler sprite wait
+-- out gBattleAnimSquashAfterimageDelays, squash to 5/100 over five ticks
+-- each, and re-seat at full size through the show state before the next
+-- round; the presented picture stays vanished for the whole run. After the
+-- third round the copies turn opaque and grow back together, and the
+-- destroy frame releases the picture.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -100,39 +140,52 @@ local function newThreeSpriteSquash(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind)
   local inset = Support.pictureInsetFor(parameters, activation, kind)
+  local ownerKey = slotOwnerKey(context, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local own = self --[[@as SourceTimedThreeSpriteSquash]]
     local phase = own._phase
+    if phase == "done" then
+      -- SQUASH_AFTERIMAGES default case: the source clears the picture crop
+      -- (POKEPIC_VISIBLE goes FALSE) and destroys its task.
+      self:publishPicture(own._activation, { vanished = false, pictureVisible = false })
+      return true
+    end
+    self:drawBattlerSprites()
     if phase == "show-pic" then
-      -- SQUASH_AFTERIMAGES_STATE_SHOW_PIC: POKEPIC_VISIBLE goes TRUE and the
-      -- copies start their first delay on the following frame.
-      self:publishPicture(own._activation, { pictureVisible = true })
+      -- SQUASH_AFTERIMAGES_STATE_SHOW_PIC: the presented mon stays vanished
+      -- behind its copies; the squash round starts on the following frame.
+      self:publishPicture(own._activation, { vanished = true })
       own._phase = "squash"
-      own._roundTicks = SQUASH_ROUND_TICKS
       return false
     end
     if phase == "squash" then
-      own._roundTicks = own._roundTicks - 1
-      if own._copyState == "delay" then
-        -- SQUASH_AFTERIMAGE_STATE_DELAY: the frame that spends the delay only
-        -- initializes the squash motion.
-        own._timer = own._timer + 1
-        if own._timer >= SQUASH_AFTERIMAGE_DELAYS[1] then
-          own._motion = squashMotion(SQUASH_SCALE_START, SQUASH_SCALE_END)
-          own._copyState = "scale"
-        end
-      elseif own._copyState == "scale" then
-        -- SQUASH_AFTERIMAGE_STATE_SCALE: every stepped frame writes the affine
-        -- pair and the aligned row; the exhausted frame only retires the copy.
-        if own._motion:step() then
-          publishSquash(self, own)
+      local done = 0
+      for index = 1, 3 do
+        local copy = own._copies[index]
+        if copy.state == "delay" then
+          -- SQUASH_AFTERIMAGE_STATE_DELAY: the frame that spends the delay
+          -- only initializes the squash motion.
+          copy.timer = copy.timer + 1
+          if copy.timer >= SQUASH_AFTERIMAGE_DELAYS[index] then
+            copy.motion = squashMotion(SQUASH_SCALE_START, SQUASH_SCALE_END)
+            copy.state = "scale"
+          end
+        elseif copy.state == "scale" then
+          -- SQUASH_AFTERIMAGE_STATE_SCALE: every stepped frame writes the
+          -- affine pair and the aligned row; the exhausted frame only
+          -- retires the copy, counted done from the next frame.
+          if copy.motion:step() then
+            publishSquashCopy(self, own, index)
+          else
+            copy.state = "done"
+          end
         else
-          own._copyState = "done"
+          done = done + 1
         end
       end
-      if own._roundTicks ~= 0 then
+      if done < 3 then
         return false
       end
       own._round = own._round + 1
@@ -140,49 +193,77 @@ local function newThreeSpriteSquash(kind, args, context, services)
         own._phase = "start-restore"
         return false
       end
-      -- The round reset re-seats every copy on the picture row at its authored
-      -- scale and returns to the squashing state with the delay timer cleared.
-      own._copyState = "delay"
-      own._timer = 0
-      own._roundTicks = SQUASH_ROUND_TICKS
+      -- The round reset re-seats every copy at its authored scale and row
+      -- and returns to the show state with the delay timers cleared.
+      local scene = self:scene()
+      for index = 1, 3 do
+        local copy = own._copies[index]
+        copy.state = "delay"
+        copy.timer = 0
+        copy.motion = nil
+        scene.setBattlerSpriteScale(scene, own._ownerKey, index - 1, SQUASH_IDENTITY_SCALE, SQUASH_IDENTITY_SCALE)
+        scene.applyBattlerSpriteOffset(scene, own._ownerKey, index - 1, 0, 0)
+      end
+      own._phase = "show-pic"
       return false
     end
     if phase == "start-restore" then
       -- SQUASH_AFTERIMAGES_STATE_START_RESTORE: every copy returns to the
-      -- normal OAM mode (no scene expression) and starts its restore motion.
-      own._motion = squashMotion(SQUASH_SCALE_END, SQUASH_SCALE_START)
+      -- normal OAM mode and starts its restore motion.
+      local scene = self:scene()
+      for index = 1, 3 do
+        scene.setBattlerSpriteOamMode(scene, own._ownerKey, index - 1, "normal")
+        own._copies[index].motion = squashMotion(SQUASH_SCALE_END, SQUASH_SCALE_START)
+      end
       own._phase = "restore"
       return false
     end
-    if phase == "restore" then
-      -- SQUASH_AFTERIMAGES_STATE_RESTORE: the exhausted frame retires the
-      -- whole state instead of writing a pose.
-      if own._motion:step() then
-        publishSquash(self, own)
-        return false
+    -- SQUASH_AFTERIMAGES_STATE_RESTORE: stepped frames write each copy; the
+    -- frame every copy exhausts hands over to the destroy frame.
+    local done = 0
+    for index = 1, 3 do
+      if own._copies[index].motion:step() then
+        publishSquashCopy(self, own, index)
+      else
+        done = done + 1
       end
-      own._phase = "done"
-      return false
     end
-    -- SQUASH_AFTERIMAGES default case: POKEPIC_VISIBLE goes FALSE and the
-    -- source destroys its task, so the picture keeps that hidden pose. The
-    -- native store is the picture's visible flag, not its vanish attribute.
-    self._persist = true
-    self:publishPicture(own._activation, { pictureVisible = false })
-    return true
+    if done >= 3 then
+      own._phase = "done"
+    end
+    return false
+  end
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "setBattlerSpriteOamMode",
+    "setAnimationSpriteDrawPriority",
+    "applyBattlerSpriteOffset",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  local copies = {}
+  for index = 1, 3 do
+    copies[index] = { state = "delay", timer = 0, motion = nil }
   end
   local body = Support.newBody(kind, services, {
     _activation = activation,
     _inset = inset,
+    _ownerKey = ownerKey,
     _phase = "show-pic",
     _round = 0,
-    _roundTicks = 0,
-    _timer = 0,
-    _copyState = "delay",
-    _motion = nil,
+    _copies = copies,
   }, advance)
-  -- The callback switches the battlefield blend on and writes its register pair
-  -- before its task starts; no state of the machine touches it again.
+  -- The callback puts every copy in XLU mode at its own draw priority and
+  -- authored scale, and writes the battlefield blend pair, before its task
+  -- starts; no state of the machine touches the pair again.
+  for slot = 0, 2 do
+    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+    scene.setAnimationSpriteDrawPriority(scene, slot, slot + 1)
+    scene.setBattlerSpriteScale(scene, ownerKey, slot, SQUASH_IDENTITY_SCALE, SQUASH_IDENTITY_SCALE)
+  end
   body:writeScalar({ blendCoefficientA = SQUASH_BLEND_A, blendCoefficientB = SQUASH_BLEND_B })
   return body
 end
@@ -283,9 +364,9 @@ local function newRockRotation(kind, activation, services)
     local own = self --[[@as SourceTimedRockRotation]]
     if own._phase == "end" then
       -- ROCK_ATTACKER default case: the source writes the upright angle back
-      -- and destroys its task. The POKEPIC_YPIVOT 100 the callback sets has no
-      -- scene expression, so the rotation turns around the picture centre.
-      self:publishPicture(own._activation, { rotationZ = 0 })
+      -- and destroys its task. The callback's POKEPIC_YPIVOT 100 rides the
+      -- write, so the sway turns about a point below the picture centre.
+      self:publishPicture(own._activation, { rotationZ = 0, pivotY = 100 })
       return true
     end
     if not own._rocking then
@@ -306,7 +387,7 @@ local function newRockRotation(kind, activation, services)
     local motion = own._motion --[[@as SourceTimedValueRamp]]
     if motion:step() then
       -- ROCK_ATTACKER_STATE_ROCK writes the turned angle every active frame.
-      self:publishPicture(own._activation, { rotationZ = angleIndex(motion.value) })
+      self:publishPicture(own._activation, { rotationZ = angleIndex(motion.value), pivotY = 100 })
       return false
     end
     own._rocking = false
@@ -329,11 +410,13 @@ end
 ---@field _activation table<string, unknown> target picture the shake owns
 ---@field _phase string current native state
 ---@field _shake SourceTimedShake target displacement under advancement
+---@field _sumX integer accumulated horizontal shake offset
+---@field _sumY integer accumulated vertical shake offset
 
 -- BattleAnimTask_ShakePic (battle_anim_move_effects.c): the init frame only
 -- seats BattleAnimUtil_InitShake, every active frame writes the picture's
--- position as its authored row plus the shake offset, and the frame that finds
--- the rounds spent hands over to the destroy frame.
+-- live position plus the shake offset, and the frame that finds the
+-- rounds spent hands over to the destroy frame.
 ---@param kind string task kind under construction
 ---@param activation table<string, unknown> target picture the shake owns
 ---@param shake SourceTimedShake target displacement under advancement
@@ -354,11 +437,14 @@ local function newTargetShake(kind, activation, shake, services)
       return true
     end
     if own._shake:step() then
-      -- SHAKE_PIC_STATE_SHAKE writes POKEPIC_X/Y as the authored position plus
-      -- the shake offset, which the scene carries as picture offsets.
+      -- SHAKE_PIC_STATE_SHAKE re-reads the live picture position every
+      -- tick and adds the shake offset, so held offsets accumulate
+      -- across frames instead of replaying against the authored row.
+      own._sumX = own._sumX + own._shake.x
+      own._sumY = own._sumY + own._shake.y
       self:publishPicture(own._activation, {
-        pictureXOffset = Support.clampOffset(own._shake.x),
-        pictureYOffset = Support.clampOffset(own._shake.y),
+        pictureXOffset = Support.clampOffset(own._sumX),
+        pictureYOffset = Support.clampOffset(own._sumY),
       })
       return false
     end
@@ -369,6 +455,8 @@ local function newTargetShake(kind, activation, shake, services)
     _activation = activation,
     _phase = "init",
     _shake = shake,
+    _sumX = 0,
+    _sumY = 0,
   }, advance)
 end
 
@@ -412,8 +500,6 @@ end
 
 SpriteFormation["battle-background-picture-scroll-oscillation"] = newRockOrShakeAttacker
 
--- Authored 1.0 in the scene's 8.8 picture affine units (POKEPIC_AFFINEW/H 256).
-local AFFINE_ONE = 256
 -- BattleAnimUtil_InitScaleMotionXY / InitScaleMotion divisor of every affine
 -- pair the dark sprite jump seats, in 1/100 scale words.
 local DARK_JUMP_SCALE_DIVISOR = 10
@@ -422,14 +508,17 @@ local DARK_JUMP_SHRINK_TICKS = 4 -- InitScaleMotion(scale, 10, 10, 1, 4)
 local DARK_JUMP_STRETCH_TIMER = 6 -- work->partTimer behind the stretching frames
 local DARK_JUMP_DELAY_TIMER = 2 -- work->timer behind the delay state
 local DARK_JUMP_DROP_PIXELS = 64 -- the falling copy's reach above its row
+local DARK_JUMP_PIVOT_PIXELS = 40 -- ManagedSprite_SetAffineTranslation(0, 40) of the falling copy
 local DARK_JUMP_DROP_TICKS = 8 -- InitLinearMotion(drop, x, x, y - 64, y, 8)
 local DARK_JUMP_SPRITE_WEIGHT = 8 -- work->blend end weight of the sprite side
 local DARK_JUMP_BACKGROUND_WEIGHT = 16 -- and of the battlefield side
 local DARK_JUMP_BLEND_TICKS = 8
+local DARK_JUMP_DARKEN = 8 -- PaletteData_BlendPalettes toward black at coefficient 8
 
 ---@class SourceTimedAffinePairJump
----@field _attacker table<string, unknown> attacker picture the rising copy stands in for
----@field _defender table<string, unknown> target picture the falling copy stands in for
+---@field _ownerKey string occurrence identity behind the four copies
+---@field _showAttackerPartner boolean whether the attacker partner copy draws
+---@field _showDefenderPartner boolean whether the defender partner copy draws
 ---@field _inset integer battler picture height behind the row alignment
 ---@field _phase string current native state
 ---@field _part string current rise or drop part state
@@ -449,27 +538,24 @@ local DARK_JUMP_BLEND_TICKS = 8
 ---@param height integer whole 1/256 affine height
 ---@param scale integer fixed-point scale behind the row alignment
 local function publishRise(sourceTimedBody, own, width, height, scale)
-  sourceTimedBody:publishPicture(own._attacker, {
-    affineMode = true,
-    affineWidth = width,
-    affineHeight = height,
-    pictureYOffset = Support.alignY(0, own._inset, scale, 0),
-  })
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, 0, width, height)
+  scene.applyBattlerSpriteOffset(scene, own._ownerKey, 0, 0, Support.alignY(0, own._inset, scale, 0))
 end
 
 -- ManagedSprite_SetPositionXY of the falling copy against its authored row,
--- together with the affine pair it carries.
+-- together with the affine pair it carries. The copy's (0, 40) affine
+-- translation scales about a point forty pixels below its center, so the
+-- row offset gains the pivot term 40 * (1 - heightScale / 256).
 ---@param sourceTimedBody SourceTimedBody body under publication
 ---@param own SourceTimedAffinePairJump run state behind the pose
 local function publishDrop(sourceTimedBody, own)
   local stretch = own._stretch --[[@as SourceTimedScaleMotion]]
   local drop = own._drop --[[@as SourceTimedLinearMotion]]
-  sourceTimedBody:publishPicture(own._defender, {
-    affineMode = true,
-    affineWidth = stretch.x,
-    affineHeight = stretch.y,
-    pictureYOffset = Support.clampOffset(drop.y),
-  })
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, 1, stretch.x, stretch.y)
+  local pivot = math.floor(DARK_JUMP_PIVOT_PIXELS * (256 - stretch.y) / 256)
+  scene.applyBattlerSpriteOffset(scene, own._ownerKey, 1, 0, Support.clampOffset(drop.y + pivot))
 end
 
 -- BattleAnimFunc_DarkSpriteJump (battle_anim_effects.c, selector 32 of
@@ -478,15 +564,11 @@ end
 -- shrinks its width to a tenth, hides it, drops the defender's falling copy from
 -- sixty-four pixels above through an eight-frame fall and a widening landing
 -- leg, and walks the pair back out. The callback never touches a Pokepic
--- attribute: it drives four script-created managed sprite copies, so the scene
--- presents the attacker and target pictures in place of the rising and falling
--- copies and no mon is hidden anywhere. Those copies' XLU OAM mode, draw
--- priority 100, BG priority 1, double affine overwrite mode, the falling copy's
--- (0, 40) affine translation, the two afterimage copies with their
--- gBattleAnimDarkSpriteDrawFlags type-dependent draw flags, the per-frame
--- SpriteSystem_DrawSprites of all four, and the palette darkening each shown
--- copy receives (PaletteData_BlendPalettes toward black at coefficient 8) have
--- no scene expression.
+-- attribute: it drives four script-created managed sprite copies. Slots 0
+-- and 1 are XLU at OAM priority 1 and draw priority 100, darkened toward
+-- black at coefficient 8 while shown; slots 2 and 3 are the partner
+-- afterimages gated by gBattleAnimDarkSpriteDrawFlags. Both real pictures
+-- stand still throughout.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -497,10 +579,14 @@ local function newAffinePairJump(kind, args, context, services)
   local attacker = ownedActivation(args, context, kind)
   local inset = Support.pictureInsetFor(parameters, attacker, kind)
   local defender = ownedActivation(args, context, kind, "target")
+  local ownerKey = slotOwnerKey(context, kind)
+  local showAttackerPartner = partnerShown(context, attacker.combatant --[[@as number]])
+  local showDefenderPartner = partnerShown(context, defender.combatant --[[@as number]])
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local own = self --[[@as SourceTimedAffinePairJump]]
+    self:drawBattlerSprites()
     -- The queued coefficient walk (BattleAnimUtil_StartBlendAlphaMotion) writes
     -- reg_G2_BLDALPHA once per tick; its closing frame only reports itself done.
     local ramp = own._ramp
@@ -541,6 +627,10 @@ local function newAffinePairJump(kind, args, context, services)
       own._part = "stretch"
       own._phase = "rise"
       publishRise(self, own, own._stretch.x, own._stretch.y, own._stretch.curY)
+      local scene = self:scene()
+      scene.setAnimationSpriteDrawFlag(scene, 2, own._showAttackerPartner)
+      scene.setAnimationSpriteDrawFlag(scene, 0, true)
+      scene.setAnimationSpritePaletteBlend(scene, 0, DARK_JUMP_DARKEN, 0)
       return false
     end
     if phase == "rise" then
@@ -567,15 +657,11 @@ local function newAffinePairJump(kind, args, context, services)
       own._part = "done"
       own._phase = "delay"
       own._timer = DARK_JUMP_DELAY_TIMER
-      -- The exhausted frame hides the rising copy (ManagedSprite_SetDrawFlag);
-      -- the presented picture returns to its authored affine because the hidden
-      -- copy is the one it stands in for.
-      self:publishPicture(own._attacker, {
-        affineMode = true,
-        affineWidth = AFFINE_ONE,
-        affineHeight = AFFINE_ONE,
-        pictureYOffset = 0,
-      })
+      -- The exhausted frame hides the rising copy and its partner afterimage
+      -- (ManagedSprite_SetDrawFlag); neither picture was ever posed.
+      local scene = self:scene()
+      scene.setAnimationSpriteDrawFlag(scene, 2, false)
+      scene.setAnimationSpriteDrawFlag(scene, 0, false)
       return false
     end
     if phase == "delay" then
@@ -593,6 +679,10 @@ local function newAffinePairJump(kind, args, context, services)
       own._part = "fall"
       own._phase = "drop"
       publishDrop(self, own)
+      local scene = self:scene()
+      scene.setAnimationSpriteDrawFlag(scene, 3, own._showDefenderPartner)
+      scene.setAnimationSpriteDrawFlag(scene, 1, true)
+      scene.setAnimationSpritePaletteBlend(scene, 1, DARK_JUMP_DARKEN, 0)
       return false
     end
     if phase == "drop" then
@@ -638,9 +728,10 @@ local function newAffinePairJump(kind, args, context, services)
     -- DARK_JUMP_STATE_END: the source destroys its task without a write.
     return true
   end
-  return Support.newBody(kind, services, {
-    _attacker = attacker,
-    _defender = defender,
+  local body = Support.newBody(kind, services, {
+    _ownerKey = ownerKey,
+    _showAttackerPartner = showAttackerPartner,
+    _showDefenderPartner = showDefenderPartner,
     _inset = inset or 0,
     _phase = "fade-in",
     _part = "stretch",
@@ -652,6 +743,31 @@ local function newAffinePairJump(kind, args, context, services)
     _ramp = nil,
     _rampDone = false,
   }, advance)
+  local scene = body:scene()
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "setBattlerSpriteOamMode",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "setAnimationSpriteDrawFlag",
+    "setAnimationSpritePaletteBlend",
+    "applyBattlerSpriteOffset",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  -- The callback seats both dark copies in XLU mode at priority 1 and draw
+  -- priority 100, hidden, with all four slots' draw flags cleared.
+  for _, slot in ipairs({ 0, 1 }) do
+    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+    scene.setAnimationSpritePriority(scene, slot, 1)
+    scene.setAnimationSpriteDrawPriority(scene, slot, 100)
+  end
+  for slot = 0, 3 do
+    scene.setAnimationSpriteDrawFlag(scene, slot, false)
+  end
+  return body
 end
 
 SpriteFormation["pokemon-picture-managed-sprite-affine-pair-transition"] = newAffinePairJump

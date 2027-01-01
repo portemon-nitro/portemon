@@ -54,10 +54,6 @@ resolve_configured_sprite(const Literal& sources, std::int64_t selector,
 // True for the character slots that install as raw BG3 tile planes instead of
 // uploaded textures.
 [[nodiscard]] bool is_tile_plane_slot(const std::string& role, const std::string& slot);
-[[nodiscard]] std::optional<std::string> resolve_task_kind(const Literal& sources,
-                                                           std::int64_t selector);
-[[nodiscard]] std::optional<std::string> resolve_update_kind(const Literal& sources,
-                                                             std::int64_t selector);
 [[nodiscard]] std::string resolve_sprite_effect_mode(const Literal& sources,
                                                      std::uint32_t selector);
 [[nodiscard]] std::optional<std::string> resolve_particle_resource(const Literal& sources,

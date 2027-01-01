@@ -1362,8 +1362,9 @@ function T.layers_survive_hostile_state_with_explicit_compact_adaptation()
   )
 end
 
--- The substitute doll is drawn by native animation roots 25/26; C05 hides
--- the replaced mon and never requests an invented static doll drawable.
+-- A substituted battler draws its side's doll portrait in place of
+-- the replaced mon, at the published doll height, while unrelated
+-- activations draw identically.
 function T.substitute_picture_is_owned_by_the_native_animation_route()
   local base = snapshot()
   local before = drawnDetail(base)
@@ -1391,13 +1392,10 @@ function T.substitute_picture_is_owned_by_the_native_animation_route()
   local changed = drawnDetail(substituted)
   Assert.equal(#drawsOf(changed.graphics.draws, foeHandle), 0, "an active substitute hides the replaced mon picture")
   Assert.equal(
-    #drawsOf(changed.graphics.draws, "substitute"),
-    0,
-    "the scene does not draw a static substitute outside its native animation task"
+    #drawsOf(changed.graphics.draws, "mon:SUBSTITUTE/f0/male/plain"),
+    1,
+    "an active substitute draws the enemy doll portrait"
   )
-  for _, key in ipairs(changed.requests) do
-    Assert.isFalse(key == "substitute", "the scene requests no fabricated substitute drawable")
-  end
   local leadBefore = drawsOf(before.graphics.draws, leadHandle)
   local leadAfter = drawsOf(changed.graphics.draws, leadHandle)
   Assert.deepEqual(leadAfter, leadBefore, "the unrelated player activation draws identically")

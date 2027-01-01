@@ -23,6 +23,7 @@ local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
 local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
+local MonCache = require("libs.assets.src.MonCache")
 
 -- Fixed picture sampling and alpha facts shared by every ordinary battle
 -- picture: identical values reuse one immutable record so the retained
@@ -975,19 +976,24 @@ local function shadowPicture(assets, battler, row, scratch)
 end
 
 -- One battler's own picture plane at its slot row with its transient
--- entry, shake, height, scale, and affine facts. The Substitute doll is
--- a transient native animation picture: the scene hides the replaced
--- mon and the animation owner supplies the doll through its effect.
+-- entry, shake, height, scale, and affine facts. A substituted battler
+-- draws its side's doll portrait at the published doll height; a form
+-- change behind a substitute keeps the mon picture until the wrapper
+-- settles.
 ---@param assets table<string, unknown> injected asset holder
 ---@param battler table<string, unknown> displayed battler facts under drawing
 ---@param row BattleRenderer.SlotGeometry the battler's published slot row
 ---@param scratch table<string, unknown> main-frame scratch owning the record
----@return table<string, unknown>? battler picture, nil while substituted or unstaged
+---@return table<string, unknown>? battler picture, nil while unstaged
 local function battlerPicture(assets, battler, row, scratch)
-  if battler.substitute == true and battler.formChangePicture ~= true then
-    return nil
-  end
-  local cell = battlerImage(assets, battler)
+  local doll = (battler.layoutMode == 2 or battler.substitute == true) and battler.formChangePicture ~= true
+  local imageRecord = doll
+      and {
+        portraitSelector = MonCache.substituteDollSelector(battler.side == 1),
+        pictureFrame = 0,
+      }
+    or battler
+  local cell = battlerImage(assets, imageRecord)
   if cell == nil then
     return nil
   end
@@ -1035,10 +1041,10 @@ local function battlerPicture(assets, battler, row, scratch)
   local pictureVisible = battler.pictureVisible == true
   local tintR, tintG, tintB, tintA = tintOf(battler.pictureTint --[[@as table<string, number>?]])
   -- Native ChangeBattlerPic selects the attacker picture variant:
-  -- mode 2 loads the substitute doll (owned by the substitute flag and
-  -- its doll effect), mode 3 loads the opposite-facing mon as a
-  -- horizontal mirror, and any other mode reloads the same-facing mon.
-  -- The restore opcode drops the selector back to the base picture.
+  -- mode 2 loads the substitute doll portrait above, mode 3 loads the
+  -- opposite-facing mon as a horizontal mirror, and any other mode
+  -- reloads the same-facing mon. The restore opcode drops the
+  -- selector back to the base picture.
   local flipH = battler.flipH == true
   if battler.layoutMode == 3 then
     flipH = not flipH
@@ -1094,13 +1100,15 @@ end
 ---@return table<string, unknown> effect picture for the picture pass
 local function effectPicture(assets, source, scratch)
   local assetKey = assert(source.assetKey, "transient pictures carry their staged drawable key")
-  local image, palette, imageKind = Compose.pictureImageParts(assets:drawable(assetKey))
+  local drawable = assets:drawable(assetKey)
+  local image, palette, imageKind = Compose.pictureImageParts(drawable)
   assert(image ~= nil, "transient effect drawables are staged before submission")
   local picture = Compose.acquire(scratch.pictures)
   picture.kind = "effect"
   picture.image = image
   picture.palette = palette
   picture.imageKind = imageKind
+  picture.sampler = drawable
   picture.centerX = assert(source.centerX, "transient pictures carry native X")
   picture.centerY = assert(source.centerY, "transient pictures carry native Y")
   picture.zCenter = assert(source.zCenter, "transient pictures carry native depth")
@@ -1122,6 +1130,9 @@ local function effectPicture(assets, source, scratch)
   picture.scaleY = source.scaleY
   picture.flipH = source.flipH
   picture.flipV = source.flipV
+  picture.oamPriority = source.oamPriority
+  picture.oamMode = source.oamMode
+  picture.drawPriority = source.drawPriority
   return picture
 end
 
@@ -1147,6 +1158,10 @@ local function battlerCopyPicture(assets, picture, source, scratch)
       copy[field] = value
     end
     copy.centerY = copy.centerY - numberOr(source.battler.shadowHeight, 0)
+    -- The center already carries the one shadow-height lift, so the
+    -- clone keeps no shadow height of its own for the picture pass to
+    -- subtract a second time.
+    copy.shadowHeight = 0
     if picture.follow ~= true then
       local _, followSettledY = settledPictureCenter(source.battler, source.row)
       copy.centerX = source.row.settledX
@@ -1184,6 +1199,15 @@ local function battlerCopyPicture(assets, picture, source, scratch)
   end
   if type(picture.oamMode) == "string" then
     copy.oamMode = picture.oamMode
+  end
+  -- A per-copy native scale grows or shrinks the drawn rectangle
+  -- about the copy center; the picture pass reads width and height,
+  -- never the strip-crop scale fields, for these pictures.
+  if type(picture.spriteScaleX) == "number" then
+    copy.width = copy.width * picture.spriteScaleX / 256
+  end
+  if type(picture.spriteScaleY) == "number" then
+    copy.height = copy.height * picture.spriteScaleY / 256
   end
   return copy
 end
@@ -1333,9 +1357,22 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
           if type(effect.paletteFade) == "table" then
             copy.paletteFade = effect.paletteFade
           end
+          if type(effect.grayTone) == "number" then
+            copy.grayTone = effect.grayTone
+          end
           copy.mosaic = effect.mosaic == true
           copies[#copies + 1] = copy
         end
+      elseif type(picture.oamPriority) == "number" then
+        -- A script-created sprite rides the OBJ layer like a battler
+        -- copy: its OAM priority decides which side of the battler
+        -- pictures it composites against.
+        local copy = effectPicture(assets, picture, scratch)
+        copy.priority = picture.oamPriority
+        copy.drawPriority = numberOr(picture.drawPriority, Compose.COPY_DRAW_PRIORITY)
+        copy.creationOrder = #copies + 1
+        copy.oamMode = picture.oamMode
+        copies[#copies + 1] = copy
       else
         pictures[#pictures + 1] = effectPicture(assets, picture, scratch)
       end
@@ -1708,12 +1745,24 @@ local function compositionAnimation(view, engine, priorityOverride, out)
     brightness.planes = source.planes
   end
   -- Scripted MAIN_BG palette fades darken the battlefield plane toward
-  -- their target color by the interpolated amount (retail
-  -- BattleAnimFunc_FadeBgPalette over the battle BG mask); battler
-  -- pictures and HUD keep their own colors.
+  -- their target color by the stepped amount (retail
+  -- BattleAnimFunc_FadeBgPalette over the battle BG mask for the
+  -- battlefield target, over the effect bank for the effect target);
+  -- battler pictures and HUD keep their own colors. While an effect
+  -- layer replaces the battlefield, only the effect fade reaches the
+  -- shader: the battlefield fade tints banks the effect screen does
+  -- not draw from, so it stays invisible until the layer comes down.
   local battlefieldFade = nil
-  if engine == "main" and type(compositor.battlefieldFade) == "table" then
-    battlefieldFade = Compose.fadeRecord(out, "_battlefieldFade", compositor.battlefieldFade)
+  if engine == "main" then
+    local fadeSource = nil
+    if sceneAnimation ~= nil and sceneAnimation.backgroundLayerInstalled == true then
+      fadeSource = compositor.effectBackgroundFade
+    else
+      fadeSource = compositor.battlefieldFade
+    end
+    if type(fadeSource) == "table" then
+      battlefieldFade = Compose.fadeRecord(out, "_battlefieldFade", fadeSource)
+    end
   end
   -- Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
   -- darkens the message window and OBJ planes with the same source
@@ -1968,14 +2017,26 @@ end
 ---@param palette table<string, unknown>|userdata|nil exact palette of an indexed image
 ---@param paletteOffset integer palette override offset in colors
 ---@param coverageSource boolean true when the image alpha is coverage over the palette
+---@param grayTone integer gray tone coefficient, 0 keeps the staged colors
 ---@param image table<string, unknown>|userdata staged pixels under drawing
 ---@param ... unknown placement arguments forwarded to the draw call
-local function drawPaletteFaded(graphics, target, coefficient, palette, paletteOffset, coverageSource, image, ...)
+local function drawPaletteFaded(
+  graphics,
+  target,
+  coefficient,
+  palette,
+  paletteOffset,
+  coverageSource,
+  grayTone,
+  image,
+  ...
+)
   local previous = graphics.getShader()
   local shader = copyFadeShader(graphics)
   graphics.setShader(shader)
   shader:send("u_fadeTarget", target)
   shader:send("u_fadeCoefficient", coefficient)
+  shader:send("u_grayTone", grayTone)
   shader:send("u_coverageSource", coverageSource)
   if palette ~= nil then
     shader:send("u_usePalette", true)
@@ -2023,7 +2084,7 @@ function Paint.drawFaded(graphics, image, target, coefficient, ...)
       coverageSource = sampler.coverage == true
     end
   end
-  drawPaletteFaded(graphics, target, coefficient, palette, 0, coverageSource, drawable, ...)
+  drawPaletteFaded(graphics, target, coefficient, palette, 0, coverageSource, 0, drawable, ...)
 end
 
 -- Task_ExpBarFullFlash blends the whole health-box palette toward
@@ -2085,12 +2146,19 @@ end
 ---@param y number draw position y
 ---@param scaleX number horizontal placement scale
 ---@param scaleY number vertical placement scale
-local function drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY)
-  local fade = picture.paletteFade --[[@as table<string, unknown>]]
-  local color = fade.targetColor
-  local intensity = fade.intensity
-  assert(type(color) == "number" and color % 1 == 0, "palette fade carries RGB555 target color")
-  assert(type(intensity) == "number" and intensity % 1 == 0, "palette fade carries integer intensity")
+---@param rotation number? placement rotation in radians
+---@param originX number? placement origin offset X in pixels
+---@param originY number? placement origin offset Y in pixels
+local function drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY, rotation, originX, originY)
+  -- A gray tone without a palette fade still rides this shader path:
+  -- the fade coefficient rests at zero and the tone does the work.
+  local fade = picture.paletteFade --[[@as table<string, unknown>?]]
+  local color = fade ~= nil and fade.targetColor or 0
+  local intensity = fade ~= nil and fade.intensity or 0
+  if fade ~= nil then
+    assert(type(color) == "number" and color % 1 == 0, "palette fade carries RGB555 target color")
+    assert(type(intensity) == "number" and intensity % 1 == 0, "palette fade carries integer intensity")
+  end
   local palette = nil
   if picture.imageKind == "r8" then
     palette = assert(picture.palette, "indexed copy fades require their exact palette")
@@ -2106,13 +2174,16 @@ local function drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY)
     palette,
     paletteOffset,
     false,
+    picture.grayTone or 0,
     picture.image,
     quad,
     x,
     y,
-    0,
+    rotation or 0,
     scaleX,
-    scaleY
+    scaleY,
+    originX or 0,
+    originY or 0
   )
 end
 
@@ -2129,11 +2200,15 @@ end
 ---@param scratch table<string, unknown> main-frame scratch owning the fragment record
 ---@return table<string, unknown>? OBJ fragment drawing the copy
 local function copyFragment(picture, scratch)
+  -- Script-created sprites may carry a Z rotation: their bands draw
+  -- rotated about the band center on the OBJ layer. Every other
+  -- rotation keeps the 3D submission, exactly as battler copies do.
+  local scriptSprite = type(picture.oamPriority) == "number"
   if
     numberOr(picture.rotation, 0) ~= 0
     or numberOr(picture.rotationX, 0) ~= 0
     or numberOr(picture.rotationY, 0) ~= 0
-    or numberOr(picture.rotationZ, 0) ~= 0
+    or (numberOr(picture.rotationZ, 0) ~= 0 and not scriptSprite)
   then
     return nil
   end
@@ -2191,10 +2266,43 @@ local function copyFragment(picture, scratch)
   fragment.picture = picture
   fragment.art = art
   fragment.faded = type(fade) == "table" and fade.applied == true
+  fragment.grayTone = type(picture.grayTone) == "number" and picture.grayTone or nil
   fragment.minX, fragment.minY, fragment.width, fragment.height = minX, minY, width, height
   fragment.u0, fragment.v0, fragment.uWidth, fragment.vHeight = u0, v0, uWidth, vHeight
   fragment.pageWidth, fragment.pageHeight = pageWidth, pageHeight
   fragment.flipH, fragment.flipV = picture.flipH == true, picture.flipV == true
+  fragment.paletteOffset = scriptSprite and numberOr(picture.paletteOffset, 0) or 0
+  fragment.rotation = 0
+  fragment.centerX, fragment.centerY = nil, nil
+  if scriptSprite then
+    -- A negative authored scale mirrors the band geometry, which the
+    -- axis-aligned bounds cannot see: fold it into the draw flips.
+    local scaleX = picture.scaleX
+    local scaleY = picture.scaleY
+    if type(scaleX) == "number" and scaleX < 0 then
+      fragment.flipH = not fragment.flipH
+    end
+    if type(scaleY) == "number" and scaleY < 0 then
+      fragment.flipV = not fragment.flipV
+    end
+    if numberOr(picture.rotationZ, 0) ~= 0 then
+      local corners = BattlePicturePass.screenVertices(picture)
+      local topLeft, topRight, bottomLeft = corners[1], corners[2], corners[4]
+      local centerX = (corners[1][1] + corners[2][1] + corners[3][1] + corners[4][1]) / 4
+      local centerY = (corners[1][2] + corners[2][2] + corners[3][2] + corners[4][2]) / 4
+      fragment.centerX, fragment.centerY = centerX, centerY
+      fragment.width = math.sqrt((topRight[1] - topLeft[1]) ^ 2 + (topRight[2] - topLeft[2]) ^ 2)
+      fragment.height = math.sqrt((bottomLeft[1] - topLeft[1]) ^ 2 + (bottomLeft[2] - topLeft[2]) ^ 2)
+      fragment.minX, fragment.minY = centerX - fragment.width / 2, centerY - fragment.height / 2
+      fragment.rotation = math.atan2(topRight[2] - topLeft[2], topRight[1] - topLeft[1])
+      -- A negative authored scale already flipped the edge direction;
+      -- the authored rotation is the edge angle less that half turn,
+      -- with the sampling mirror carried by the draw flips above.
+      if type(scaleX) == "number" and scaleX < 0 then
+        fragment.rotation = fragment.rotation - math.pi
+      end
+    end
+  end
   fragment.red = numberOr(picture.tintR, 1)
   fragment.green = numberOr(picture.tintG, 1)
   fragment.blue = numberOr(picture.tintB, 1)
@@ -2219,9 +2327,40 @@ function Compose.drawCopyFragment(graphics, fragment)
   graphics.setColor(fragment.red, fragment.green, fragment.blue, fragment.alpha)
   local scaleX = fragment.flipH and -1 or 1
   local scaleY = fragment.flipV and -1 or 1
+  if fragment.centerX ~= nil then
+    if fragment.faded or fragment.grayTone ~= nil or (fragment.paletteOffset or 0) ~= 0 then
+      drawFadedCopy(
+        graphics,
+        fragment.picture,
+        quad,
+        fragment.centerX,
+        fragment.centerY,
+        scaleX,
+        scaleY,
+        fragment.rotation,
+        fragment.width / 2,
+        fragment.height / 2
+      )
+    else
+      drawArtwork(
+        graphics,
+        fragment.art,
+        quad,
+        fragment.centerX,
+        fragment.centerY,
+        fragment.rotation,
+        scaleX,
+        scaleY,
+        fragment.width / 2,
+        fragment.height / 2
+      )
+    end
+    graphics.setColor(1, 1, 1, 1)
+    return
+  end
   local x = fragment.flipH and (fragment.minX + fragment.width) or fragment.minX
   local y = fragment.flipV and (fragment.minY + fragment.height) or fragment.minY
-  if fragment.faded then
+  if fragment.faded or fragment.grayTone ~= nil or (fragment.paletteOffset or 0) ~= 0 then
     drawFadedCopy(graphics, fragment.picture, quad, x, y, scaleX, scaleY)
   else
     drawArtwork(graphics, fragment.art, quad, x, y, 0, scaleX, scaleY)
@@ -2480,13 +2619,22 @@ end
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param sources table<string, table<string, unknown>> live source pictures keyed by combatant and activation
 ---@param scratch table<string, unknown> main-frame scratch owning the records
+---@param framePlanes table<string, table<string, unknown>?> presented planes behind a battlefield-bound BG2
 ---@return table<string, unknown>? transition plane record, nil while BG2 holds no copy
-local function effectLayerPicture(assets, view, sources, scratch)
+local function effectLayerPicture(assets, view, sources, scratch, framePlanes)
   local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
   local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
   local planes = type(main) == "table" and main.planes or nil
   local bg2 = type(planes) == "table" and planes.bg2 or nil
-  if type(bg2) ~= "table" or bg2.cleared == true or type(bg2.picture) ~= "table" then
+  if type(bg2) ~= "table" or bg2.cleared == true then
+    return nil
+  end
+  if bg2.source == "battlefield" then
+    -- A LoadBattleBgToLayerDefault binding replays the battle
+    -- background plane itself behind the object window.
+    return type(framePlanes) == "table" and framePlanes.battlefield or nil
+  end
+  if type(bg2.picture) ~= "table" then
     return nil
   end
   local bound = bg2.picture --[[@as table<string, unknown>]]
@@ -2496,11 +2644,15 @@ local function effectLayerPicture(assets, view, sources, scratch)
   )
   local boundKey = tostring(bound.combatant) .. ":" .. tostring(bound.activation)
   local source = sources[boundKey]
+  local sourceRecord = source ~= nil and source.battler or nil
+  if sourceRecord ~= nil and sourceRecord.substitute == true and sourceRecord.formChangePicture ~= true then
+    -- A substitute battler owns no mon portrait to copy: the bound
+    -- layer legitimately stays blank until the real picture returns.
+    return nil
+  end
   if source == nil then
     local record = displayedBattler(view, bound.combatant --[[@as integer]], bound.activation --[[@as integer]])
-    if record ~= nil and record.substitute == true then
-      -- A substitute battler owns no portrait to copy: the bound layer
-      -- legitimately stays blank until the real picture returns.
+    if record ~= nil and record.substitute == true and record.formChangePicture ~= true then
       return nil
     end
     if record ~= nil and type(record.portraitSelector) ~= "string" then
@@ -2588,7 +2740,7 @@ local function presentMainFrame(resources, view, layout, planes, objects)
     frameObjects[#frameObjects + 1] = silhouette
   end
   local framePlanes = planes
-  local effectLayer = effectLayerPicture(assets, view, sources, scratch)
+  local effectLayer = effectLayerPicture(assets, view, sources, scratch, planes)
   if effectLayer ~= nil then
     framePlanes = scratch.framePlanes
     Compose.clearTable(framePlanes)
@@ -6486,6 +6638,7 @@ local function drawFadedEvolutionPortrait(graphics, assets, selector, frame, x, 
       palette,
       0,
       false,
+      0,
       picture.image,
       image.quad,
       x,
@@ -6504,6 +6657,7 @@ local function drawFadedEvolutionPortrait(graphics, assets, selector, frame, x, 
       palette,
       0,
       false,
+      0,
       picture.image,
       x,
       y,

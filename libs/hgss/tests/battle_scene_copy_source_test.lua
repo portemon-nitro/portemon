@@ -99,6 +99,79 @@ function T.copy_slots_snapshot_the_creation_time_portrait_selector()
   Assert.equal(refrozen.frozenSelector, "LEAD/0/male/plain/back", "the frozen copy ignores later live portrait changes")
 end
 
+function T.copy_slots_carry_and_clear_a_per_slot_gray_tone()
+  local scene = sceneWithPair()
+  scene:setBattlerSpriteSlot("probe:1", 0, { combatant = 1, activation = 1 }, false)
+  local fresh = scene:animationSprite(0)
+  Assert.isTrue(fresh == nil or fresh.grayTone == nil, "a fresh copy carries no gray tone")
+  scene:setAnimationSpriteGrayTone(0, 0x80)
+  Assert.equal(scene:animationSprite(0).grayTone, 0x80, "the slot records its gray tone")
+  local toned = nil
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == 0 then
+      toned = view
+    end
+  end
+  Assert.equal(assert(toned).grayTone, 0x80, "the effect view carries the copy gray tone")
+  scene:setAnimationSpriteGrayTone(0, nil)
+  Assert.isNil(scene:animationSprite(0).grayTone, "a nil tone clears the slot record")
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == 0 then
+      Assert.isNil(view.grayTone, "the cleared tone leaves the effect view")
+    end
+  end
+end
+
+function T.copy_slots_freeze_the_observed_portrait_without_a_picture_patch()
+  -- The displayed battler facts the scene observes carry the portrait
+  -- selector, so a copy freezes it even when no picture patch has
+  -- named the selector yet.
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true, portraitSelector = "LEAD/0/male/plain/back" },
+    { combatant = 3, activation = 3, visible = true },
+  })
+  scene:setBattlerSpriteSlot("probe:1", 0, { combatant = 1, activation = 1 }, false)
+  scene:setBattlerSpriteSlot("probe:1", 1, { combatant = 3, activation = 3, portraitSelector = "FOE/2/female/plain/front" }, false)
+  local frozen = {}
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and type(view.picture.spriteSlot) == "number" then
+      frozen[view.picture.spriteSlot] = view.picture.frozenSelector
+    end
+  end
+  Assert.equal(frozen[0], "LEAD/0/male/plain/back", "the copy freezes the observed displayed portrait")
+  Assert.equal(frozen[1], "FOE/2/female/plain/front", "the copy freezes the caller-supplied displayed portrait")
+end
+
+function T.copy_slots_of_vanished_sources_start_hidden_but_unvanished_sources_keep_their_copy()
+  local scene = sceneWithPair()
+  local activation = { combatant = 1, activation = 1 }
+  scene:applyPictureState(activation, { vanished = true })
+  scene:setBattlerSpriteSlot("probe:1", 0, activation, false)
+  local slot = assert(scene:animationSprite(0), "the vanished source still stages its slot")
+  Assert.isFalse(slot.draw, "a copy of an already vanished battler starts hidden")
+  local other = { combatant = 3, activation = 3 }
+  scene:setBattlerSpriteSlot("probe:1", 1, other, false)
+  scene:applyPictureState(other, { vanished = true })
+  local late = scene:animationSprite(1)
+  Assert.isTrue(late == nil or late.draw ~= false, "vanishing after creation keeps the visible copy")
+end
+
+function T.copy_slots_carry_a_per_copy_scale()
+  local scene = sceneWithPair()
+  scene:setBattlerSpriteSlot("probe:1", 0, { combatant = 1, activation = 1 }, false)
+  scene:setBattlerSpriteScale("probe:1", 0, 512, 128)
+  local picture = nil
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == 0 then
+      picture = view.picture
+    end
+  end
+  Assert.notNil(picture, "the scaled copy stages its effect record")
+  Assert.equal(picture.spriteScaleX, 512, "the copy carries its horizontal native scale")
+  Assert.equal(picture.spriteScaleY, 128, "the copy carries its vertical native scale")
+end
+
 function T.copy_slots_snapshot_bound_sources_and_ignore_unbound_ones()
   local scene = sceneWithPair()
   local boundActivation = { combatant = 1, activation = 1 }

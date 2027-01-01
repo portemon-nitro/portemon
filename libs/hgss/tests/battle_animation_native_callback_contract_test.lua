@@ -32,8 +32,26 @@ local function occurrenceContext()
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
+      attacker = {
+        combatant = 1,
+        activation = 1,
+        slot = "solo-player",
+        sideType = 0,
+        pictureY = 112,
+        pictureHeight = 0,
+        shadowHeight = 0,
+      },
+      targets = {
+        {
+          combatant = 3,
+          activation = 3,
+          slot = "solo-enemy",
+          sideType = 1,
+          pictureY = 50,
+          pictureHeight = 0,
+          shadowHeight = 0,
+        },
+      },
     },
     event = { sequence = 1, actionId = 1, hitIndex = 1, effectKey = "native-callback-probe" },
     visualSeed = 4242,
@@ -87,11 +105,11 @@ function T.argument_free_table_driven_callbacks_execute_their_phases()
   Assert.isTrue(ok, "the argument-free callback constructs from source constants: " .. tostring(task))
   local body = assert(task)
   local scales = {}
-  for _ = 1, 40 do
+  for _ = 1, 60 do
     body:stepSourceTick({ tick = 1 })
     local state = scene:pictureState(activation)
-    if state ~= nil and (state.scaleX ~= nil or state.scaleY ~= nil) then
-      scales[#scales + 1] = { x = state.scaleX, y = state.scaleY }
+    if state ~= nil and (state.affineWidth ~= nil or state.affineHeight ~= nil) then
+      scales[#scales + 1] = { x = state.affineWidth, y = state.affineHeight }
     end
     if body:status() == "complete" then
       break
@@ -171,19 +189,43 @@ function T.knockback_displaces_its_target_instead_of_holding_a_timer()
     parameters = plan.parameters,
     activation = activation,
   }, occurrenceContext(), services))
-  local displaced = false
-  for _ = 1, 40 do
+  local offsets = {}
+  for tick = 1, 29 do
     task:stepSourceTick({ tick = 1 })
     local state = scene:pictureState(activation)
-    if state ~= nil and state.centerX ~= nil then
-      displaced = true
-      break
-    end
-    if task:status() == "complete" then
-      break
+    if state ~= nil and state.pictureXOffset ~= nil then
+      offsets[tick] = { x = state.pictureXOffset, y = state.pictureYOffset }
     end
   end
-  Assert.isTrue(displaced, "knockback visibly displaces its target instead of idling imageless")
+  Assert.equal(task:status(), "complete", "knockback completes on its authored tick")
+  Assert.equal(offsets[1], nil, "knockback writes nothing on its start tick")
+  local moveX = { 10, 20, 30, 40 }
+  local moveY = { -4, -8, -12, -16 }
+  for step = 1, 4 do
+    Assert.equal(offsets[step + 1].x, moveX[step], "knockback move leg steps X")
+    Assert.equal(offsets[step + 1].y, moveY[step], "knockback move leg steps Y")
+  end
+  Assert.equal(offsets[6].x, 40, "knockback holds between the move and shake legs")
+  Assert.equal(offsets[6].y, -16, "knockback holds its displaced Y between legs")
+  local shakeX = { 44, 44, 40, 40 }
+  for round = 1, 4 do
+    for step = 1, 4 do
+      local tick = 6 + (round - 1) * 4 + step
+      Assert.equal(offsets[tick].x, shakeX[step], "knockback shake rides the displaced X")
+      Assert.equal(offsets[tick].y, -16, "knockback shake holds the displaced Y")
+    end
+  end
+  Assert.equal(offsets[23].x, 40, "knockback holds between the shake and return legs")
+  Assert.equal(offsets[23].y, -16, "knockback holds its displaced Y before returning")
+  local returnX = { 30, 20, 10, 0 }
+  local returnY = { -12, -8, -4, 0 }
+  for step = 1, 4 do
+    Assert.equal(offsets[23 + step].x, returnX[step], "knockback return leg steps X")
+    Assert.equal(offsets[23 + step].y, returnY[step], "knockback return leg steps Y with X")
+  end
+  Assert.equal(offsets[28].x, 0, "knockback holds at rest before its restore tick")
+  Assert.equal(offsets[28].y, 0, "knockback holds its Y at rest before restoring")
+  Assert.equal(offsets[29], nil, "knockback leaves no picture patch after its restore")
 end
 
 return { tests = T }

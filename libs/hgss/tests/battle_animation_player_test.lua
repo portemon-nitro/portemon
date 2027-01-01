@@ -668,23 +668,31 @@ end
 
 function T.background_phase_waits_track_switch_state_not_raw_tasks()
   -- Native op19/20 poll bgSwitchState (loaded == 2, complete == 0):
-  -- the owned resource load settles the loaded phase while any owned
-  -- background switch task holds the complete phase. An unrelated raw
-  -- task never joins either condition, and the source transition owns
+  -- only the background-switch task's own state joins either
+  -- condition. The long-running alternating-scroll raw task and the
+  -- stuck palette fade never hold either wait, and the switch owns
   -- its own timing with no completion horizon.
   local helpers = collaborators()
-  local completeAfter = {
-    ["battle-background-resource-load"] = 3,
-    ["battle-background-alternating-scroll-transition"] = 8,
-  }
   function helpers.tasks.create(kind, _args, _context, _services)
     helpers.log.created[#helpers.log.created + 1] = kind
-    local task = { _state = "running" }
+    local task = { _state = "running", _steps = 0 }
     function task.stepSourceTick(_tick)
       helpers.log.steps[#helpers.log.steps + 1] = kind
-      if completeAfter[kind] ~= nil and #helpers.log.steps >= completeAfter[kind] then
+      task._steps = task._steps + 1
+      if kind == "battle-background-resource-load" and task._steps >= 3 then
         task._state = "complete"
       end
+    end
+    function task.backgroundSwitchState()
+      if kind ~= "battle-background-resource-load" then
+        return nil
+      end
+      if task._steps >= 3 then
+        return 0
+      elseif task._steps >= 1 then
+        return 2
+      end
+      return 1
     end
     function task.status()
       return task._state
@@ -1656,11 +1664,13 @@ function T.side_classes_follow_side_type_parity_without_slot_names()
   Assert.deepEqual(helpers.log.played, { "equal-side-cue" }, "the foe-side pair takes the equal branch")
 end
 
--- Opcode 87 jumps while the occurrence attacker is still the fielded
--- mon (BattleAnimScriptCmd_JumpIfAttackerActive): a pictured attacker
--- takes the branch target, an unknown activation falls through, and a
--- missing topology stays loud.
-local function startAttackerActive(program, attacker, pictured)
+-- Opcode 87 jumps while the occurrence attacker is the mon walking
+-- behind the player (BattleAnimScriptCmd_JumpIfAttackerActive reads
+-- the frozen attackerActive context flag): the flag set takes the
+-- branch target, the flag clear takes the alternate, and a missing
+-- flag stays loud. The pictured scene state stays present in every
+-- case so only the flag can select the arm.
+local function startAttackerActive(program, attacker, active)
   local helpers = collaborators()
   local scene = {}
   function scene.pictureState(_, activation)
@@ -1668,7 +1678,6 @@ local function startAttackerActive(program, attacker, pictured)
       type(activation) == "table"
       and activation.combatant == attacker.combatant
       and activation.activation == attacker.activation
-      and pictured
     then
       return {}
     end
@@ -1681,7 +1690,9 @@ local function startAttackerActive(program, attacker, pictured)
     tasks = helpers.tasks,
     services = { onNativeFrame = function() end },
   }))
-  local handle = assert(player:start(sidePacket(attacker, {}), program))
+  local packet = sidePacket(attacker, {})
+  packet.context = { attackerActive = active }
+  local handle = assert(player:start(packet, program))
   return player, handle, helpers
 end
 
@@ -1694,43 +1705,42 @@ local function attackerActiveProgram()
   })
 end
 
-function T.attacker_active_branches_follow_the_fielded_attacker()
+function T.attacker_active_branches_follow_the_active_flag()
   local attacker = sideBattler("player-side-slot-1", 2, 1, 7)
   local present, presentHandle, presentHelpers = startAttackerActive(attackerActiveProgram(), attacker, true)
   present:stepSourceTick({ tick = 1 })
-  Assert.equal(present:status(presentHandle), "waiting", "a pictured attacker keeps playing")
-  Assert.deepEqual(presentHelpers.log.played, { "active-cue" }, "the fielded attacker takes the branch target")
+  Assert.equal(present:status(presentHandle), "waiting", "an active attacker keeps playing")
+  Assert.deepEqual(presentHelpers.log.played, { "active-cue" }, "the active attacker takes the branch target")
 
   local gone, goneHandle, goneHelpers = startAttackerActive(attackerActiveProgram(), attacker, false)
   gone:stepSourceTick({ tick = 1 })
-  Assert.equal(gone:status(goneHandle), "waiting", "a departed attacker keeps playing")
-  Assert.deepEqual(goneHelpers.log.played, { "left-cue" }, "the unknown activation falls through")
+  Assert.equal(gone:status(goneHandle), "waiting", "an inactive attacker keeps playing")
+  Assert.deepEqual(goneHelpers.log.played, { "left-cue" }, "the inactive attacker falls through even while pictured")
 
   local bare, bareHandle = startNew(programOf({
     { op = "branch-on-battle-flag", values = { 2 }, branchTarget = 2, alternateTarget = 2 },
     { op = "reset-blend-alpha" },
   }))
   bare:stepSourceTick({ tick = 1 })
-  Assert.equal(bare:status(bareHandle), "failed", "attacker-active branches without topology stay loud")
+  Assert.equal(bare:status(bareHandle), "failed", "attacker-active branches without the active flag stay loud")
 end
 
--- The charge/strike dispatch behind opcode 13 (native ov07_0221D148 at
--- pret/pokeheartgold asm/overlay_07.s:2712-2737): the handler tests bit 0
--- of the battle-flag halfword and takes the first script word (the
--- compiler-lowered alternateTarget) when clear, the second word (the
--- branchTarget) when set. The charge-turn execution observes the bit
--- clear and the strike-turn execution observes it set, so the occurrence
--- move phase selects the charge half through the fallthrough and the
--- strike half through the branch.
-local function playbackWithPhase(phase, withMove)
-  local move = nil
-  if withMove ~= false then
-    move = { selected = "FLY", executed = "FLY", phase = phase }
-  end
+-- The two-arm dispatch behind opcode 13 reads bit 0 of the frozen
+-- animation variant (BattleAnimScriptCmd_JumpByVariantBit0 in
+-- src/battle/battle_anim_system.c): bit clear takes the first script
+-- word (the compiler-lowered alternateTarget), bit set takes the
+-- second word (the branchTarget). The move phase fact stays direct in
+-- every probe so only the variant can select the arm.
+local function playbackWithVariant(variant)
   return {
     launchId = "flag-probe",
     packetId = 1,
-    event = { sequence = 1, effectKey = "FLY", move = move },
+    event = {
+      sequence = 1,
+      effectKey = "FLY",
+      move = { selected = "FLY", executed = "FLY", phase = "direct" },
+    },
+    context = { animationVariant = variant },
     visualSeed = 1,
   }
 end
@@ -1765,18 +1775,72 @@ local function startFlagged(program, playback)
   return player, handle, helpers
 end
 
-function T.battle_flag_charge_phase_advances_to_the_charge_half()
-  local player, handle, helpers = startFlagged(flagProgram(), playbackWithPhase("charge"))
-  Assert.equal(player:status(handle), "complete", "the charge phase completes through the charge half")
-  Assert.deepEqual(helpers.log.played, { "charge-half" }, "the charge phase plays only the charge half")
+function T.battle_flag_variant_zero_advances_to_the_first_half()
+  local player, handle, helpers = startFlagged(flagProgram(), playbackWithVariant(0))
+  Assert.equal(player:status(handle), "complete", "variant zero completes through the first half")
+  Assert.deepEqual(helpers.log.played, { "charge-half" }, "variant zero plays only the first half")
   Assert.equal(#helpers.log.created, 0, "the branch constructs no child")
 end
 
-function T.battle_flag_strike_phase_jumps_to_the_strike_half()
-  local player, handle, helpers = startFlagged(flagProgram(), playbackWithPhase("direct"))
-  Assert.equal(player:status(handle), "complete", "the strike phase completes through the strike half")
-  Assert.deepEqual(helpers.log.played, { "strike-half" }, "the strike phase plays only the strike half")
+function T.battle_flag_variant_one_jumps_to_the_second_half()
+  local player, handle, helpers = startFlagged(flagProgram(), playbackWithVariant(1))
+  Assert.equal(player:status(handle), "complete", "variant one completes through the second half")
+  Assert.deepEqual(helpers.log.played, { "strike-half" }, "variant one plays only the second half")
   Assert.equal(#helpers.log.created, 0, "the branch constructs no child")
+end
+
+-- The six-arm weather dispatch names clear, rain, sand, sun, hail, and
+-- other: an effective weather outside the five named arms (fog rides
+-- the field condition without matching a weather mask) takes the
+-- final other arm instead of failing the occurrence.
+function T.weather_branch_maps_unknown_weather_to_the_other_case()
+  local helpers = collaborators()
+  helpers.audio.done["other-cue"] = true
+  local player = assert(BattleAnimationPlayer.new({
+    scene = {},
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start({
+    launchId = "weather-probe",
+    packetId = 1,
+    context = { effectiveWeather = "fog" },
+    visualSeed = 1,
+  }, programOf({
+    {
+      op = "branch-on-weather-condition",
+      branchCases = {
+        { condition = "clear", target = 2 },
+        { condition = "rain", target = 4 },
+        { condition = "sand", target = 6 },
+        { condition = "sun", target = 8 },
+        { condition = "hail", target = 10 },
+        { condition = "other", target = 12 },
+      },
+    },
+    { op = "play-sound", sound = "clear-cue" },
+    { op = "skip-words", target = 13 },
+    { op = "play-sound", sound = "rain-cue" },
+    { op = "skip-words", target = 13 },
+    { op = "play-sound", sound = "sand-cue" },
+    { op = "skip-words", target = 13 },
+    { op = "play-sound", sound = "sun-cue" },
+    { op = "skip-words", target = 13 },
+    { op = "play-sound", sound = "hail-cue" },
+    { op = "skip-words", target = 13 },
+    { op = "play-sound", sound = "other-cue" },
+    { op = "reset-blend-alpha" },
+  })))
+  for _ = 1, 3 do
+    player:stepSourceTick({ tick = 1 })
+    if player:status(handle) == "complete" or player:status(handle) == "failed" then
+      break
+    end
+  end
+  Assert.equal(player:status(handle), "complete", "fog completes through the other arm")
+  Assert.deepEqual(helpers.log.played, { "other-cue" }, "fog plays only the other arm")
 end
 
 -- Serial completed occurrences leave no retained records: five hundred
@@ -1958,19 +2022,19 @@ function T.serial_completed_occurrences_leave_no_retained_records()
   Assert.deepEqual(timeline:diagnostics(), {}, "no diagnostics across the run")
 end
 
-function T.battle_flag_other_operands_and_malformed_phases_fail_loud()
+function T.battle_flag_other_operands_and_malformed_variants_fail_loud()
   local cases = {
-    { values = { 2 }, playback = playbackWithPhase("charge"), name = "values {2}" },
-    { values = { 1 }, playback = { launchId = "flag-probe", packetId = 1 }, name = "missing event" },
+    { values = { 2 }, playback = playbackWithVariant(0), name = "values {2} without the active flag" },
+    { values = { 1 }, playback = { launchId = "flag-probe", packetId = 1 }, name = "missing context" },
     {
       values = { 1 },
-      playback = { launchId = "flag-probe", packetId = 1, event = { sequence = 1 } },
-      name = "missing move",
+      playback = { launchId = "flag-probe", packetId = 1, context = {} },
+      name = "missing variant",
     },
-    { values = { 1 }, playback = playbackWithPhase("spinning", true), name = "unknown phase" },
-    { values = { 1 }, playback = playbackWithPhase(7, true), name = "non-string phase" },
-    { values = {}, playback = playbackWithPhase("charge"), name = "empty values" },
-    { values = { 1, 2 }, playback = playbackWithPhase("charge"), name = "two values" },
+    { values = { 1 }, playback = playbackWithVariant("1"), name = "string variant" },
+    { values = { 1 }, playback = playbackWithVariant(true), name = "boolean variant" },
+    { values = {}, playback = playbackWithVariant(0), name = "empty values" },
+    { values = { 1, 2 }, playback = playbackWithVariant(0), name = "two values" },
   }
   for _, case in ipairs(cases) do
     local program = programOf({
@@ -2007,7 +2071,7 @@ function T.interpreter_state_contest_indicator_falls_through_to_the_battle_half(
     services = { onNativeFrame = function() end },
   }))
   local handle = assert(player:start(
-    playbackWithPhase("charge"),
+    playbackWithVariant(0),
     programOf({
       { op = "branch-on-interpreter-state", values = { 1 }, branchTarget = 4, alternateTarget = 2 },
       { op = "play-sound", sound = "battle-half" },
@@ -2025,11 +2089,11 @@ function T.interpreter_state_contest_indicator_falls_through_to_the_battle_half(
   Assert.deepEqual(helpers.log.played, { "battle-half" }, "the fall-through plays only the battle half")
 end
 
-function T.carved_out_context_families_stay_loud_on_any_phase()
+function T.carved_out_context_families_stay_loud_on_any_variant()
   -- Compiler-faithful shapes (see BattleAnimationCompiler lowering): the
   -- no-values interpreter-state form never admits through the strict
   -- program schema, while every remaining admitted context branch fails
-  -- at its handler with provenance even when the move phase is
+  -- at its handler with provenance even when the animation variant is
   -- well-formed. The admitted opcode-71 interpreter-state form is not
   -- carved out: its contest-mode indicator is retail zero-initialized,
   -- so it falls through (see the test above).
@@ -2045,7 +2109,7 @@ function T.carved_out_context_families_stay_loud_on_any_phase()
     tasks = helpers.tasks,
     services = { onNativeFrame = function() end },
   }))
-  Assert.isNil(player:start(playbackWithPhase("charge"), refused), "the no-values interpreter-state form never admits")
+  Assert.isNil(player:start(playbackWithVariant(0), refused), "the no-values interpreter-state form never admits")
   local ops = {
     {
       op = "branch-on-side-mask",
@@ -2066,8 +2130,8 @@ function T.carved_out_context_families_stay_loud_on_any_phase()
     if probe.branchCases ~= nil then
       instruction.branchCases = probe.branchCases
     end
-    local player, handle, helpers = startFlagged(programOf({ instruction }), playbackWithPhase("charge"))
-    Assert.equal(player:status(handle), "failed", probe.op .. " stays loud even with a well-formed move phase")
+    local player, handle, helpers = startFlagged(programOf({ instruction }), playbackWithVariant(0))
+    Assert.equal(player:status(handle), "failed", probe.op .. " stays loud even with a well-formed variant")
     local fault = player:failure(handle)
     Assert.notNil(fault, probe.op .. " carries its failure provenance")
     Assert.equal(fault.op, probe.op, probe.op .. " names the failing instruction")
@@ -2146,28 +2210,22 @@ end
 
 function T.effects_waits_stay_parked_until_every_particle_task_drains()
   -- Two overlapping emitters: the first drain must not release a wait
-  -- that still names running particle work. Unrelated raw tasks never
-  -- join this condition (see the release-while-raw test above).
+  -- that still names a live emitter. The wait reads live emitters,
+  -- never the particle bookkeeping records.
   local helpers = collaborators()
-  local finishesAt = { 2, 5 }
-  local ticks = 0
   function helpers.tasks.create(kind, _args, _context, _services)
     helpers.log.created[#helpers.log.created + 1] = kind
-    local id = #helpers.log.created
     local task = { _state = "running" }
-    function task.stepSourceTick(_tick)
-      ticks = ticks + 1
-      if ticks >= finishesAt[id] then
-        task._state = "complete"
-      end
-    end
+    function task.stepSourceTick(_tick) end
     function task.status()
       return task._state
     end
     function task.cancel(_reason)
       task._state = "cancelled"
     end
-    function task.dispose() end
+    function task.dispose()
+      helpers.log.disposed[#helpers.log.disposed + 1] = kind
+    end
     return task
   end
   local player = assert(BattleAnimationPlayer.new({
@@ -2198,17 +2256,21 @@ function T.effects_waits_stay_parked_until_every_particle_task_drains()
       { op = "reset-blend-alpha" },
     })
   ))
-  for tick = 1, 4 do
+  local occurrence = player._occurrences[#player._occurrences]
+  occurrence.particles.systems[0] = { simulation = { emitters = { {}, {} } } }
+  for tick = 1, 2 do
     player:stepSourceTick({ tick = tick })
-    Assert.equal(player:status(handle), "waiting", "the long emitter holds the wait on tick " .. tick)
+    Assert.equal(player:status(handle), "waiting", "the live emitters hold the wait on tick " .. tick)
   end
-  for _ = 1, 6 do
-    player:stepSourceTick({ tick = 1 })
-    if player:status(handle) == "complete" then
-      break
-    end
-  end
-  Assert.equal(player:status(handle), "complete", "the drained pair releases the wait")
+  occurrence.particles.systems[0].simulation.emitters = { {} }
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "waiting", "the first drain does not release the wait")
+  occurrence.particles.systems[0].simulation.emitters = {}
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "waiting", "the drained wait opens the stream end")
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "complete", "the drained emitters release the wait and the stream end")
+  Assert.equal(#helpers.log.disposed, 2, "completion disposes each particle record once")
 end
 
 function T.sound_waits_create_no_sound_and_escape_stuck_voices()
@@ -2460,7 +2522,7 @@ function T.flag_branches_honor_the_lowered_alternate_target()
     tasks = helpers.tasks,
     services = { onNativeFrame = function() end },
   }))
-  local handle = assert(player:start(playbackWithPhase("charge"), programOf({
+  local handle = assert(player:start(playbackWithVariant(0), programOf({
     { op = "branch-on-battle-flag", values = { 1 }, branchTarget = 5, alternateTarget = 3 },
     { op = "play-sound", sound = "skipped-cue" },
     { op = "play-sound", sound = "alternate-cue" },
@@ -2596,6 +2658,7 @@ function T.stream_end_escape_completes_like_the_native_cleanup()
     end
   end
   Assert.equal(player:status(handle), "complete", "the 90-tick stream-end escape completes natively")
+  Assert.deepEqual(helpers.log.stopped, {}, "completion past the escape leaves the long voice ringing")
 end
 
 function T.shape_invalid_spawned_task_is_disposed_before_failure()
@@ -2695,6 +2758,183 @@ function T.one_frame_uncounted_task_stays_out_of_the_general_group()
   })))
   player:stepSourceTick({ tick = 1 })
   Assert.deepEqual(helpers.log.played, { "after-wait" }, "the uncounted task never holds the general counter wait")
+end
+
+function T.configured_sprite_tasks_hold_the_interpreter_counter_wait()
+  local helpers = collaborators()
+  local steps = 0
+  function helpers.tasks.create(kind, _args, _context, _services)
+    helpers.log.created[#helpers.log.created + 1] = kind
+    local task = { _state = "running" }
+    function task.stepSourceTick(_tick)
+      steps = steps + 1
+      if steps >= 5 then
+        task._state = "complete"
+      end
+    end
+    function task.status()
+      return task._state
+    end
+    function task.cancel(_reason)
+      task._state = "cancelled"
+    end
+    function task.dispose() end
+    return task
+  end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = {},
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(packet(), programOf({
+    {
+      op = "create-configured-sprite",
+      taskKind = "sprite-offset-animate",
+      taskContext = "battle-sprite",
+      parameters = { offsetX = 0, offsetY = 0 },
+      resourceKeys = {
+        character = "probe/character",
+        palette = "probe/palette",
+        cell = "probe/cell",
+        animation = "probe/animation",
+      },
+      args = { 7 },
+    },
+    {
+      op = "wait-interpreter-counter",
+      cursorRule = "pending-redispatch-current-opcode; zero-advances-past-current-opcode",
+      branchTarget = 2,
+    },
+    { op = "play-sound", sound = "after-wait" },
+  })))
+  for tick = 1, 6 do
+    player:stepSourceTick({ tick = 1 })
+    Assert.deepEqual(helpers.log.played, {}, "the counter wait stays parked through tick " .. tick)
+  end
+  player:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(
+    helpers.log.played,
+    { "after-wait" },
+    "the marker plays on the tick after the five-step sprite task retires"
+  )
+  player:dispose()
+end
+
+function T.stream_end_ignores_the_open_particle_record_once_emitters_drain()
+  local helpers = collaborators()
+  function helpers.tasks.create(kind, _args, _context, _services)
+    helpers.log.created[#helpers.log.created + 1] = kind
+    local task = { _state = "running" }
+    function task.stepSourceTick(_tick) end
+    function task.status()
+      return task._state
+    end
+    function task.cancel(_reason)
+      task._state = "cancelled"
+      helpers.log.cancelled[#helpers.log.cancelled + 1] = kind
+    end
+    function task.dispose()
+      helpers.log.disposed[#helpers.log.disposed + 1] = kind
+    end
+    return task
+  end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = {},
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(packet(), programOf({
+    {
+      op = "create-parameterized-battler-effect",
+      taskKind = "battler-effect-continuation",
+      actionProfile = "particle-emitter-default",
+      emitter = 0,
+      systemIndex = 0,
+    },
+    { op = "reset-blend-alpha" },
+  })))
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "waiting", "the stream end opens its verify phase")
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "complete", "no live emitter holds the stream end past its verify tick")
+  Assert.deepEqual(helpers.log.disposed, { "battler-effect-continuation" }, "the open particle record disposes exactly once")
+  Assert.deepEqual(helpers.log.cancelled, {}, "completion cancels nothing")
+end
+
+function T.sound_task_voices_hold_stream_end_until_they_finish()
+  local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
+  local helpers = collaborators()
+  local playTicks = {}
+  local tickNo = 0
+  function helpers.audio.play(name)
+    helpers.log.played[#helpers.log.played + 1] = name
+    playTicks[#playTicks + 1] = tickNo
+  end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = {},
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = BattleEffectTasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(
+    sidePacket(sideBattler("solo-player", 0), { sideBattler("solo-enemy", 1, 3, 3) }),
+    programOf({
+    {
+      op = "submit-sound-action",
+      sound = "repeat-cue",
+      taskKind = "repeated-sound-playback",
+      values = { 0, 2, 3 },
+    },
+    { op = "reset-blend-alpha" },
+  })))
+  for tick = 1, 9 do
+    tickNo = tick
+    player:stepSourceTick({ tick = 1 })
+  end
+  Assert.deepEqual(playTicks, { 2, 5, 8 }, "repeats land every interval-plus-one ticks after the spawn tick")
+  Assert.equal(player:status(handle), "waiting", "the unfinished task voice holds the stream end")
+  helpers.audio.done["repeat-cue"] = true
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(player:status(handle), "complete", "the finished voice releases the stream end")
+  Assert.deepEqual(helpers.log.stopped, {}, "completion leaves the finished voice ringing")
+end
+
+function T.stop_sound_reaches_sound_task_voices()
+  local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
+  local helpers = collaborators()
+  local player = assert(BattleAnimationPlayer.new({
+    scene = {},
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = BattleEffectTasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(
+    sidePacket(sideBattler("solo-player", 0), { sideBattler("solo-enemy", 1, 3, 3) }),
+    programOf({
+    {
+      op = "submit-sound-action",
+      sound = "repeat-cue",
+      taskKind = "repeated-sound-playback",
+      values = { 0, 0, 1 },
+    },
+    { op = "interpreter-wait", values = { 5 } },
+    { op = "stop-sound", sound = "repeat-cue" },
+  })))
+  for _ = 1, 30 do
+    player:stepSourceTick({ tick = 1 })
+    if #helpers.log.stopped > 0 then
+      break
+    end
+  end
+  Assert.deepEqual(helpers.log.played, { "repeat-cue" }, "the sound task played once")
+  Assert.deepEqual(helpers.log.stopped, { "repeat-cue" }, "stopping the sequence silences the task-started voice once")
+  player:dispose()
 end
 
 return { tests = T }

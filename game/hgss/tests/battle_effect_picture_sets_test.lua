@@ -82,6 +82,8 @@ function T.picture_shake_leaves_the_viewport_parked_without_the_background_flag(
     BattleEffectTasks.create(KIND, shakeArgs({ "opposing-battler" }, false), occurrenceContext(), servicesFor(scene))
   )
   task:stepSourceTick({ tick = 1 })
+  Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "the shake init tick writes no displacement")
+  task:stepSourceTick({ tick = 1 })
   Assert.equal(task:status(), "running", "the shake keeps running past its first source tick")
   local scroll = scene:scroll()
   Assert.equal(scroll.x, 0, "the picture-only shake never drifts the viewport horizontally")
@@ -110,6 +112,8 @@ function T.background_flag_restores_the_viewport_sweep()
   local task = assert(
     BattleEffectTasks.create(KIND, shakeArgs({ "opposing-battler" }, true), occurrenceContext(), servicesFor(scene))
   )
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(scene:scroll().x, 0, "the shake init tick leaves the viewport parked")
   task:stepSourceTick({ tick = 1 })
   Assert.equal(task:status(), "running", "the flagged shake keeps running past its first source tick")
   local scroll = scene:scroll()
@@ -182,6 +186,7 @@ local function shakeSets(pictureSets)
   local scene = doublesScene()
   local task =
     assert(BattleEffectTasks.create(KIND, shakeArgs(pictureSets, false), doublesContext(), servicesFor(scene)))
+  task:stepSourceTick({ tick = 1 })
   task:stepSourceTick({ tick = 1 })
   local moved = {}
   for name, activation in pairs(DIAGONAL) do

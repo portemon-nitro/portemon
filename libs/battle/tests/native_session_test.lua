@@ -916,6 +916,18 @@ function T.magic_coat_reflects_a_flagged_move_and_snatch_uses_the_snatcher_as_ac
   Assert.equal(calmMindUse.targets[1].combatant, 1, "the snatched self-target animation follows its new user")
   Assert.equal(calmMindUse.move.executed, "CALM_MIND", "Snatch preserves the incoming move animation route")
   Assert.equal(snatchedSnapshot.combatants[2].mon.moves[1].pp, 19, "Snatch spends the selected user's Calm Mind PP")
+  local interception = nil
+  for _, event in ipairs(snatchedEvents) do
+    if event.kind == "snatch-interception" then
+      interception = event
+    end
+  end
+  Assert.isTrue(type(interception) == "table", "the snatch interception emits its moment")
+  local interceptionExecution = interception.presentation.execution
+  Assert.equal(interceptionExecution.moment, "snatch-interception", "the interception names its moment")
+  Assert.equal(interceptionExecution.executedMove, "SNATCH", "the interception executes Snatch")
+  Assert.equal(interceptionExecution.attacker.combatant, 1, "the interception animates on the snatcher")
+  Assert.equal(interceptionExecution.defender.combatant, 1, "the interception targets the snatcher")
   snatched:dispose()
 end
 

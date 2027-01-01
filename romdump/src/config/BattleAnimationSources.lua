@@ -6,6 +6,7 @@ local BattleAnimationSources = {}
 
 BattleAnimationSources.ANIMATION_NARCS = {
   "NARC_a_0_0_7",
+  "NARC_a_0_0_9",
   "NARC_a_0_0_8",
   "NARC_a_0_2_2",
   "NARC_a_0_2_3",
@@ -640,23 +641,32 @@ BattleAnimationSources.PARTICLE_SOURCE_INPUTS = {
   },
 }
 
-BattleAnimationSources.VISUAL_TASK_KINDS = {
-  [0] = "battle-background-blend-transition",
-  [1] = "battle-palette-fade",
-  [2] = "battle-presentation-state-reset",
-  [3] = "battle-background-position-transition",
-  [4] = "battle-background-resource-load",
-  [5] = "battle-presentation-resource-cleanup",
-}
-
-BattleAnimationSources.VISUAL_UPDATE_KINDS = {
-  [0] = "no-axis-change",
-  [1] = "increase-x",
-  [2] = "decrease-x",
-  [3] = "increase-y",
-  [4] = "decrease-y",
-  [5] = "increase-x-and-y",
-  [6] = "decrease-x-and-y",
+-- Build-only background-id to palette-cycle member map from
+-- battle_anim_system.c BattleAnimBackground_StartPaletteCycle: the
+-- member holds the 0xFF-terminated palette offsets and the
+-- u16 durations at byte 0x80 (0xFF98-terminated), and the following
+-- member holds the NCLR palettes the offsets index (16 colors per
+-- step). Backgrounds outside the map cycle member 0 in retail.
+BattleAnimationSources.BACKGROUND_PALETTE_CYCLE_MEMBERS = {
+  [0] = 0,
+  [1] = 0,
+  [3] = 0,
+  [5] = 0,
+  [4] = 2,
+  [19] = 4,
+  [53] = 6,
+  [52] = 8,
+  [22] = 10,
+  [58] = 12,
+  [28] = 14,
+  [29] = 16,
+  [57] = 26,
+  [7] = 28,
+  [14] = 20,
+  [17] = 18,
+  [2] = 22,
+  [11] = 24,
+  [44] = 30,
 }
 
 BattleAnimationSources.SIDE_MASK_BRANCHES = { 3, 12, 48, 192 }
@@ -2458,18 +2468,6 @@ end
 ---@return table<string, unknown>|nil producer-only particle source descriptor
 function BattleAnimationSources.resolveParticleSource(resourceKey)
   return BattleAnimationSources.PARTICLE_SOURCE_INPUTS[resourceKey]
-end
-
----@param selector integer producer-only visual task table selector
----@return string|nil semantic task kind
-function BattleAnimationSources.resolveVisualTaskKind(selector)
-  return BattleAnimationSources.VISUAL_TASK_KINDS[selector]
-end
-
----@param selector integer producer-only visual update selector
----@return string|nil semantic axis adjustment
-function BattleAnimationSources.resolveVisualUpdateKind(selector)
-  return BattleAnimationSources.VISUAL_UPDATE_KINDS[selector]
 end
 
 ---@param selector integer producer-only effect mode selector

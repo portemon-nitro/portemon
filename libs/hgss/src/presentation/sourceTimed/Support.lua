@@ -103,6 +103,8 @@ function Support.activation(args, context)
       combatant = activation.combatant,
       activation = activation.activation,
       pictureHeight = activation.pictureHeight,
+      shadowHeight = activation.shadowHeight,
+      portraitSelector = activation.portraitSelector,
     }
   end
   local topology = type(context) == "table" and context.topology or nil
@@ -134,12 +136,20 @@ function Support.activation(args, context)
           combatant = candidate.combatant,
           activation = candidate.activation,
           pictureHeight = candidate.pictureHeight,
+          shadowHeight = candidate.shadowHeight,
+          portraitSelector = candidate.portraitSelector,
         }
       end
     end
     local first = sourceBattlers[1]
     if type(first) == "table" and type(first.combatant) == "number" then
-      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
+      return {
+        combatant = first.combatant,
+        activation = first.activation,
+        pictureHeight = first.pictureHeight,
+        shadowHeight = first.shadowHeight,
+        portraitSelector = first.portraitSelector,
+      }
     end
     return nil
   end
@@ -151,6 +161,8 @@ function Support.activation(args, context)
       combatant = record.combatant,
       activation = record.activation,
       pictureHeight = record.pictureHeight,
+      shadowHeight = record.shadowHeight,
+      portraitSelector = record.portraitSelector,
     }
   end
   -- The paired names collect the same-side partner (native
@@ -439,7 +451,110 @@ function Support.alignY(y, inset, scale, mode)
   return Support.clampOffset(math.floor(y) + offset)
 end
 
--- BattleAnimUtil_InitShake / UpdateShake: the native four-phase square shake.
+-- BattleAnimUtil_InitSinMotion (battle_anim_emitter.c) plus
+-- BattleAnimUtil_UpdateSinMotion (battle_anim_util.c): the native assigns the
+-- frame count directly and derives the per-frame angle step as
+-- (end - start) / duration, so the angle pair walks one authored range and
+-- wraps to sixteen bits per frame. This is not
+-- BattleAnimUtil_InitSinMotionFromStep (battle_anim_util.c), which instead
+-- derives the frame count from a step count.
+---@class SourceTimedSinMotion
+---@field x integer current horizontal offset in pixels
+---@field y integer current vertical offset in pixels
+---@field angleX integer current horizontal angle index in 0..65535
+---@field angleY integer current vertical angle index in 0..65535
+---@field ampX integer horizontal amplitude in fx32
+---@field ampY integer vertical amplitude in fx32
+---@field stepX integer horizontal angle step per tick
+---@field stepY integer vertical angle step per tick
+---@field remaining integer ticks left behind the motion
+local SinMotion = {}
+SinMotion.__index = SinMotion
+
+---@param startX integer horizontal angle index at the first tick
+---@param endX integer horizontal angle index at the last tick
+---@param startY integer vertical angle index at the first tick
+---@param endY integer vertical angle index at the last tick
+---@param ampX integer horizontal amplitude in fx32
+---@param ampY integer vertical amplitude in fx32
+---@param ticks integer positive frame count
+---@return SourceTimedSinMotion motion record
+function Support.sinMotion(startX, endX, startY, endY, ampX, ampY, ticks)
+  assert(type(ticks) == "number" and ticks >= 1, "sinusoidal motions name a positive tick count")
+  return setmetatable({
+    x = 0,
+    y = 0,
+    angleX = math.floor(startX),
+    angleY = math.floor(startY),
+    ampX = math.floor(ampX),
+    ampY = math.floor(ampY),
+    stepX = PresentationFxMath.truncDiv(math.floor(endX) - math.floor(startX), ticks),
+    stepY = PresentationFxMath.truncDiv(PresentationFxMath.u16(endY) - math.floor(startY), ticks),
+    remaining = ticks,
+  }, SinMotion)
+end
+
+-- BattleAnimUtil_UpdateSinMotion: one frame of the indexed sine and cosine
+-- pair, narrowed to the native s16 offsets after the fixed-point shift.
+---@param self SourceTimedSinMotion motion under advancement
+---@return boolean active true while the motion had a tick to spend
+function SinMotion:step()
+  if self.remaining == 0 then
+    return false
+  end
+  self.angleX = PresentationFxMath.u16(self.angleX + self.stepX)
+  self.angleY = PresentationFxMath.u16(self.angleY + self.stepY)
+  self.remaining = self.remaining - 1
+  self.x = PresentationFxMath.s16(
+    PresentationFxMath.arithmeticShift(
+      PresentationFxMath.fxMul(PresentationFxMath.sinIdx(self.angleX), self.ampX),
+      Support.FX32_SHIFT
+    )
+  )
+  self.y = PresentationFxMath.s16(
+    PresentationFxMath.arithmeticShift(
+      PresentationFxMath.fxMul(PresentationFxMath.cosIdx(self.angleY), self.ampY),
+      Support.FX32_SHIFT
+    )
+  )
+  return true
+end
+
+-- ScanlineEffect_BuildWaveTable / ScanlineEffect_WaveTask
+-- (scanline_effect.c): the wave table holds, per row, the sine of the
+-- stepped angle scaled by the fx32 amplitude, and each wave tick
+-- advances the table phase by speed/100 rows. Buffer index i is shown
+-- on screen row i + 1, so the published 1-based row i + 2 carries the
+-- negated register offset for buffer index i, and screen row `first`
+-- itself stays unshifted.
+---@param first integer first buffer index the wave drives
+---@param last integer last buffer index the wave drives
+---@param step integer per-row angle step
+---@param amplitude integer fx32 wave amplitude in pixels
+---@param speed integer wave phase speed per tick
+---@param waveTick integer wave ticks spent, starting at 1
+---@return table<integer, table<string, integer>> 192 per-row offsets
+function Support.waveRows(first, last, step, amplitude, speed, waveTick)
+  local rows = {}
+  for index = 1, 192 do
+    rows[index] = { x = 0, y = 0 }
+  end
+  local phase = math.floor(((waveTick - 1) * speed % 19200) / 100)
+  for buffer = first, last do
+    local screen = buffer + 1
+    if screen <= 191 then
+      local tableIndex = (phase + buffer - first) % 192
+      local value = PresentationFxMath.arithmeticShift(
+        PresentationFxMath.fxMul(PresentationFxMath.sinIdx(tableIndex * step), amplitude),
+        Support.FX32_SHIFT
+      )
+      rows[screen + 1] = { x = 0 - value, y = 0 }
+    end
+  end
+  return rows
+end
+
+-- BattleAnimUtil_InitShake / UpdateShake: the four-phase square shake.
 ---@class SourceTimedShake
 ---@field ampX integer horizontal amplitude in pixels
 ---@field ampY integer vertical amplitude in pixels
@@ -504,6 +619,7 @@ end
 ---@field _advance fun(self: SourceTimedBody): boolean?|nil native phase-machine step
 ---@field _patched table<integer, table<string, unknown>> activations this body patched
 ---@field _persist boolean terminal patch survives completion
+---@field _occurrenceKey string? occurrence journal owner behind persisted terminal writes
 ---@field _compositor boolean the body wrote the animation compositor
 ---@field _scrollSaved { x: integer, y: integer }? viewport snapshot behind owned restoration
 ---@field _lastScroll { x: integer, y: integer }? last applied viewport behind owned restoration
@@ -659,13 +775,30 @@ function Body:writeScanlineRows(rows, layer)
   self._scanlineLayer = layer
 end
 
+-- Frees the scanline buffer this body owns ahead of completion, as the
+-- native wave disable does: the scene returns to its default layer and
+-- later restoration no longer owns the rows.
+function Body:clearScanlineRows()
+  if self._scanlineLayer ~= nil then
+    self._scene.clearScanlineRows(self._scene)
+    self._scanlineLayer = nil
+  end
+end
+
 -- Restores exactly the writes this body still owns. A completed body keeps
 -- its terminal picture patch only when the native task leaves one behind.
 ---@param completed boolean? whether the run reached its own completion
 function Body:_restoreOwned(completed)
   local scene = self._scene
   local keepPictures = completed == true and self._persist == true
-  if not keepPictures then
+  if keepPictures then
+    if type(scene.commitTaskPicturePatch) == "function" and type(scene.writeBattlerAnimation) == "function" then
+      for _, activation in ipairs(self._patched) do
+        scene.commitTaskPicturePatch(scene, self, self._occurrenceKey or self, activation)
+      end
+    end
+    self._patched = {}
+  else
     for _, activation in ipairs(self._patched) do
       scene.removeTaskPicturePatch(scene, self, activation)
     end

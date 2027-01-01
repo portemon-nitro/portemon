@@ -107,6 +107,10 @@ local function newSpriteBlend(kind, args, context, services)
     end
     local ramp = own._ramp
     if ramp == nil or not ramp:step() then
+      -- The native walk leaves BLDALPHA at its end pair: normal
+      -- completion keeps the final blend standing instead of restoring
+      -- it. Cancellation still restores through the untouched flag.
+      self._compositor = false
       return true
     end
     self:writeCompositor({
@@ -145,5 +149,146 @@ local function newSpriteBlend(kind, args, context, services)
 end
 
 SpriteBlend["battle-sprite-blend-alpha-transition"] = newSpriteBlend
+
+-- BattleAnimFunc_PulseBattlerSprite (battle_anim_funcs.c, selector 35 of
+-- gBattleAnimFuncTable): the callback puts one script-created battler
+-- sprite copy in XLU mode at priority 1 and draw priority 100 under the
+-- battle-bg blend pair (eva, 16 - eva), then the task pulses its affine
+-- scale from start/divisor to end/divisor and back, bottom-aligned through
+-- BattleAnimUtil_AlignSpriteToScale on every moving frame, for the scripted
+-- repeat count. The opening frame only seats the start scale; the first
+-- exhausted frame of each leg writes the held scale without aligning.
+---@class SourceTimedScalePulse
+---@field _ownerKey string occurrence identity behind the pulsing copy
+---@field _slot integer battler sprite slot the pulse owns
+---@field _inset integer battler picture inset behind the row alignment
+---@field _phase string current native state
+---@field _motion SourceTimedScaleMotion? current scale leg under advancement
+---@field _count integer pulse repeats left behind the restore leg
+---@field _start integer scripted start scale word
+---@field _end integer scripted end scale word
+---@field _divisor integer scripted scale divisor word
+---@field _firstTicks integer scripted growing leg ticks
+---@field _returnTicks integer scripted return leg ticks
+
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedScalePulse run state behind the pose
+local function publishPulseScale(sourceTimedBody, own)
+  local motion = own._motion --[[@as SourceTimedScaleMotion]]
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, own._slot, motion.x, motion.y)
+end
+
+---@param sourceTimedBody SourceTimedBody body under advancement
+---@param own SourceTimedScalePulse run state behind the pose
+local function alignPulse(sourceTimedBody, own)
+  local motion = own._motion --[[@as SourceTimedScaleMotion]]
+  local scene = sourceTimedBody:scene()
+  scene.applyBattlerSpriteOffset(scene, own._ownerKey, own._slot, 0, Support.alignY(0, own._inset, motion.curY, 0))
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable scale pulse task
+local function newScalePulse(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local slot = word(kind, parameters.spriteContextSlot, 0, 4, "names its battler sprite slot")
+  local eva = word(kind, parameters.blendCoefficient, 0, 16, "opens the blend at a hardware coefficient")
+  local startScale = word(kind, parameters.scaleStart, -0x8000, 0x7FFF, "starts from a signed scale word")
+  local endScale = word(kind, parameters.scaleEnd, -0x8000, 0x7FFF, "ends on a signed scale word")
+  local divisor = word(kind, parameters.scaleDivisor, 1, 0x7FFF, "divides its scale words by a positive divisor")
+  local count = word(kind, parameters.repeatCount, 0, 0xFFFFFFFF, "repeats a whole number of pulses")
+  local firstTicks = word(kind, parameters.firstDurationTicks, 1, 0xFFFF, "grows over a positive tick count")
+  local returnTicks = word(kind, parameters.returnDurationTicks, 1, 0xFFFF, "returns over a positive tick count")
+  local activation = Support.requiredActivation(args, context, kind)
+  local inset = Support.pictureInsetFor(parameters, activation, kind)
+  local occurrenceId = context.occurrenceId or context.programKey
+  if
+    type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  local ownerKey = context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedScalePulse]]
+    local phase = own._phase
+    if phase == "end" then
+      -- PULSE_BATTLER_STATE_END: the source destroys its task without drawing.
+      return true
+    end
+    self:drawBattlerSprites()
+    if phase == "start-scale" then
+      -- PULSE_BATTLER_STATE_START_SCALE: seat the start scale without aligning.
+      own._motion = Support.scaleMotion(own._start, own._end, own._start, own._end, own._divisor, own._firstTicks)
+      publishPulseScale(self, own)
+      own._phase = "scale"
+      return false
+    end
+    if phase == "scale" then
+      local active = own._motion:step()
+      publishPulseScale(self, own)
+      if active then
+        alignPulse(self, own)
+      else
+        own._phase = "start-restore"
+      end
+      return false
+    end
+    if phase == "start-restore" then
+      -- PULSE_BATTLER_STATE_START_RESTORE: reseat the return leg, writing nothing.
+      own._motion = Support.scaleMotion(own._end, own._start, own._end, own._start, own._divisor, own._returnTicks)
+      own._phase = "restore"
+      return false
+    end
+    -- PULSE_BATTLER_STATE_RESTORE: every frame writes the scale, moving
+    -- frames also align; the exhausted frame spends one repeat.
+    local active = own._motion:step()
+    publishPulseScale(self, own)
+    if active then
+      alignPulse(self, own)
+    else
+      own._count = own._count - 1
+      own._phase = own._count <= 0 and "end" or "start-scale"
+    end
+    return false
+  end
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "applyBattlerSpriteOffset",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  local body = Support.newBody(kind, services, {
+    _ownerKey = ownerKey,
+    _slot = slot,
+    _inset = inset,
+    _phase = "start-scale",
+    _motion = nil,
+    _count = count,
+    _start = startScale,
+    _end = endScale,
+    _divisor = divisor,
+    _firstTicks = firstTicks,
+    _returnTicks = returnTicks,
+  }, advance)
+  setTranslucent(scene, ownerKey, { slot })
+  scene.setAnimationSpritePriority(scene, slot, 1)
+  scene.setAnimationSpriteDrawPriority(scene, slot, 100)
+  body:writeScalar({ blendCoefficientA = eva, blendCoefficientB = 16 - eva })
+  return body
+end
+
+SpriteBlend["pokemon-picture-managed-sprite-scale-pulse"] = newScalePulse
 
 return SpriteBlend

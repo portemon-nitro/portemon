@@ -113,6 +113,7 @@ function T.visual_task_background_load_carries_its_staged_slots()
   artifact.program.instructions[2] = {
     op = "start-visual-task",
     taskKind = "battle-background-resource-load",
+    switchFunc = 1,
     values = { 9, 0x1234 },
     resourceKeys = {
       character = "synthetic-bg-character",
@@ -157,6 +158,7 @@ function T.visual_task_background_load_carries_its_staged_slots()
   partial.program.instructions[2] = {
     op = "start-visual-task",
     taskKind = "battle-background-resource-load",
+    switchFunc = 1,
     values = { 9, 0x1234 },
     resourceKeys = { character = "synthetic-bg-character" },
     runtimeSelection = "battle-background-screen-selection",

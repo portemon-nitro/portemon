@@ -13,6 +13,7 @@ local BattleScene = require("libs.hgss.src.presentation.BattleScene")
 local T = {}
 
 local KIND = "battle-sprite-blend-alpha-transition"
+local PULSE_KIND = "pokemon-picture-managed-sprite-scale-pulse"
 local ATTACKER = { combatant = 1, activation = 1 }
 
 local function sceneWithPair()
@@ -97,6 +98,32 @@ local function stageCopies(scene, slots)
   end
 end
 
+local DEFENDER = { combatant = 3, activation = 3 }
+
+local function spawnPulse(scene, parameters, battlerTarget)
+  return assert(BattleEffectTasks.create(PULSE_KIND, {
+    callback = PULSE_KIND,
+    taskContext = "battle-sprite",
+    battlerTarget = battlerTarget,
+    parameters = parameters,
+  }, occurrenceContext(), { scene = scene, audio = {}, resources = {} }))
+end
+
+-- The Disable pulse on the defender copy: 10/10 toward 12/10 and back over
+-- nine-tick legs, one repeat, opened at blend coefficient 8.
+local function disablePulse(battlerTarget)
+  return {
+    spriteContextSlot = 0,
+    blendCoefficient = 8,
+    scaleStart = 10,
+    scaleDivisor = 10,
+    scaleEnd = 12,
+    repeatCount = 1,
+    firstDurationTicks = 9,
+    returnDurationTicks = 9,
+  }, battlerTarget
+end
+
 function T.callback_opens_the_battlefield_blend_with_its_start_pair()
   local scene = sceneWithPair()
   local task = spawn(scene, fadeOut())
@@ -140,8 +167,9 @@ function T.walk_steps_the_native_linear_pair_and_retires_after_the_done_frame()
   end
   task:stepSourceTick({ tick = 1 })
   Assert.equal(task:status(), "complete", "the task retires on the frame the walk reports done")
-  Assert.isNil(mainBlend(scene), "retirement restores the blend the body owned")
+  Assert.deepEqual(mainBlend(scene), { mode = "alpha", eva = 3, evb = 13, evy = 0 }, "retirement leaves the final blend pair standing")
   task:dispose()
+  Assert.deepEqual(mainBlend(scene), { mode = "alpha", eva = 3, evb = 13, evy = 0 }, "disposal after completion keeps the final blend pair")
 end
 
 function T.negative_walk_values_clamp_to_zero_and_empty_duration_retires_first_frame()
@@ -170,7 +198,8 @@ function T.negative_walk_values_clamp_to_zero_and_empty_duration_retires_first_f
   Assert.equal(mainBlend(scene).eva, 5, "a zero-length walk still opens its start pair")
   empty:stepSourceTick({ tick = 1 })
   Assert.equal(empty:status(), "complete", "a zero-length walk is done on its first frame")
-  Assert.isNil(mainBlend(scene), "the retired walk restores the blend")
+  Assert.equal(mainBlend(scene).eva, 5, "the retired zero-length walk leaves its start pair standing")
+  Assert.equal(mainBlend(scene).evb, 7, "the retired zero-length walk leaves its start pair standing")
   empty:dispose()
 end
 
@@ -208,6 +237,8 @@ function T.masked_sprite_copies_turn_translucent_and_the_task_draws_the_manager(
   task:stepSourceTick({ tick = 1 })
   Assert.equal(task:status(), "complete", "the ninth frame retires the eight-frame walk")
   Assert.isFalse(slotDrawn(scene, 0), "the retired task stops drawing")
+  Assert.equal(mainBlend(scene).eva, 0, "retirement leaves the walked EVA standing")
+  Assert.equal(mainBlend(scene).evb, 16, "retirement leaves the walked EVB standing")
   Assert.equal(slotMode(scene, 0), "translucent", "the XLU mode stays on the copy after the task")
   task:dispose()
 end
@@ -253,6 +284,86 @@ function T.malformed_parameters_fail_construction()
   parameters = fadeOut()
   parameters.oamModeSpriteSlots = { "sprite-context-slot-9" }
   Assert.isFalse(pcall(spawn, scene, parameters), "an unknown sprite slot is rejected")
+end
+
+-- BattleAnimFunc_PulseBattlerSprite (battle_anim_funcs.c, selector 35):
+-- the opening frame seats the start scale on the translucent copy, nine
+-- moving ticks walk it to 12/10 bottom-aligned, the exhausted and reseating
+-- frames hold, nine return ticks walk it home, and the machine destroys
+-- itself two frames later. The defender's own picture is never scaled.
+function T.scale_pulse_grows_and_restores_the_defender_copy()
+  local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
+  local task = spawnPulse(scene, disablePulse("target"))
+  local opened = assert(scene:blendCoefficients())
+  Assert.equal(opened.blendCoefficientA, 8, "the callback opens the battle-bg blend at the script coefficient")
+  Assert.equal(opened.blendCoefficientB, 8, "and the complementary battlefield weight")
+  local copy = slotView(scene, 0)
+  Assert.equal(copy.picture.oamMode, "translucent", "the pulsing copy is put in XLU OAM mode")
+  Assert.equal(copy.priority, 1, "the pulsing copy composites at OAM priority 1")
+  Assert.equal(copy.drawPriority, 100, "the pulsing copy carries draw priority 100")
+
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 256, "the opening frame seats the start scale")
+  Assert.isNil(scene:pictureState(DEFENDER), "the defender picture keeps its authored scale")
+  local expected = { 261, 267, 273, 278, 284, 290, 295, 301, 307 }
+  for tick, scale in ipairs(expected) do
+    task:stepSourceTick({ tick = 1 })
+    local view = slotView(scene, 0)
+    Assert.equal(view.picture.spriteScaleX, scale, "the growing leg on tick " .. (tick + 1))
+    Assert.equal(view.picture.spriteScaleY, scale, "uniformly on both axes")
+    if tick == #expected then
+      Assert.equal(view.picture.spriteOffsetY, -8, "bottom-aligned at the 12/10 peak")
+    end
+  end
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 307, "the exhausted frame holds the peak scale")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 307, "the reseating frame writes no new scale")
+  local returning = { 301, 295, 289, 284, 278, 272, 267, 261, 255 }
+  for tick, scale in ipairs(returning) do
+    task:stepSourceTick({ tick = 1 })
+    Assert.equal(slotView(scene, 0).picture.spriteScaleX, scale, "the return leg on tick " .. (tick + 12))
+  end
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 255, "the exhausted return frame holds its last scale")
+  Assert.equal(task:status(), "running", "the destroy frame is still ahead")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the task destroys itself on tick 23")
+  Assert.isNil(scene:pictureState(DEFENDER), "the defender picture was never scaled")
+  Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend pair")
+  task:dispose()
+end
+
+function T.scale_pulse_peaks_at_the_extrasensory_reach_on_the_attacker_copy()
+  local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, ATTACKER, false)
+  local parameters = disablePulse("attacker")
+  parameters.scaleEnd = 15
+  local task = spawnPulse(scene, parameters, "attacker")
+  for _ = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+  end
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 383, "the tenth tick reaches the 15/10 peak")
+  Assert.isNil(scene:pictureState(ATTACKER), "the attacker picture keeps its authored scale")
+  task:dispose()
+end
+
+function T.scale_pulse_cancellation_drops_the_blend_and_stops_drawing()
+  local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
+  local task = spawnPulse(scene, disablePulse("target"))
+  task:stepSourceTick({ tick = 1 })
+  task:stepSourceTick({ tick = 1 })
+  Assert.isTrue(slotDrawn(scene, 0), "the pulsing copy draws mid-run")
+  task:cancel("withdrawn")
+  Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned blend pair")
+  Assert.isFalse(slotDrawn(scene, 0), "cancellation stops the manager draw")
+  Assert.isNil(scene:pictureState(DEFENDER), "cancellation leaves the defender picture authored")
+  task:dispose()
 end
 
 return { tests = T }

@@ -98,4 +98,46 @@ function T.palette_fade_resolves_an_indexed_cell_before_the_blend(scope)
   end)
 end
 
+-- The gray tone rewrites an exact texel through the native integer
+-- grayscale: white (31,31,31) at tone 0x80 lands on 15 per channel and
+-- at tone 0xC4 on 23, matching (tone * gray) >> 8 per channel. A nil
+-- tone (uniform left at its default zero) keeps the staged texel.
+function T.gray_tone_maps_white_through_the_native_grayscale(scope)
+  local data = love.image.newImageData(2, 1)
+  data:setPixel(0, 0, 1, 1, 1, 1)
+  data:setPixel(1, 0, 8 / 31, 0, 0, 1)
+  local image = scope:own(love.graphics.newImage(data))
+  image:setFilter("nearest", "nearest")
+  local shader = scope:own(love.graphics.newShader(ImageSampling.withSharedSnippets(readShaderSource())))
+  ---@param tone number? gray tone coefficient, nil leaves the default
+  ---@return love.ImageData rendered pixels of the two-texel strip
+  local function render(tone)
+    local canvas = scope:own(love.graphics.newCanvas(2, 1))
+    love.graphics.setCanvas(canvas)
+    love.graphics.clear(0, 0, 0, 0)
+    love.graphics.setShader(shader)
+    shader:send("u_fadeTarget", { 0, 0, 0 })
+    shader:send("u_fadeCoefficient", 0)
+    shader:send("u_usePalette", false)
+    if tone ~= nil then
+      shader:send("u_grayTone", tone)
+    end
+    love.graphics.draw(image, 0, 0)
+    love.graphics.setShader()
+    love.graphics.setCanvas()
+    return scope:own(canvas:newImageData())
+  end
+  local plain = render(nil)
+  local plainWhite = plain:getPixel(0, 0)
+  Assert.near(plainWhite, 1, 1 / 255, "a copy without a tone keeps its white")
+  local dark = render(0x80)
+  local darkWhite = dark:getPixel(0, 0)
+  Assert.near(darkWhite, 15 / 31, 1 / 255, "tone 0x80 maps white to fifteen per channel")
+  local darkRed = dark:getPixel(1, 0)
+  Assert.near(darkRed, 1 / 31, 1 / 255, "tone 0x80 maps the red texel through its gray value")
+  local light = render(0xC4)
+  local lightWhite = light:getPixel(0, 0)
+  Assert.near(lightWhite, 23 / 31, 1 / 255, "tone 0xC4 maps white to twenty-three per channel")
+end
+
 return GraphicsSmoke.suite(T)

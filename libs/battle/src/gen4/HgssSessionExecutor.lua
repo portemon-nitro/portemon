@@ -6336,6 +6336,45 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       end
       ActionQueue.enqueue(queue, action)
     end
+    -- BeforeTurn tightening: in execution order, each battler that
+    -- chose Focus Punch and can act (not asleep, not loafing on a
+    -- Truant cycle, not struggling) plays its preparation moment
+    -- ahead of the first action (BattleControllerPlayer_BeforeTurn).
+    local focusContext = BattleContext.wrap(state)
+    for _, action in ipairs(ordered) do
+      if action.kind == "attack" then
+        local actor = action.actor --[[@as table<string, unknown>]]
+        local combatantId = actor.combatant --[[@as integer]]
+        local chosen = BattleState.combatant(state, combatantId)
+        local payload = action.payload --[[@as table<string, unknown>]]
+        if resolveMove(chosen.mon, payload.moveSlot) == "FOCUS_PUNCH" and not asleepOf(chosen.mon) then
+          local active = chosen.active
+          assert(type(active) == "table", "queued attackers remain active at turn open")
+          local loafing = bridge:abilityOf(combatantId) == "TRUANT"
+            and active.entryTurn % 2 ~= BattleState.nativeTurn(state) % 2
+          if not loafing then
+            local role = { combatant = combatantId, activation = active.activation }
+            focusContext:emit(
+              "focus-preparation",
+              { kind = "move", key = "FOCUS_PUNCH", combatant = combatantId },
+              { user = combatantId, target = combatantId },
+              nil,
+              {
+                execution = {
+                  selectedMove = "FOCUS_PUNCH",
+                  executedMove = "FOCUS_PUNCH",
+                  moment = "focus-preparation",
+                  branch = "default",
+                  attacker = role,
+                  defender = role,
+                  targets = { role },
+                },
+              }
+            )
+          end
+        end
+      end
+    end
     -- BeforeTurn refreshes Quick Claw only after execution order is fixed.
     -- Controller battler sorts and the next turn carry these values.
     state.nativeOrderRolls = NativeAbilitySupport.sampleOrderRolls(stream)
@@ -7544,6 +7583,40 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
       if type(interception.markerOwner) == "number" then
+        if interception.kind == "snatch" then
+          -- The snatcher plays the Snatch animation on its second arm
+          -- before the snatched move runs (subscript_0146 raises the
+          -- variant for its call, by the snatcher, on itself).
+          local snatcher = BattleState.combatant(state, executionActorId)
+          local snatcherActive = snatcher.active
+          assert(type(snatcherActive) == "table", "snatching actors remain active")
+          local snatchFacts = moveFacts["SNATCH"]
+          assert(
+            type(snatchFacts) == "table" and type(snatchFacts.power) == "number",
+            "snatch interceptions read the Snatch power fact"
+          )
+          local role = { combatant = executionActorId, activation = snatcherActive.activation }
+          context:emit(
+            "snatch-interception",
+            { kind = "move", key = "SNATCH", combatant = executionActorId },
+            { user = executionActorId, target = executionActorId },
+            nil,
+            {
+              execution = {
+                selectedMove = "SNATCH",
+                executedMove = "SNATCH",
+                moment = "snatch-interception",
+                branch = "default",
+                attacker = role,
+                defender = role,
+                targets = { role },
+                damage = 0,
+                power = snatchFacts.power,
+                friendship = (snatcher.mon --[[@as table<string, unknown>]]).friendship,
+              },
+            }
+          )
+        end
         MoveInterference.consume(context, interception)
       end
     end

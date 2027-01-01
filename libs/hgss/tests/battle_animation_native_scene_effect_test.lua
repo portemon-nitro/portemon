@@ -346,9 +346,67 @@ function T.presentation_layouts_write_and_restore_the_attacker_picture()
   end
   Assert.equal(#writes, 1, "the layout writes the attacker picture once")
   Assert.equal(writes[1].activation.combatant, 1, "the layout addresses the attacker")
-  Assert.equal(writes[1].patch.layoutMode, 2, "the layout records the picture selector")
+  Assert.equal(
+    writes[1].patch.portraitSelector,
+    "SUBSTITUTE/f0/male/plain/back",
+    "the layout binds the player-side substitute doll portrait"
+  )
+  Assert.isNil(writes[1].patch.layoutMode, "the doll layout writes no inert layout mode")
   Assert.equal(#restores, 1, "the update restores the attacker picture once")
   Assert.equal(restores[1].activation.combatant, 1, "the restore addresses the attacker")
+
+  local enemyScene, enemyCalls = recordingScene()
+  local enemyPacket = packet()
+  enemyPacket.topology.attacker = { combatant = 1, activation = 1, slot = "solo-enemy", sideType = 1 }
+  runToCompletion({
+    { op = "submit-presentation-layout", values = { 2 } },
+    { op = "submit-presentation-update", values = { 2 } },
+    { op = "reset-blend-alpha" },
+  }, enemyScene, enemyPacket)
+  local enemyWrites = {}
+  for _, call in ipairs(enemyCalls) do
+    if call.method == "writeBattlerAnimation" then
+      enemyWrites[#enemyWrites + 1] = call
+    end
+  end
+  Assert.equal(#enemyWrites, 1, "the enemy layout writes the attacker picture once")
+  Assert.equal(
+    enemyWrites[1].patch.portraitSelector,
+    "SUBSTITUTE/f0/male/plain",
+    "the layout binds the enemy-side substitute doll portrait"
+  )
+end
+
+function T.presentation_layout_zero_writes_the_other_portrait_and_fails_without_it()
+  local scene, calls = recordingScene()
+  local staged = packet()
+  staged.topology.attacker.otherPortraitSelector = "GEODUDE/0/male/plain/back"
+  staged.topology.defender = staged.topology.targets[1]
+  local player, handle = runToCompletion({
+    { op = "submit-presentation-layout", values = { 0 } },
+    { op = "submit-presentation-update", values = { 0 } },
+    { op = "reset-blend-alpha" },
+  }, scene, staged)
+  Assert.equal(player:status(handle), "complete", "the other-portrait layout program completes")
+  local writes = {}
+  for _, call in ipairs(calls) do
+    if call.method == "writeBattlerAnimation" then
+      writes[#writes + 1] = call
+    end
+  end
+  Assert.equal(#writes, 1, "the zero layout writes the attacker picture once")
+  Assert.equal(
+    writes[1].patch.portraitSelector,
+    "GEODUDE/0/male/plain/back",
+    "the zero layout writes the staged other portrait"
+  )
+  Assert.isNil(writes[1].patch.layoutMode, "the zero layout writes no inert layout mode")
+  local bareScene = recordingScene()
+  local barePlayer, bareHandle = runToCompletion({
+    { op = "submit-presentation-layout", values = { 0 } },
+    { op = "reset-blend-alpha" },
+  }, bareScene)
+  Assert.equal(barePlayer:status(bareHandle), "failed", "a zero layout without a staged other portrait fails")
 end
 
 function T.vanished_pictures_resolve_their_named_sets()
@@ -441,6 +499,62 @@ function T.doubles_vanished_pictures_resolve_partner_and_all_sets()
   )
 end
 
+function T.singles_vanished_partner_pictures_complete_without_a_write()
+  local scene, calls = recordingScene()
+  local player, handle = runToCompletion({
+    {
+      op = "set-pokemon-picture-vanished",
+      vanished = true,
+      pictureSets = { "opposing-battler-pair-when-enabled" },
+    },
+    {
+      op = "set-pokemon-picture-vanished",
+      vanished = true,
+      pictureSets = { "active-battler-pair-when-enabled" },
+    },
+    { op = "reset-blend-alpha" },
+  }, scene)
+  Assert.equal(player:status(handle), "complete", "the singles partner vanish program completes")
+  local writes = 0
+  for _, call in ipairs(calls) do
+    if call.method == "writeBattlerAnimation" then
+      writes = writes + 1
+    end
+  end
+  Assert.equal(writes, 0, "no singles picture is vanished for a partner set")
+end
+
+function T.revealing_a_semi_invulnerable_battler_writes_nothing()
+  local scene, calls = recordingScene()
+  local hiddenPacket = packet()
+  hiddenPacket.topology.targets[1].semiInvulnerable = true
+  local player, handle = runToCompletion({
+    { op = "set-pokemon-picture-vanished", vanished = false, pictureSets = { "opposing-battler" } },
+    { op = "reset-blend-alpha" },
+  }, scene, hiddenPacket)
+  Assert.equal(player:status(handle), "complete", "the reveal program completes")
+  local writes = 0
+  for _, call in ipairs(calls) do
+    if call.method == "writeBattlerAnimation" then
+      writes = writes + 1
+    end
+  end
+  Assert.equal(writes, 0, "a semi-invulnerable battler stays vanished on a reveal")
+  local scene2, calls2 = recordingScene()
+  local player2, handle2 = runToCompletion({
+    { op = "set-pokemon-picture-vanished", vanished = true, pictureSets = { "opposing-battler" } },
+    { op = "reset-blend-alpha" },
+  }, scene2, hiddenPacket)
+  Assert.equal(player2:status(handle2), "complete", "the vanish program completes")
+  local writes2 = 0
+  for _, call in ipairs(calls2) do
+    if call.method == "writeBattlerAnimation" and call.patch.vanished == true then
+      writes2 = writes2 + 1
+    end
+  end
+  Assert.equal(writes2, 1, "vanishing a semi-invulnerable battler still writes")
+end
+
 function T.sprite_draw_flags_and_follows_record_their_slots()
   local scene, calls = recordingScene()
   local player, handle = runToCompletion({
@@ -486,6 +600,42 @@ function T.sprite_managers_record_their_lifetime_by_name()
     scene:animationSpriteManagerPresent("battler-sprite-manager") == false,
     "the disposed battler manager reads absent"
   )
+end
+
+function T.created_sprites_reach_their_callback_spawn_by_slot()
+  local scene = recordingScene()
+  local helpers = collaborators(scene)
+  local spawns = {}
+  helpers.tasks.create = function(kind, args, _context, _services)
+    spawns[#spawns + 1] = { kind = kind, args = args }
+    return {
+      stepSourceTick = function() end,
+      status = function()
+        return "running"
+      end,
+      cancel = function() end,
+      dispose = function() end,
+    }
+  end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = helpers.scene,
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local playerKeys = { character = "wave0/character", palette = "wave0/palette", cell = "wave0/cell", animation = "wave0/animation" }
+  local enemyKeys = { character = "wave1/character", palette = "wave1/palette", cell = "wave1/cell", animation = "wave1/animation" }
+  assert(player:start(packet(), programOf({
+    { op = "create-managed-sprite", values = { 0, 0 }, resourceKeys = playerKeys },
+    { op = "create-managed-sprite", values = { 0, 1 }, resourceKeys = enemyKeys },
+    { op = "start-visual-task", taskKind = "pokemon-picture-affine-sprite-entry-transition", values = { 0 } },
+  })))
+  player:stepSourceTick({ tick = 1 })
+  Assert.equal(#spawns, 1, "the wave callback spawns once")
+  local created = assert(spawns[1].args.createdSpriteKeys, "the spawn carries the created sprite registry")
+  Assert.equal(created[0].character, "wave0/character", "slot zero keeps the first created sprite")
+  Assert.equal(created[1].character, "wave1/character", "slot one keeps the second created sprite")
 end
 
 function T.brightness_transitions_cover_both_engines()
@@ -670,6 +820,35 @@ function T.doubles_sprite_draw_applies_the_native_role_priority_table()
     local loop = assert(scene:animationSpriteDraw(1), case.mode .. " starts its draw loop")
     Assert.equal(loop.slot, 4, case.mode .. " draws the named sprite slot")
   end
+end
+
+function T.sprite_draw_loop_draws_from_the_tick_after_it_starts()
+  -- The native draw task is created on the main queue, so its first run
+  -- is the tick after the opcode starts the loop; a manager window
+  -- opened by another task on the starting tick still draws at once.
+  local scene = BattleScene.new()
+  scene:install({ combatant = 1, activation = 1, visible = true })
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot("probe:1", 4, { combatant = 1, activation = 1 }, false)
+  local function copyDrawn()
+    for _, view in ipairs(scene:effectViews()) do
+      if type(view.picture) == "table" and view.picture.spriteSlot == 4 then
+        return view.draw == true
+      end
+    end
+    return nil
+  end
+  scene:startAnimationSpriteDraw(1, 4)
+  Assert.isFalse(copyDrawn(), "the starting tick does not draw through the new loop")
+  scene:stepSourceTick()
+  Assert.isTrue(copyDrawn(), "the next tick draws through the started loop")
+  scene:stopAnimationSpriteDraw(1)
+  Assert.isFalse(copyDrawn(), "a stopped loop draws nothing")
+  local owner = {}
+  scene:openAnimationSpriteDrawWindow(owner)
+  Assert.isTrue(copyDrawn(), "an open manager window draws on the tick it opens")
+  scene:closeAnimationSpriteDrawWindow(owner)
+  Assert.isFalse(copyDrawn(), "a closed window draws nothing")
 end
 
 function T.vanished_role_pictures_hide_the_copy_but_keep_their_priority()

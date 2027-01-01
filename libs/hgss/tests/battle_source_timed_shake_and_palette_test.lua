@@ -94,6 +94,24 @@ local function tickUntilComplete(task, limit)
   return spent
 end
 
+local OWNER_KEY = "shake-palette-probe:1:shake-palette-probe"
+
+local function slotView(scene, slot)
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == slot then
+      return view
+    end
+  end
+  return nil
+end
+
+local function stageCopies(scene, slots)
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  for _, slot in ipairs(slots) do
+    scene:setBattlerSpriteSlot(OWNER_KEY, slot, ATTACKER, false)
+  end
+end
+
 -- A second task keeps an overlay on the untouched battler, so restoration
 -- proves the body only releases the picture it owns.
 local function pinBystander(scene, activation)
@@ -171,16 +189,21 @@ end
 -- for thirty-three ticks, then shrinks the copy from 14/10 to 10/10 over eight
 -- ticks and hides it on the exhausted frame. The shift is a script-created
 -- battler sprite copy (BattleAnimSystem_GetBattlerSprite slot 0) with its XLU
--- OAM mode, its draw priority and its terminal hide; the scene presents the
--- attacker picture, so it carries the copy's affine timeline and the body
--- names the rest as unreproduced instead of hiding the mon.
+-- OAM mode, its draw priority and its terminal hide; the attacker picture
+-- itself is never scaled or hidden.
 function T.sprite_affine_and_blend_ramps_the_alpha_pair_then_shrinks()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
+  stageCopies(scene, { 0 })
   local task = spawn(scene, "sprite-affine-scale-and-blend-transition")
-  local entry = scene:pictureState(ATTACKER)
-  Assert.equal(entry.affineWidth, 358, "the callback writes the copy's 1.4 affine width")
-  Assert.equal(entry.affineHeight, 358, "the callback writes the copy's 1.4 affine height")
+  Assert.isNil(scene:pictureState(ATTACKER), "the real attacker keeps its authored picture")
+  local entry = slotView(scene, 0)
+  Assert.equal(entry.picture.spriteScaleX, 358, "the callback writes the copy's 1.4 scale width")
+  Assert.equal(entry.picture.spriteScaleY, 358, "the callback writes the copy's 1.4 scale height")
+  Assert.equal(entry.picture.oamMode, "translucent", "the copy is put in XLU OAM mode")
+  Assert.equal(entry.priority, 1, "the copy composites at OAM priority 1")
+  Assert.equal(entry.drawPriority, 100, "the copy carries draw priority 100")
+  Assert.isFalse(entry.draw, "no manager draw runs before the task's first frame")
   local opened = assert(scene:blendCoefficients())
   Assert.equal(opened.blendCoefficientA, 0, "the callback opens the blend at 0/31")
   Assert.equal(opened.blendCoefficientB, 31, "the battlefield weight starts at 31")
@@ -189,7 +212,9 @@ function T.sprite_affine_and_blend_ramps_the_alpha_pair_then_shrinks()
   local first = assert(scene:blendCoefficients())
   Assert.equal(first.blendCoefficientA, 2, "the ramp lifts the sprite weight two coefficients per tick")
   Assert.equal(first.blendCoefficientB, 29, "the battlefield weight drops with it")
-  Assert.equal(scene:pictureState(ATTACKER).affineWidth, 358, "the fade-in holds the copy's scale")
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 358, "the fade-in holds the copy's scale")
+  Assert.isTrue(slotView(scene, 0).draw, "the running task draws the battler sprite manager")
+  Assert.isNil(scene:pictureState(ATTACKER), "the fade-in writes no attacker picture")
   step(task, 7)
   local ramped = assert(scene:blendCoefficients())
   Assert.equal(ramped.blendCoefficientA, 16, "the eighth tick reaches the 16 coefficient")
@@ -202,20 +227,26 @@ function T.sprite_affine_and_blend_ramps_the_alpha_pair_then_shrinks()
   )
   step(task, 20)
   Assert.equal(scene:blendCoefficients().blendCoefficientA, 16, "the hold keeps the register pair")
-  Assert.equal(scene:pictureState(ATTACKER).affineWidth, 358, "the hold keeps the copy's scale")
+  Assert.equal(slotView(scene, 0).picture.spriteScaleX, 358, "the hold keeps the copy's scale")
   step(task, 14)
-  local shrinking = scene:pictureState(ATTACKER)
-  Assert.equal(shrinking.affineWidth, 345, "the shrink closes the first of the eight ticks")
-  Assert.equal(shrinking.affineHeight, 345, "the shrink is uniform")
+  local shrinking = slotView(scene, 0)
+  Assert.equal(shrinking.picture.spriteScaleX, 345, "the shrink closes the first of the eight ticks")
+  Assert.equal(shrinking.picture.spriteScaleY, 345, "the shrink is uniform")
   step(task, 7)
-  local shrunk = scene:pictureState(ATTACKER)
-  Assert.equal(shrunk.affineWidth, 256, "the shrink lands on the authored 1.0 scale")
-  Assert.equal(shrunk.pictureVisible, nil, "the presented picture is never hidden like the copy")
+  local shrunk = slotView(scene, 0)
+  Assert.equal(shrunk.picture.spriteScaleX, 256, "the shrink lands on the authored 1.0 scale")
+  Assert.isTrue(shrunk.draw, "the last shrink step still draws the copy")
+  Assert.isNil(scene:pictureState(ATTACKER), "the attacker picture stays authored and visible")
+  step(task, 1)
+  local exhausted = slotView(scene, 0)
+  Assert.equal(exhausted.picture.spriteScaleX, 256, "the exhausted frame writes the held scale once more")
+  Assert.isFalse(exhausted.draw, "the exhausted frame hides the copy")
 end
 
 function T.sprite_affine_and_blend_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
+  stageCopies(scene, { 0 })
   local task = spawn(scene, "sprite-affine-scale-and-blend-transition")
   Assert.equal(
     tickUntilComplete(task),
@@ -226,11 +257,15 @@ function T.sprite_affine_and_blend_retires_on_its_native_tick_and_restores()
   Assert.isNil(scene:blendCoefficients(), "completion drops the owned alpha pair")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
 
+  scene:releaseBattlerSpriteSlots(OWNER_KEY, 0)
+  stageCopies(scene, { 0 })
   local cancelled = spawn(scene, "sprite-affine-scale-and-blend-transition")
   step(cancelled, 5)
   Assert.notNil(scene:blendCoefficients(), "the ramp owns the alpha pair mid-run")
+  Assert.isTrue(slotView(scene, 0).draw, "the cancelled run draws the copy mid-run")
   cancelled:cancel("withdrawn")
   Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
+  Assert.isFalse(slotView(scene, 0).draw, "cancellation closes the manager draw window")
   Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned alpha pair")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "cancellation never touches the other side")
   cancelled:cancel("repeated")
@@ -272,6 +307,53 @@ function T.palette_fade_shakes_the_defender_toward_black()
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the attacker picture stays untouched")
 end
 
+function T.palette_fade_same_side_pair_drives_the_staged_copy()
+  -- Attacker type 2 against defender type 4 (and the mirrored 5/3 pair):
+  -- the callback hides the defender picture and shakes and black-fades
+  -- the script-staged slot 1 copy instead, stepping its palette by two
+  -- per tick, and un-hides the picture when the fade-in walk ends.
+  local scene = sceneWithPair()
+  stageCopies(scene, { 1 })
+  local context = occurrenceContext()
+  context.topology.attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 }
+  context.topology.targets = { { combatant = 3, activation = 3, slot = "player-side-slot-2", sideType = 4 } }
+  local task = spawn(scene, "pokemon-picture-palette-fade", nil, context)
+  Assert.equal(scene:pictureState(DEFENDER).vanished, true, "the callback hides the defender picture")
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 0, "the copy fade opens at level zero")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 2, "the copy fade steps two on the first frame")
+  Assert.equal(
+    slotView(scene, 1).picture.spriteOffsetX,
+    scene:pictureState(DEFENDER).pictureXOffset,
+    "the copy shakes with the picture shake"
+  )
+  step(task, 7)
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 16, "the copy reaches black before the picture does")
+  step(task, 9)
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 16, "the copy holds black while the picture finishes")
+  Assert.equal(scene:pictureState(DEFENDER).paletteFade.finish, 0, "the picture walk back has started")
+  step(task, 1)
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 14, "the copy walks back two per tick")
+  step(task, 7)
+  Assert.equal(scene:animationSprite(1).paletteFade.intensity, 0, "the copy lands back on the authored palette")
+  step(task, 9)
+  Assert.equal(scene:pictureState(DEFENDER).vanished, false, "the frame that ends the fade-in un-hides the picture")
+  Assert.equal(slotView(scene, 1).picture.spriteOffsetX, 0, "the copy returns to its settled place")
+  Assert.equal(tickUntilComplete(task), 1, "only the destroy frame remains")
+  task:dispose()
+
+  -- Every other type pair leaves the staged copy untouched.
+  local solo = sceneWithPair()
+  stageCopies(solo, { 1 })
+  local soloTask = spawn(solo, "pokemon-picture-palette-fade")
+  step(soloTask, 3)
+  local soloSlot = solo:animationSprite(1)
+  Assert.isTrue(soloSlot == nil or soloSlot.paletteFade == nil, "a solo pair never fades the copy")
+  Assert.isNil(slotView(solo, 1).picture.spriteOffsetX, "a solo pair never shakes the copy")
+  Assert.isNil(solo:pictureState(DEFENDER).vanished, "a solo pair never hides the picture")
+  soloTask:dispose()
+end
+
 function T.palette_fade_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
   pinBystander(scene, ATTACKER)
@@ -295,17 +377,19 @@ end
 -- and starts the two-orbit BattleAnimUtil_InitCircleMotion(2, 16) ellipse plus
 -- its 32-tick 16/0 -> 0/16 blend walk. After the 32 ellipse ticks the machine
 -- waits seventeen more, starts the 0/16 -> 16/0 walk, and restores the picture
--- visibility on the frame that walk reports finished. The ellipse is a
--- script-created battler sprite copy (BattleAnimSystem_GetBattlerSprite slot
--- 0) in XLU OAM mode, which the scene does not present; the body reproduces
--- the picture vanish the callback writes and the blend registers instead.
+-- visibility on the frame that walk reports finished. The ellipse rides the
+-- script-created battler sprite copy (slot 0, XLU) around the hidden picture:
+-- the copy offset is the sin motion shifted by the eight-pixel row baseline.
 function T.picture_vanish_and_restore_hides_the_picture_and_walks_the_blend()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
+  stageCopies(scene, { 0 })
   local task = spawn(scene, "pokemon-picture-vanish-and-restore-transition")
   local hidden = scene:pictureState(ATTACKER)
   Assert.equal(hidden.vanished, true, "the callback hides the attacker picture")
   Assert.equal(hidden.pictureVisible, false, "the picture draws nothing while the copy circles")
+  Assert.equal(slotView(scene, 0).picture.oamMode, "translucent", "the circling copy is put in XLU OAM mode")
+  Assert.isFalse(slotView(scene, 0).draw, "no manager draw runs before the task's first frame")
   local opened = assert(scene:blendCoefficients())
   Assert.equal(opened.blendCoefficientA, 16, "the callback opens the battlefield blend at 16/0")
   Assert.equal(opened.blendCoefficientB, 0, "the battlefield weight starts at zero")
@@ -313,15 +397,24 @@ function T.picture_vanish_and_restore_hides_the_picture_and_walks_the_blend()
   local first = assert(scene:blendCoefficients())
   Assert.equal(first.blendCoefficientA, 15, "the first blend tick spends half of the 32-tick walk")
   Assert.equal(first.blendCoefficientB, 0, "the background weight lags one step behind")
+  local circling = slotView(scene, 0)
+  Assert.equal(circling.picture.spriteOffsetX, 12, "the first orbit step reaches twelve pixels")
+  Assert.equal(circling.picture.spriteOffsetY, 0, "and sits on the eight-pixel row baseline")
+  Assert.isTrue(circling.draw, "the running task draws the circling copy")
   step(task, 2)
   local rising = assert(scene:blendCoefficients())
   Assert.equal(rising.blendCoefficientA, 14, "the walk drops a coefficient every two ticks")
   Assert.equal(rising.blendCoefficientB, 1, "the background weight rises with it")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, 29, "the third orbit step reaches twenty-nine pixels")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, 4, "and four below the baseline")
   step(task, 31)
   local walked = assert(scene:blendCoefficients())
   Assert.equal(walked.blendCoefficientA, 0, "the thirty-second tick reaches the 0/16 pair")
   Assert.equal(walked.blendCoefficientB, 16, "the closing pair is 0/16")
   Assert.equal(scene:pictureState(ATTACKER).pictureVisible, false, "the ellipse keeps the picture hidden")
+  local orbited = slotView(scene, 0)
+  Assert.equal(orbited.picture.spriteOffsetX, -1, "the second orbit closes one pixel short of the row")
+  Assert.equal(orbited.picture.spriteOffsetY, 0, "and back on the baseline")
   step(task, 16)
   local fade = assert(scene:blendCoefficients())
   Assert.equal(fade.blendCoefficientA, 0, "the seventeen-frame delay keeps the register pair")
@@ -331,6 +424,7 @@ end
 function T.picture_vanish_and_restore_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
+  stageCopies(scene, { 0 })
   local task = spawn(scene, "pokemon-picture-vanish-and-restore-transition")
   Assert.equal(
     tickUntilComplete(task),
@@ -346,6 +440,7 @@ function T.picture_vanish_and_restore_retires_on_its_native_tick_and_restores()
   Assert.equal(scene:pictureState(ATTACKER).pictureVisible, false, "the run owns the hidden picture mid-way")
   cancelled:cancel("withdrawn")
   Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
+  Assert.isFalse(slotView(scene, 0).draw, "cancellation closes the manager draw window")
   Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned blend pair")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "cancellation never touches the other side")
   cancelled:cancel("repeated")
@@ -380,10 +475,12 @@ function T.picture_entry_offset_waddles_the_addressed_picture()
   pinBystander(scene, DEFENDER)
   local task = spawnTarget(scene, "pokemon-picture-entry-offset-transition", "attacker")
   Assert.equal(task:status(), "pending", "the waddle opens pending")
-  Assert.isNil(scene:pictureState(ATTACKER), "the callback writes only the pivot the scene cannot carry")
+  Assert.isNil(scene:pictureState(ATTACKER), "the waddle opens pending without a picture write")
   task:stepSourceTick({ tick = 1 })
   local tilt = scene:pictureState(ATTACKER)
   Assert.equal(tilt.rotationZ, 910, "the tilt frame spends the first third of the 0xAAA reach")
+  Assert.equal(tilt.pivotX, -16, "a player-side attacker rocks about the left foot pivot")
+  Assert.equal(tilt.pivotY, 50, "the waddle turns about the native 50-pixel Y pivot")
   Assert.isNil(tilt.pictureYOffset, "the tilt frame writes no position")
   task:stepSourceTick({ tick = 1 })
   local rising = scene:pictureState(ATTACKER)
@@ -413,6 +510,8 @@ function T.picture_entry_offset_waddles_the_addressed_picture()
   Assert.equal(settled.pictureYOffset, 0, "the step frame writes the authored row")
   task:stepSourceTick({ tick = 1 })
   Assert.equal(scene:pictureState(ATTACKER).rotationZ, 64626, "the second step tilts the other way")
+  Assert.equal(scene:pictureState(ATTACKER).pivotX, 16, "the second step rocks about the right foot pivot")
+  Assert.equal(scene:pictureState(ATTACKER).pivotY, 50, "the Y pivot rides every step")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the other side stays untouched")
 end
 
@@ -463,47 +562,56 @@ end
 -- drift frame holds the reach and the frame after it destroys the task.
 function T.picture_randomized_position_motion_drifts_the_picture_and_blend()
   local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
   pinBystander(scene, ATTACKER)
   local task = spawnTarget(scene, "pokemon-picture-randomized-position-motion", "target")
   local opened = assert(scene:blendCoefficients())
   Assert.equal(opened.blendCoefficientA, 26, "the callback opens the masked blend at 26")
   Assert.equal(opened.blendCoefficientB, 5, "the battlefield weight starts at 5")
   Assert.isNil(scene:pictureState(DEFENDER), "the callback itself writes no picture attribute")
+  Assert.equal(slotView(scene, 0).picture.oamMode, "translucent", "the drifting copy is put in XLU OAM mode")
   task:stepSourceTick({ tick = 1 })
-  local first = scene:pictureState(DEFENDER)
-  Assert.equal(first.pictureXOffset, 1, "the enemy-side defender drifts one pixel toward the field")
-  Assert.equal(first.pictureYOffset, -1, "the same sign raises the defender picture")
+  Assert.isNil(scene:pictureState(DEFENDER), "the drift never writes the defender picture")
+  local first = slotView(scene, 0)
+  Assert.equal(first.picture.spriteOffsetX, 1, "the enemy-side defender copy drifts one pixel toward the field")
+  Assert.equal(first.picture.spriteOffsetY, -1, "the same sign raises the defender copy")
+  Assert.isTrue(first.draw, "the first tick opens the battler sprite draw window")
   local blend = assert(scene:blendCoefficients())
   Assert.equal(blend.blendCoefficientA, 28, "the coefficient walk spends three of its thirty-one levels")
   Assert.equal(blend.blendCoefficientB, 2, "the battlefield weight rises with it")
   step(task, 1)
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 2, "the drift spends one pixel per tick")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, 2, "the drift spends one pixel per tick")
   Assert.equal(scene:blendCoefficients().blendCoefficientA, 26, "the walk keeps truncating two levels per tick")
   step(task, 13)
   local walked = assert(scene:blendCoefficients())
   Assert.equal(walked.blendCoefficientA, 0, "the fifteenth frame reaches a zero sprite weight")
   Assert.equal(walked.blendCoefficientB, 30, "the truncated walk closes on 30")
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, -15, "the drift is still climbing")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, -15, "the drift is still climbing")
   step(task, 1)
   local closed = assert(scene:blendCoefficients())
   Assert.equal(closed.blendCoefficientA, 0, "the walk's closing frame writes nothing")
   Assert.equal(closed.blendCoefficientB, 30, "the pair keeps its last value")
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, -16, "the drift outlives the fade")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, -16, "the drift outlives the fade")
   step(task, 4)
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 20, "the drift reaches twenty pixels")
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, -20, "both axes walk the same reach")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, 20, "the drift reaches twenty pixels")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, -20, "both axes walk the same reach")
   step(task, 1)
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, 20, "the exhausted frame holds the reach")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, 20, "the exhausted frame holds the reach")
   Assert.equal(task:status(), "running", "the destroy frame is still ahead")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the other side stays untouched")
 end
 
 function T.picture_randomized_position_motion_retires_on_its_native_tick_and_restores()
   local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
   pinBystander(scene, ATTACKER)
   local task = spawnTarget(scene, "pokemon-picture-randomized-position-motion", "target")
   Assert.equal(tickUntilComplete(task), 22, "twenty drift ticks, the retired frame, and the destroy frame take 22")
   Assert.isNil(scene:pictureState(DEFENDER), "completion restores the defender picture")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, 20, "the copy keeps its drifted column after the task ends")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, -20, "and its drifted row")
   Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend pair")
   Assert.isTrue(scene:pictureState(ATTACKER).pictureVisible == true, "the bystander overlay survives completion")
 
@@ -520,11 +628,14 @@ end
 
 function T.picture_randomized_position_motion_mirrors_the_addressed_side()
   local scene = sceneWithPair()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  scene:setBattlerSpriteSlot(OWNER_KEY, 0, DEFENDER, false)
   local context = occurrenceContext(0)
   local task = spawnTarget(scene, "pokemon-picture-randomized-position-motion", "target", context)
   task:stepSourceTick({ tick = 1 })
-  Assert.equal(scene:pictureState(DEFENDER).pictureXOffset, -1, "a player-side defender drifts the other way")
-  Assert.equal(scene:pictureState(DEFENDER).pictureYOffset, 1, "and the other vertical way")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetX, -1, "a player-side defender copy drifts the other way")
+  Assert.equal(slotView(scene, 0).picture.spriteOffsetY, 1, "and the other vertical way")
+  Assert.isNil(scene:pictureState(DEFENDER), "the defender picture stays put")
 end
 
 -- BattleAnimFunc_SlideOutAndTransform (battle_anim_move_effects.c,
@@ -541,13 +652,15 @@ end
 function T.picture_selected_pair_transition_slides_the_picture_across()
   local scene = sceneWithPair()
   pinBystander(scene, DEFENDER)
+  scene:applyPictureState(ATTACKER, { portraitSelector = "LEAD/0/male/plain/back" })
   local task = spawn(scene, "pokemon-picture-selected-pair-transition", { pictureSets = { "active-battler" } })
-  Assert.isNil(scene:pictureState(ATTACKER), "the callback itself writes no picture attribute")
+  Assert.isNil(scene:pictureState(ATTACKER).pictureXOffset, "the callback itself writes no picture attribute")
   task:stepSourceTick({ tick = 1 })
   local parked = scene:pictureState(ATTACKER)
   Assert.equal(parked.pictureXOffset, 18, "the first leg walks from the authored column toward the near edge")
   Assert.equal(parked.pictureYOffset, 0, "the first leg holds the presented row")
   Assert.equal(parked.shadowAdjustY, true, "the leg start requests a shadow Y adjust")
+  Assert.equal(parked.zOffset, 522, "the near leg lifts the picture to the front depth")
   step(task, 14)
   Assert.equal(
     scene:pictureState(ATTACKER).pictureXOffset,
@@ -555,12 +668,15 @@ function T.picture_selected_pair_transition_slides_the_picture_across()
     "the first leg reaches one pixel short of the near edge column 335"
   )
   step(task, 1)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 270, "the exhausted frame holds the near-edge pose")
+  local exhausted = scene:pictureState(ATTACKER)
+  Assert.equal(exhausted.pictureXOffset, 270, "the exhausted frame holds the near-edge pose")
+  Assert.equal(exhausted.portraitSelector, "LEAD/0/male/plain/front", "the exhausted frame turns the picture to the opposite facing")
   task:stepSourceTick({ tick = 1 })
   local crossing = scene:pictureState(ATTACKER)
-  Assert.equal(crossing.pictureXOffset, 243, "the crossing leg walks from the near edge toward the far edge")
+  Assert.equal(crossing.pictureXOffset, 242, "the crossing leg walks from the reached near edge toward the far edge")
   Assert.equal(crossing.pictureYOffset, -64, "the crossing leg sits on the opposite battler's row")
   Assert.equal(crossing.shadowAdjustY, true, "the crossing leg requests a shadow Y adjust")
+  Assert.equal(crossing.zOffset, -138, "the crossing leg drops the picture behind the far battler")
   step(task, 14)
   Assert.equal(
     scene:pictureState(ATTACKER).pictureXOffset,
@@ -568,11 +684,14 @@ function T.picture_selected_pair_transition_slides_the_picture_across()
     "the crossing leg lands one pixel past the far edge column -80"
   )
   step(task, 1)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -145, "the exhausted frame holds the crossing pose")
+  local crossed = scene:pictureState(ATTACKER)
+  Assert.equal(crossed.pictureXOffset, -145, "the exhausted frame holds the crossing pose")
+  Assert.equal(crossed.portraitSelector, "LEAD/0/male/plain/back", "the crossing exhausted frame restores the authored facing")
   task:stepSourceTick({ tick = 1 })
   local returning = scene:pictureState(ATTACKER)
-  Assert.equal(returning.pictureXOffset, -135, "the return leg walks back toward the attacker column")
+  Assert.equal(returning.pictureXOffset, -136, "the return leg walks back toward the attacker column")
   Assert.equal(returning.pictureYOffset, 0, "the return leg is back on the presented row")
+  Assert.equal(returning.zOffset, 0, "the return leg restores the authored depth")
   Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the other side stays untouched")
 end
 
@@ -604,8 +723,9 @@ function T.picture_selected_pair_transition_mirrors_the_enemy_attacker()
     spawn(scene, "pokemon-picture-selected-pair-transition", { pictureSets = { "opposing-battler" } }, context)
   step(task, 17)
   local pose = scene:pictureState(DEFENDER)
-  Assert.equal(pose.pictureXOffset, -117, "an enemy attacker crosses the other way from the far edge")
+  Assert.equal(pose.pictureXOffset, -118, "an enemy attacker crosses the other way from the reached far edge")
   Assert.equal(pose.pictureYOffset, 64, "and onto the player row below")
+  Assert.equal(pose.zOffset, 522, "the enemy crossing leg lifts the picture in front of the player battler")
 end
 
 -- The defender-pair set slides the defender's partner picture in
@@ -689,6 +809,20 @@ function T.silhouette_battlefield_fade_steps_four_coefficients_per_frame()
   Assert.deepEqual(amounts, { 0, 4, 8, 12, 16, 16 }, "the background fade reaches white at four coefficients per frame")
   local picture = scene:pictureState(ATTACKER)
   Assert.equal(picture.paletteFade.intensity, 5, "the picture fade walks one coefficient per frame behind it")
+  step(task, 19)
+  Assert.equal(
+    scene:pictureState(ATTACKER).paletteFade.intensity,
+    16,
+    "the return fade opens at full level on its first tick"
+  )
+  step(task, 16)
+  Assert.equal(scene:pictureState(ATTACKER).paletteFade.intensity, 0, "the return fade reaches zero")
+  Assert.equal(task:status(), "running", "the zero level holds one extra tick")
+  step(task, 1)
+  Assert.equal(scene:pictureState(ATTACKER).paletteFade.intensity, 0, "the held zero level repeats")
+  Assert.equal(task:status(), "running", "the cycle still runs on its last written tick")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the silhouette cycle retires on tick 43")
 end
 
 -- BattleAnimFunc_AttackerGrowFlashRed (battle_anim_move_effects.c,
@@ -727,6 +861,124 @@ function T.grow_flash_red_grows_flashes_and_settles()
   Assert.equal(settled.affineWidth, 256, "the reset restores the authored scale")
   Assert.equal(settled.affineHeight, 256)
   Assert.equal(settled.pictureXOffset, 2, "the accumulated shake X stays in the picture")
+end
+
+-- BattleAnimTask_BattlerPaletteFade (battle_anim_funcs.c): the task fades
+-- 0 to its strength, holds its delay, fades back, and repeats, with the
+-- palette manager blending one step per framesPer+1 draws. One count at
+-- strength 10 shows 0..10, holds 10 while the restore starts, and walks
+-- back to 0 before the destroy frame.
+local function repeatedFadeParameters(overrides)
+  local parameters = {
+    pictureTarget = "attacker",
+    framesPerStep = 0,
+    repeatCount = 1,
+    targetColor = 0x7FFF,
+    fadeExtent = 10,
+    pauseTicks = 0,
+  }
+  for field, value in pairs(overrides or {}) do
+    parameters[field] = value
+  end
+  return parameters
+end
+
+local function fadeIntensities(scene, activation, task, limit)
+  local seen = {}
+  for _ = 1, limit do
+    task:stepSourceTick({ tick = 1 })
+    local state = scene:pictureState(activation)
+    seen[#seen + 1] = state ~= nil and state.paletteFade ~= nil and state.paletteFade.intensity or 0
+    if task:status() == "complete" then
+      break
+    end
+  end
+  return seen
+end
+
+function T.repeated_palette_fade_walks_the_native_cycle_once()
+  local scene = sceneWithPair()
+  local task = spawn(scene, "pokemon-picture-repeated-palette-fade", repeatedFadeParameters())
+  local seen = fadeIntensities(scene, ATTACKER, task, 40)
+  Assert.equal(task:status(), "complete", "one cycle retires on its destroy frame")
+  Assert.equal(#seen, 25, "one cycle takes twenty-five ticks")
+  Assert.deepEqual(
+    seen,
+    { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0 },
+    "the fade rises to its strength, holds through the restore start, and returns to zero"
+  )
+  task:dispose()
+end
+
+function T.repeated_palette_fade_repeats_and_honours_its_delay_and_step_delay()
+  local twiceScene = sceneWithPair()
+  local twice = spawn(twiceScene, "pokemon-picture-repeated-palette-fade", repeatedFadeParameters({ repeatCount = 2 }))
+  Assert.equal(tickUntilComplete(twice), 49, "two cycles retire on the forty-ninth tick")
+  twice:dispose()
+  local delayedScene = sceneWithPair()
+  local delayed = spawn(
+    delayedScene,
+    "pokemon-picture-repeated-palette-fade",
+    repeatedFadeParameters({ fadeExtent = 16, pauseTicks = 60 })
+  )
+  Assert.equal(tickUntilComplete(delayed), 97, "a sixty-tick hold retires on the ninety-seventh tick")
+  delayed:dispose()
+  local slowScene = sceneWithPair()
+  local slow = spawn(
+    slowScene,
+    "pokemon-picture-repeated-palette-fade",
+    repeatedFadeParameters({ fadeExtent = 12, framesPerStep = 1 })
+  )
+  Assert.equal(tickUntilComplete(slow), 53, "a one-frame step delay retires on the fifty-third tick")
+  slow:dispose()
+end
+
+function T.repeated_palette_fade_partner_roles_create_no_task_in_singles()
+  local scene = sceneWithPair()
+  pinBystander(scene, ATTACKER)
+  pinBystander(scene, DEFENDER)
+  local attackerPartner = spawn(
+    scene,
+    "pokemon-picture-repeated-palette-fade",
+    repeatedFadeParameters({ pictureTarget = "attacker-related-position-when-paired" })
+  )
+  attackerPartner:stepSourceTick({ tick = 1 })
+  Assert.equal(attackerPartner:status(), "complete", "the missing attacker partner retires without a fade")
+  Assert.isNil(scene:pictureState(ATTACKER).paletteFade, "the attacker is not faded for its missing partner")
+  attackerPartner:dispose()
+  local defenderPartner = spawn(
+    scene,
+    "pokemon-picture-repeated-palette-fade",
+    repeatedFadeParameters({ pictureTarget = "target-related-position-when-paired" })
+  )
+  defenderPartner:stepSourceTick({ tick = 1 })
+  Assert.equal(defenderPartner:status(), "complete", "the missing defender partner retires without a fade")
+  Assert.isNil(scene:pictureState(DEFENDER).paletteFade, "the defender is not faded for its missing partner")
+  defenderPartner:dispose()
+end
+
+function T.repeated_palette_fade_partner_roles_fade_the_partner_in_doubles()
+  local scene = sceneWithPair()
+  scene:observe({ { combatant = 2, activation = 2, visible = true } })
+  local context = occurrenceContext()
+  context.topology.attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+  }
+  local task = spawn(
+    scene,
+    "pokemon-picture-repeated-palette-fade",
+    repeatedFadeParameters({ pictureTarget = "attacker-related-position-when-paired" }),
+    context
+  )
+  task:stepSourceTick({ tick = 1 })
+  local partner = scene:pictureState({ combatant = 2, activation = 2 })
+  Assert.notNil(partner, "the partner picture carries the fade in doubles")
+  Assert.equal(partner.paletteFade.targetColor, 0x7FFF, "the partner fade keeps its target color")
+  Assert.isNil(scene:pictureState(ATTACKER), "the base attacker stays unfaded")
+  task:dispose()
 end
 
 return { tests = T }

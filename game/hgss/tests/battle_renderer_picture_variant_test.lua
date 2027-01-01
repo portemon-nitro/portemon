@@ -373,6 +373,12 @@ function T.effect_layer_copy_draws_on_bg2_until_its_clear()
   Assert.isNil(cleared.planes.transition, "the clear blanks the effect layer")
   Assert.notNil(cleared.planes.battlefield, "the clear never touches the battlefield layer")
   Assert.equal(#blank, 0, "the cleared copy draws nothing")
+
+  local staged, battlefieldDraws = drawnWith({ source = "battlefield", cleared = false })
+  Assert.notNil(staged.planes.transition, "a battlefield-bound BG2 paints the effect layer")
+  Assert.notNil(staged.planes.battlefield, "the battlefield keeps its own layer")
+  Assert.equal(staged.planes.transition.draw, staged.planes.battlefield.draw, "BG2 replays the battlefield plane")
+  Assert.equal(#battlefieldDraws, 0, "a battlefield-bound BG2 draws no battler copy")
 end
 
 -- A bound BG2 layer whose source left the live sides (withdrawn or
@@ -530,20 +536,96 @@ function T.opposite_facing_layout_mirrors_the_attacker_picture()
   Assert.deepEqual(uPair(plain), before, "the restore returns the base sampling")
 end
 
-function T.other_layout_modes_reload_the_same_facing_mon()
-  -- Native ChangeBattlerPic falls through to the same-facing load for
-  -- any mode outside 2 and 3; only mode 3 mirrors.
-  local frozenFrames = { portraitCell("frozen-frame-0"), portraitCell("frozen-frame-1") }
-  local view = snapshot({ battler({ activation = 1, layoutMode = 7 }), foeBattler() }, {})
-  local graphics = drawnDetail(view, { frozenFrames = frozenFrames })
-  local picture = picturesOf(graphics.pictureItems, "frozen-frame-0")[1]
-  Assert.notNil(picture, "an out-of-range mode still submits the base picture")
-  Assert.equal(picture.vertices[1].u, 0, "an out-of-range mode keeps the base sampling")
-  Assert.equal(picture.vertices[2].u, 1, "an out-of-range mode keeps the base sampling")
-  view.battlers[1].layoutMode = 2
-  local doll = drawnDetail(view, { frozenFrames = frozenFrames })
-  local same = picturesOf(doll.pictureItems, "frozen-frame-0")[1]
-  Assert.notNil(same, "the substitute mode without a substitute flag keeps the base picture")
+-- The substitute layout and the steady substitute flag both draw the
+-- side's doll portrait in place of the mon: the player doll is the
+-- back-facing member and the enemy doll the front-facing one, each
+-- at the published picture height for the doll.
+function T.substitute_layout_and_flag_draw_the_doll()
+  local playerView = snapshot({ battler({ activation = 1 }), foeBattler() }, {})
+  playerView.battlers[1].layoutMode = 2
+  playerView.battlers[1].sourceHeight = 12
+  local playerGraphics = drawnDetail(playerView, {})
+  local playerDoll = picturesOf(playerGraphics.pictureItems, "mon:SUBSTITUTE/f0/male/plain/back")
+  Assert.equal(#playerDoll, 1, "the player layout draws the back doll portrait")
+  Assert.equal(playerDoll[1].centerY, 112 + 12, "the player doll sits at the slot base plus its height")
+  Assert.equal(
+    #picturesOf(playerGraphics.pictureItems, "mon:" .. FROZEN_SELECTOR),
+    0,
+    "the player layout hides the mon portrait"
+  )
+
+  local foe = foeBattler()
+  foe.substitute = true
+  foe.sourceHeight = 20
+  local foeGraphics = drawnDetail(snapshot({ battler({ activation = 1 }), foe }, {}), {})
+  local foeDoll = picturesOf(foeGraphics.pictureItems, "mon:SUBSTITUTE/f0/male/plain")
+  Assert.equal(#foeDoll, 1, "a substituted foe draws the front doll portrait")
+  Assert.equal(foeDoll[1].centerY, 50 + 20, "the enemy doll sits at the slot base plus its height")
+  Assert.equal(
+    #picturesOf(foeGraphics.pictureItems, "mon:FOE/0/male/plain/front"),
+    0,
+    "a substituted foe hides the mon portrait"
+  )
+end
+
+function T.other_portrait_selector_reloads_the_same_facing_mon()
+  -- The picture reload behind the other-mon layout writes the donor
+  -- portrait selector in the attacker's own facing: the attacker
+  -- picture samples that portrait unmirrored.
+  local view = snapshot({ battler({ activation = 1, portraitSelector = OTHER_SELECTOR }), foeBattler() }, {})
+  local graphics = drawnDetail(view, {})
+  local picture = picturesOf(graphics.pictureItems, "mon:" .. OTHER_SELECTOR)[1]
+  Assert.notNil(picture, "the reloaded picture submits the donor portrait")
+  Assert.equal(picture.vertices[1].u, 0, "the same-facing reload keeps the base sampling")
+  Assert.equal(picture.vertices[2].u, 1, "the same-facing reload keeps the base sampling")
+end
+
+-- A live (unbound) copy of an enemy rides the live picture exactly:
+-- the settled center already carries the one shadow-height lift, so
+-- the clone keeps no second lift of its own. Row Y 50 with source
+-- height 10 and shadow height 4 puts both top edges at 16.
+function T.live_copy_of_an_enemy_shares_the_live_picture_top_edge()
+  local foe = foeBattler()
+  foe.sourceHeight = 10
+  foe.shadowHeight = 4
+  local copy = {
+    picture = {
+      spriteSlot = 0,
+      battlerActivation = { combatant = 2, activation = 2 },
+      follow = false,
+    },
+  }
+  local graphics = drawnDetail(snapshot({ battler({ activation = 1 }), foe }, { copy }), {})
+  local draws = copyDrawsOf(graphics, "mon:FOE/0/male/plain/front")
+  Assert.equal(#draws, 1, "the live enemy copy draws once")
+  Assert.equal(draws[1].y, 50 + 10 - 4 - 40, "the live copy top edge matches the live picture top edge")
+end
+
+-- A per-copy native scale widens the drawn copy rectangle about its
+-- center: the frozen portrait keeps its pixels, only the copy quad
+-- grows (512/256 horizontally) and shrinks (128/256 vertically).
+function T.scaled_copy_draws_at_its_native_scale()
+  local foe = foeBattler()
+  local copy = {
+    picture = {
+      spriteSlot = 0,
+      battlerActivation = { combatant = 2, activation = 2 },
+      follow = false,
+      spriteScaleX = 512,
+      spriteScaleY = 128,
+    },
+  }
+  local opts = {}
+  drawnDetail(snapshot({ battler({ activation = 1 }), foe }, { copy }), opts)
+  local fragment = nil
+  for _, candidate in ipairs(opts.objects or {}) do
+    if candidate.art ~= nil and candidate.art.handle == "mon:FOE/0/male/plain/front" then
+      fragment = candidate
+    end
+  end
+  Assert.notNil(fragment, "the scaled copy submits an OBJ fragment")
+  Assert.equal(fragment.width, 160, "the copy quad doubles at native scale 512")
+  Assert.equal(fragment.height, 40, "the copy quad halves at native scale 128")
 end
 
 function T.weather_form_mosaic_is_attached_to_the_selected_picture()
@@ -586,6 +668,46 @@ function T.palette_faded_copies_keep_their_obj_layer()
     end
   end
   Assert.isTrue(faded, "the copy draw applies the source palette blend")
+end
+
+function T.script_created_sprite_rides_the_obj_layer_at_its_priority()
+  -- A picture carrying an OAM priority (a script-created sprite band)
+  -- submits as an OBJ fragment at that priority instead of a depth
+  -- tested picture primitive, even while rotated a quarter turn.
+  local effect = {
+    picture = {
+      assetKey = "probe/sprite",
+      selector = "probe/sprite-1/cell-0/band-0/obj-1",
+      centerX = 80,
+      centerY = 60,
+      zCenter = 0,
+      width = 16,
+      height = 8,
+      alpha = 1,
+      rotationZ = 0x4000,
+      paletteOffset = 16,
+      scaleX = 1,
+      scaleY = 1,
+      oamPriority = 3,
+      oamMode = "translucent",
+    },
+  }
+  local opts = {}
+  drawnDetail(snapshot({ battler({ activation = 1 }), foeBattler() }, { effect }), opts)
+  local fragment = nil
+  for _, candidate in ipairs(opts.objects or {}) do
+    if candidate.art ~= nil and candidate.art.handle == "probe/sprite" then
+      fragment = candidate
+    end
+  end
+  Assert.notNil(fragment, "the script-created sprite submits an OBJ fragment")
+  Assert.equal(fragment.objPriority, 3, "the fragment keeps the authored OAM priority")
+  Assert.equal(fragment.oamMode, "translucent", "the fragment keeps its translucent mode")
+  Assert.equal(fragment.centerX, 80, "the rotated band turns about its own center")
+  Assert.isTrue(fragment.rotation ~= 0, "the quarter-turn rotation reaches the fragment draw")
+  for _, primitive in ipairs(opts.pictureItems or {}) do
+    Assert.isTrue(primitive.kind ~= "effect", "no effect primitive reaches the 3D picture pass")
+  end
 end
 
 function T.sprite_copies_order_by_native_draw_priority_on_their_oam_layer()

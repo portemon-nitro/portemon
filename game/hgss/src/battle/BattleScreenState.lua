@@ -608,10 +608,12 @@ local function nativeVoicePlay(screen, name, extra)
       screen._nativeVoiceArmed[name] = nil
       return name
     end
+    -- Animation cries always name the default forme: the source cry
+    -- entry discards its form argument for the base-form cry.
     handle = screen._battleAudio:playCry({
       species = screen:_crySpecies(battler),
       speciesKey = battler.species,
-      form = battler.form,
+      form = 0,
       pattern = extra.pattern,
       pan = extra.pan,
       volume = extra.volume,
@@ -1944,7 +1946,13 @@ local function enrichScene(self, battlers)
         end
       end
       if type(battler.portraitSelector) == "string" then
-        local pictureAttributes = BattleScene.pictureAttributes(self._manifest, battler.portraitSelector)
+        -- A substituted battler's published height, shadow, and cell
+        -- pose are the doll's, not the hidden mon's.
+        local effectiveSelector = battler.portraitSelector
+        if battler.substitute == true and battler.formChangePicture ~= true then
+          effectiveSelector = MonCache.substituteDollSelector(battler.side == 1)
+        end
+        local pictureAttributes = BattleScene.pictureAttributes(self._manifest, effectiveSelector)
         if pictureAttributes ~= nil then
           battler.sourceHeight = pictureAttributes.height
           -- BattleControllerOpponent_CreatePokepic gives opponent pictures
@@ -5405,11 +5413,26 @@ local function eventTimePortraitSelectors(events)
   if type(events) ~= "table" then
     return selectors
   end
-  local function add(appearance)
-    local selector = type(appearance) == "table" and appearance.portraitSelector or nil
+  local function addOne(selector)
     if type(selector) == "string" and selector ~= "" and not seen[selector] then
       seen[selector] = true
       selectors[#selectors + 1] = selector
+    end
+  end
+  local function add(appearance)
+    local selector = type(appearance) == "table" and appearance.portraitSelector or nil
+    addOne(selector)
+    -- The other-mon picture layout reloads a battler portrait in the
+    -- opposite facing, so event-time portraits demand both facings:
+    -- front selectors carry no suffix, back selectors end in /back.
+    if type(selector) == "string" and selector ~= "" then
+      if selector:sub(-5) == "/back" then
+        addOne(selector:sub(1, -6))
+      elseif selector:sub(-6) == "/front" then
+        addOne(selector:sub(1, -7) .. "/back")
+      else
+        addOne(selector .. "/back")
+      end
     end
   end
   for _, event in ipairs(events) do
@@ -5579,7 +5602,7 @@ local function selectorsOf(view)
     end
     return selector
   end
-  local function add(record, activeOnly)
+  local function add(record, activeOnly, ownSide)
     if type(record) ~= "table" then
       return
     end
@@ -5594,15 +5617,24 @@ local function selectorsOf(view)
         selectors[#selectors + 1] = key
       end
     end
+    if record.substitute == true then
+      -- View records group by side; a record side, when carried,
+      -- agrees with its group.
+      local dollKey = MonCache.substituteDollSelector(record.side ~= nil and record.side == 1 or ownSide == true)
+      if not seen[dollKey] then
+        seen[dollKey] = true
+        selectors[#selectors + 1] = dollKey
+      end
+    end
   end
   if type(view.own) == "table" then
     for _, record in ipairs(view.own) do
-      add(record, true)
+      add(record, true, true)
     end
   end
   if type(view.foes) == "table" then
     for _, record in ipairs(view.foes) do
-      add(record, false)
+      add(record, false, false)
     end
   end
   table.sort(selectors)

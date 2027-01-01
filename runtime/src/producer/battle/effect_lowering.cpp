@@ -853,33 +853,82 @@ namespace {
     return Result<std::monostate>::success();
 }
 
+// The flagged palette cycle for one background id, resolved to
+// decoded steps (offsets, durations, sixteen colors each) through
+// the source resolver; attached only when the switch flags carry
+// the cycle-start bit.
+[[nodiscard]] Result<std::monostate> append_background_palette_cycle(LoweringState& state,
+                                                                     std::uint32_t background_id,
+                                                                     std::uint32_t flags,
+                                                                     std::int64_t error_offset) {
+    if ((flags & 0x80U) == 0U)
+        return Result<std::monostate>::success();
+    Resolution resolved = state.resolver("battle-background-palette-cycle", {background_id});
+    const Literal* cycle = resolved.resolved ? lit_get(resolved.value, "paletteCycle") : nullptr;
+    if (cycle == nullptr || !lit_is_table(*cycle))
+        return Result<std::monostate>::failure(decode_error(
+            state.dispatch_start, "battle background palette cycle is unresolved", error_offset));
+    state.dispatch_fields.emplace_back("paletteCycle", *cycle);
+    return Result<std::monostate>::success();
+}
+
 [[nodiscard]] Result<std::monostate> lower_op_86(LoweringState& state) {
     auto first = state.word(state.dispatch_offset);
     auto packed_task = state.word(state.dispatch_offset + 4);
     auto packed_update = state.word(state.dispatch_offset + 8);
     if (!first || !packed_task || !packed_update)
         return Result<std::monostate>::failure(invalid("visual update operands are truncated"));
-    const auto task_kind = resolve_task_kind(
-        state.effect_sources, static_cast<std::int64_t>(packed_task.value() % 65536U));
-    if (!task_kind)
+    // SwitchBackgroundWithFadeWait: the same background switch as
+    // opcode 16 (func is the low half of the packed word, effect
+    // flags its high half), plus a fade-wait adjustment word whose
+    // low s16 kind picks which waits the signed high-half amount
+    // moves (1-2 switch wait, 3-4 restore wait, 5-6 both).
+    const std::uint32_t func = packed_task.value() % 65536U;
+    const std::uint32_t flags = packed_task.value() / 65536U;
+    const std::int32_t adjust_kind = signed16_of(packed_update.value() % 65536U);
+    const std::int64_t amount = signed16_of(packed_update.value() / 65536U);
+    if (func > 5U || adjust_kind < 0 || adjust_kind > 6)
         return Result<std::monostate>::failure(decode_error(state.dispatch_start,
-                                                            "invalid visual update task selector",
+                                                            "invalid background switch selector",
                                                             state.dispatch_offset + 12));
-    // Native packing: kind is the low s16 of packedUpdate and the
-    // signed amount is its high half.
-    const auto update_kind =
-        resolve_update_kind(state.effect_sources,
-                            static_cast<std::int64_t>(signed16_of(packed_update.value() % 65536U)));
-    if (!update_kind)
-        return Result<std::monostate>::failure(decode_error(
-            state.dispatch_start, "invalid visual axis adjustment", state.dispatch_offset + 12));
-    state.dispatch_fields = {
-        {"op", str("update-battle-visual")},
-        {"taskKind", str(*task_kind)},
-        {"updateKind", str(*update_kind)},
-        {"values", literal_array({num(first.value()), num(packed_task.value() / 65536U),
-                                  num_signed(signed16_of(packed_update.value() / 65536U))})}};
-    {
+    std::int64_t switch_wait = 0;
+    std::int64_t restore_wait = 0;
+    switch (adjust_kind) {
+    case 1:
+        switch_wait += amount;
+        break;
+    case 2:
+        switch_wait -= amount;
+        break;
+    case 3:
+        restore_wait += amount;
+        break;
+    case 4:
+        restore_wait -= amount;
+        break;
+    case 5:
+        switch_wait += amount;
+        restore_wait += amount;
+        break;
+    case 6:
+        switch_wait -= amount;
+        restore_wait -= amount;
+        break;
+    default:
+        break;
+    }
+    const auto wrap_wait = [](std::int64_t value) {
+        return ((value + 128) % 256 + 256) % 256 - 128;
+    };
+    const std::string task_kind =
+        func <= 2U ? "battle-background-resource-load" : "battle-presentation-resource-cleanup";
+    state.dispatch_fields = {{"op", str("start-visual-task")},
+                             {"taskKind", str(task_kind)},
+                             {"switchFunc", num(func)},
+                             {"switchFadeWait", num_signed(wrap_wait(switch_wait))},
+                             {"restoreFadeWait", num_signed(wrap_wait(restore_wait))},
+                             {"values", words_array({first.value(), flags})}};
+    if (task_kind == "battle-background-resource-load") {
         auto resource_keys =
             background_resource_keys(state, state.dispatch_label, state.dispatch_start,
                                      first.value(), state.dispatch_offset + 12);
@@ -889,6 +938,10 @@ namespace {
         state.dispatch_fields.emplace_back("runtimeSelection",
                                            str("battle-background-screen-selection"));
     }
+    auto cycle =
+        append_background_palette_cycle(state, first.value(), flags, state.dispatch_offset + 12);
+    if (!cycle)
+        return Result<std::monostate>::failure(cycle.error());
     state.dispatch_offset = state.dispatch_offset + 12;
     return Result<std::monostate>::success();
 }
@@ -989,9 +1042,12 @@ namespace {
     if (!action || !packed)
         return Result<std::monostate>::failure(invalid("visual task operands are truncated"));
     // SwitchBackground (16) always loads the background and
-    // RestoreBackground (18) always cleans up; the low word only
-    // picks the transition func (0-5, or low+3 for restore).
+    // RestoreBackground (18) always cleans up; the low word picks
+    // the transition func (0-5 for opcode 16, low word plus 3 for
+    // restore), the high half carries the effect flags.
     const std::uint32_t source_selector = packed.value() % 65536U;
+    const std::uint32_t func =
+        state.dispatch_opcode == 16U ? source_selector : source_selector + 3U;
     const std::string task_kind = state.dispatch_opcode == 16U
                                       ? "battle-background-resource-load"
                                       : "battle-presentation-resource-cleanup";
@@ -1001,6 +1057,7 @@ namespace {
             state.dispatch_start, "invalid visual task selector", state.dispatch_offset + 8));
     state.dispatch_fields = {{"op", str("start-visual-task")},
                              {"taskKind", str(task_kind)},
+                             {"switchFunc", num(func)},
                              {"values", words_array({action.value(), packed.value() / 65536U})}};
     if (task_kind == "battle-background-resource-load") {
         auto resource_keys =
@@ -1012,6 +1069,10 @@ namespace {
         state.dispatch_fields.emplace_back("runtimeSelection",
                                            str("battle-background-screen-selection"));
     }
+    auto cycle = append_background_palette_cycle(state, action.value(), packed.value() / 65536U,
+                                                 state.dispatch_offset + 8);
+    if (!cycle)
+        return Result<std::monostate>::failure(cycle.error());
     state.dispatch_offset = state.dispatch_offset + 8;
     return Result<std::monostate>::success();
 }
@@ -1073,8 +1134,11 @@ namespace {
             return Result<std::monostate>::failure(invalid("visual task operands are truncated"));
         background_ids.push_back(background_id.value());
     }
+    // SwitchBackgroundBySide leaves the switch func at its zeroed
+    // default (BlendIn) with no effect flags.
     state.dispatch_fields = {{"op", str("start-visual-task")},
                              {"taskKind", str("battle-background-resource-load")},
+                             {"switchFunc", num(0U)},
                              {"values", words_array(background_ids)}};
     std::vector<std::pair<std::string, Literal>> sets;
     for (const auto& [side, background_id] :
@@ -1941,7 +2005,7 @@ lower_semantic_callback(LoweringState& state, const Resolution& resolved,
         if (owned_targets != state.targets_by_instruction.end())
             for (const BranchRef& branch : owned_targets->second)
                 branch_targets.push_back(branch.offset);
-        if (!branch_targets.empty()) {
+        if (!branch_targets.empty() && state.dispatch_opcode != 1U) {
             const std::int64_t current_offset = *offset;
             for (const std::int64_t branch_offset : branch_targets)
                 if (branch_offset < state.dispatch_stream_size &&

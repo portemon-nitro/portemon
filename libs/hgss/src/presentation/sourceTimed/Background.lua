@@ -68,9 +68,12 @@ local function battlerType(context, combatant, kind)
 end
 
 -- BattleAnimFunc_WaveDefenderOnBg (battle_anim_effects.c): the callback
--- writes the effect-over-battlefield register pair and starts the twenty-four
--- tick coefficient walk; the blend machine then holds until its down counter
--- drops below zero before starting the mirrored walk.
+-- blends the effect layer over the battlefield (0/16 opening pair), puts
+-- the battler sprite copy in front of the 3D layer for the drawn battler
+-- types or raises the effect layer for the rest, waves the effect layer
+-- (step 910, amplitude 5.0 pixels, speed 100), and starts the
+-- twenty-four tick coefficient walk; the blend machine then holds until
+-- its down counter drops below zero before starting the mirrored walk.
 local DEFENDER_BLEND_IN_START_A = 0
 local DEFENDER_BLEND_IN_END_A = 8
 local DEFENDER_BLEND_IN_START_B = 16
@@ -81,6 +84,8 @@ local DEFENDER_BLEND_OUT_START_B = 8
 local DEFENDER_BLEND_OUT_END_B = 16
 local DEFENDER_BLEND_TICKS = 24
 local DEFENDER_HOLD_TICKS = 32
+-- BattleAnimSystem_GetBasePriority.
+local BASE_BG_PRIORITY = 1
 
 -- The callback draws its battler sprite copy only for these two native
 -- battler types (BATTLER_TYPE_PLAYER_SIDE_SLOT_1 and
@@ -94,6 +99,8 @@ local DEFENDER_DRAWN_TYPES = {
 ---@class SourceTimedDefenderWave
 ---@field _activation table<string, unknown> defender picture the wave owns
 ---@field _hidesPicture boolean the callback drew the sprite copy the hide state reads
+---@field _first integer first buffer row the wave drives
+---@field _last integer last buffer row the wave drives
 ---@field _taskState string current native task state
 ---@field _blendState string current native blend state
 ---@field _ramp SourceTimedLinearMotion? coefficient pair under advancement
@@ -113,13 +120,10 @@ end
 -- effect layer, hides the pokepic when the battler sprite copy is drawn,
 -- cross-fades the effect layer over the battlefield for twenty-four ticks,
 -- holds, fades back, and destroys its task on the frame after the reverse
--- walk reports done. The scene presents the pokepic and the shared
--- coefficient registers only, so the scanline wave over the effect BG layer
--- (rows from the picture top to its bottom, step 910, amplitude 5.0 pixels,
--- speed 100, base offset -(x - 40)/-top in the effect layer's own
--- BGnHOFS/BGnVOFS registers), the BG layer priorities that pick which side
--- keeps the picture, the MAIN_BG palette blend toward black at level 8, and
--- the effect layer's character and tilemap clear stay unreproduced.
+-- walk reports done. The MAIN_BG palette blend toward black at level 8
+-- and the effect layer's character and tilemap clear stay unreproduced:
+-- the script's next CopyBattlerToBg reloads the palette in the same
+-- frame, so the ghost shows undarkened.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -129,6 +133,15 @@ local function newDefenderWave(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "target")
   local sideType = battlerType(context, activation.combatant, kind)
+  local binding = topologyBinding(context, activation.combatant)
+  local pictureY = binding ~= nil and binding.pictureY or nil
+  local shadowHeight = binding ~= nil and binding.shadowHeight or nil
+  if type(pictureY) ~= "number" or type(shadowHeight) ~= "number" then
+    Support.malformed(kind, "places the effect layer from the defender's pokepic anchor")
+  end
+  local center = math.floor(pictureY --[[@as number]]) - math.floor(shadowHeight --[[@as number]])
+  local waveFirst = math.max(center - 40, 0)
+  local waveLast = math.min(center + 40, 191)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -137,25 +150,38 @@ local function newDefenderWave(kind, args, context, services)
     local rampDone = false
     if ramp ~= nil then
       if ramp:step() then
-        -- BattleAnimTask_BlendAlphaMotion writes reg_G2_BLDALPHA from the
-        -- stepped pair on every tick of the walk; the blend mode and plane
-        -- masks BattleAnimUtil_SetBlendBgOverBattleBg selects (the effect BG
-        -- layer over the battle BG, BG0, and the object plane) have no scene
-        -- expression.
-        self:writeScalar({ blendCoefficientA = ramp.x, blendCoefficientB = ramp.y })
+        -- BattleAnimTask_BlendAlphaMotion writes the stepped pair every
+        -- tick of the walk over the callback's staged plane masks.
+        self:writeCompositor({
+          blend = { mode = "alpha", eva = ramp.x, evb = ramp.y, evy = 0 },
+        })
       else
         own._ramp = nil
         rampDone = true
       end
     end
+    if own._taskState ~= "end" then
+      self:writeScanlineRows(
+        Support.waveRows(own._first, own._last, 910, 5 * Support.FX32_ONE, 100, self:ticks()),
+        "transition"
+      )
+    end
     local state = own._taskState
     if state == "hide-pic" then
       -- WAVE_ON_BG_STATE_HIDE_PIC: the drawn battler sprite copy covers the
       -- defender, so the pokepic vanishes one frame after the callback and
-      -- keeps drawing when the callback left the copy undrawn. The copy's own
-      -- draw flag and its priority 2 write have no scene expression.
+      -- keeps drawing when the callback left the copy undrawn. The script
+      -- copies the battler onto the effect layer after this callback, and
+      -- that copy command rewrites the effect layer priority, so the
+      -- raised priority is written again on this frame.
+      self:drawBattlerSprites()
+      local scene = self:scene()
       if own._hidesPicture then
+        scene.setAnimationSpriteDrawFlag(scene, 0, true)
+        scene.setAnimationSpritePriority(scene, 0, 2)
         self:publishPicture(own._activation, { vanished = true, pictureVisible = false })
+      else
+        self:writeCompositor({ priority = { transition = BASE_BG_PRIORITY, world3d = BASE_BG_PRIORITY + 1 } })
       end
       own._taskState = "wave"
       return false
@@ -206,9 +232,17 @@ local function newDefenderWave(kind, args, context, services)
     end
     return true
   end
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({ "setAnimationSpriteDrawFlag", "setAnimationSpritePriority" }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
   local body = Support.newBody(kind, services, {
     _activation = activation,
     _hidesPicture = DEFENDER_DRAWN_TYPES[sideType] == true,
+    _first = waveFirst,
+    _last = waveLast,
     _taskState = "hide-pic",
     _blendState = "blend-in",
     _ramp = blendWalk(
@@ -219,9 +253,24 @@ local function newDefenderWave(kind, args, context, services)
     ),
     _timer = 0,
   }, advance)
-  -- BattleAnimUtil_SetBlendBgOverBattleBg writes the opening coefficient pair
-  -- before the first scheduled frame, and that frame's walk step re-writes it.
-  body:writeScalar({ blendCoefficientA = DEFENDER_BLEND_IN_START_A, blendCoefficientB = DEFENDER_BLEND_IN_START_B })
+  -- BattleAnimUtil_SetBlendBgOverBattleBg writes the opening coefficient
+  -- pair before the first scheduled frame, and that frame's walk step
+  -- re-writes it. Drawn battler types put sprite copy 0 in front at
+  -- priority 2; the rest raise the effect layer over the 3D layer and
+  -- leave the copy undrawn.
+  body:writeCompositor({
+    blend = { mode = "alpha", eva = DEFENDER_BLEND_IN_START_A, evb = DEFENDER_BLEND_IN_START_B, evy = 0 },
+    firstTarget = { world3d = false, window = false, transition = true, battlefield = false },
+    secondTarget = { world3d = true, window = false, transition = false, battlefield = true },
+    objTargets = { first = false, second = true },
+  })
+  if DEFENDER_DRAWN_TYPES[sideType] == true then
+    scene.setAnimationSpriteDrawFlag(scene, 0, true)
+    scene.setAnimationSpritePriority(scene, 0, 2)
+  else
+    scene.setAnimationSpriteDrawFlag(scene, 0, false)
+    body:writeCompositor({ priority = { transition = BASE_BG_PRIORITY, world3d = BASE_BG_PRIORITY + 1 } })
+  end
   return body
 end
 
@@ -252,9 +301,6 @@ local WOBBLE_RAISED_TYPES = {
   [3] = true,
   [4] = true,
 }
--- BattleAnimSystem_GetBasePriority.
-local BASE_BG_PRIORITY = 1
-
 ---@class SourceTimedDefenderWobble
 ---@field _activation table<string, unknown> defender picture the wobble hides
 ---@field _owner string occurrence journal owner behind the effect layer clear
@@ -402,21 +448,37 @@ local ATTACKER_WAVE_TICKS = 120
 
 ---@class SourceTimedAttackerWave
 ---@field _activation table<string, unknown> attacker picture the wave owns
+---@field _ownerKey string occurrence identity behind the battler sprite copies
+---@field _planeOwner string occurrence journal owner behind the effect layer binding
 ---@field _taskState string current native task state
 ---@field _ramp SourceTimedLinearMotion? coefficient pair under advancement
 ---@field _timer integer wave frames spent
 
+-- The occurrence identity behind the script-staged battler sprite copies.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param kind string task kind under diagnosis
+---@return string occurrence owner key behind the battler sprite slots
+local function slotOwnerKey(context, kind)
+  local occurrenceId = type(context) == "table" and (context.occurrenceId or context.programKey) or nil
+  if
+    type(context) ~= "table"
+    or type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  return context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+end
+
 -- BattleAnimFunc_WaveAttackerOnBg (battle_anim_move_effects.c, selector 55 of
--- gBattleAnimFuncTable): the callback turns the attacker's battler sprite copy
--- into an object window and stages a battle background copy on BG2, hides the
--- pokepic, cross-fades the effect layer for sixteen ticks, waves the effect
--- layer for 120 frames, fades back, restores POKEPIC_VANISHED, and destroys
--- its task on the frame after that restore. The scene presents the pokepic and
--- the shared coefficient registers only, so the scanline wave over the effect
--- BG layer (rows 0..160, step 364, amplitude 12.0 pixels, speed 200, zero base
--- offset), the object-window mask writes and the window sprite's OAM mode, the
--- BG2 background load with its layer toggle and reset, and the sprite copy's
--- XLU OAM mode stay unreproduced.
+-- gBattleAnimFuncTable): the callback turns battler sprite 0 into the
+-- object window and sprite 1 into a translucent copy, stages a battle
+-- background copy on BG2 behind the window, hides the pokepic,
+-- cross-fades the translucent copy for sixteen ticks, waves the effect
+-- layer (rows 0..160, step 364, amplitude 12.0 pixels, speed 200) for
+-- 120 frames, fades back, restores POKEPIC_VANISHED, and destroys its
+-- task on the frame after that restore, clearing the window and BG2.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param context table<string, unknown> occurrence-bound playback context
@@ -425,6 +487,8 @@ local ATTACKER_WAVE_TICKS = 120
 local function newAttackerWave(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
+  local ownerKey = slotOwnerKey(context, kind)
+  local planeOwner = context.occurrenceKey or ownerKey
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -433,10 +497,11 @@ local function newAttackerWave(kind, args, context, services)
     local rampDone = false
     if ramp ~= nil then
       if ramp:step() then
-        -- BattleAnimTask_BlendAlphaMotion writes reg_G2_BLDALPHA from the
-        -- stepped pair on every tick of the walk; the blend mode the callback
-        -- leaves in place has no scene expression.
-        self:writeScalar({ blendCoefficientA = ramp.x, blendCoefficientB = ramp.y })
+        -- BattleAnimTask_BlendAlphaMotion writes the stepped pair every
+        -- tick of the walk over the callback's staged plane masks.
+        self:writeCompositor({
+          blend = { mode = "alpha", eva = ramp.x, evb = ramp.y, evy = 0 },
+        })
       else
         own._ramp = nil
         rampDone = true
@@ -445,9 +510,14 @@ local function newAttackerWave(kind, args, context, services)
     local state = own._taskState
     if state == "hide-pic" then
       -- WAVE_ATTACKER_STATE_HIDE_PIC: the object window covers the attacker
-      -- silhouette, so the pokepic vanishes on the first scheduled frame. The
-      -- window sprite's OAM mode and plane masks have no scene expression.
-      self:publishPicture(own._activation, { vanished = true, pictureVisible = false })
+      -- silhouette, so the pokepic vanishes on the first scheduled frame.
+      -- Copies staged in the callback's own quantum take their OAM modes
+      -- on this frame, before the sprite manager draws.
+      self:drawBattlerSprites()
+      local scene = self:scene()
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "object-window")
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 1, "translucent")
+      self:publishPicture(own._activation, { vanished = true })
       own._taskState = "start-wave"
       return false
     end
@@ -465,6 +535,7 @@ local function newAttackerWave(kind, args, context, services)
       -- the frame the count reaches 120, starting the mirrored walk there.
       own._timer = own._timer + 1
       if own._timer >= ATTACKER_WAVE_TICKS then
+        self:clearScanlineRows()
         own._ramp = Support.linear(
           ATTACKER_BLEND_OUT_START_A,
           ATTACKER_BLEND_OUT_END_A,
@@ -473,6 +544,8 @@ local function newAttackerWave(kind, args, context, services)
           ATTACKER_BLEND_TICKS
         ) --[[@as SourceTimedLinearMotion]]
         own._taskState = "fade-out"
+      else
+        self:writeScanlineRows(Support.waveRows(0, 160, 364, 0xC000, 200, own._timer), "transition")
       end
       return false
     end
@@ -482,16 +555,25 @@ local function newAttackerWave(kind, args, context, services)
       if not rampDone then
         return false
       end
-      self:publishPicture(own._activation, { vanished = false, pictureVisible = true })
+      self:publishPicture(own._activation, { vanished = false })
       own._taskState = "end"
       return false
     end
-    -- The default state hides every window, resets the BG2 layer, and destroys
-    -- the task; both writes have no scene expression.
+    -- The default state hides every window and resets the BG2 layer before
+    -- destroying the task; the journaled compositor restore drops the
+    -- window masks with the run.
+    local ownScene = self:scene()
+    ownScene.writeAnimationPlane(ownScene, own._planeOwner, "main", "bg2", { cleared = true, source = false })
     return true
   end
-  return Support.newBody(kind, services, {
+  local scene = Support.checkScene(services, kind)
+  if type(scene.setBattlerSpriteOamMode) ~= "function" or type(scene.writeAnimationPlane) ~= "function" then
+    Support.malformed(kind, "stages its copies and effect layer through the scene seams")
+  end
+  local body = Support.newBody(kind, services, {
     _activation = activation,
+    _ownerKey = ownerKey,
+    _planeOwner = planeOwner,
     _taskState = "hide-pic",
     _ramp = Support.linear(
       ATTACKER_BLEND_IN_START_A,
@@ -502,6 +584,26 @@ local function newAttackerWave(kind, args, context, services)
     ) --[[@as SourceTimedLinearMotion]],
     _timer = 0,
   }, advance)
+  -- The callback's own writes: slot 0 becomes the object window and slot 1
+  -- the translucent copy, the WINOUT split shows the copied battle
+  -- background inside the silhouette only, and BG2 carries that copy.
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 0, "object-window")
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 1, "translucent")
+  body:writeCompositor({
+    firstTarget = { world3d = false, window = false, transition = false, battlefield = false },
+    secondTarget = { world3d = true, window = false, transition = false, battlefield = true },
+    objTargets = { first = false, second = false },
+    windows = {
+      objWindow = {
+        mask = { world3d = true, window = true, transition = true, battlefield = false, objects = true },
+      },
+      outside = {
+        mask = { world3d = true, window = true, transition = false, battlefield = true, objects = true },
+      },
+    },
+  })
+  scene.writeAnimationPlane(scene, planeOwner, "main", "bg2", { source = "battlefield", cleared = false })
+  return body
 end
 
 Background["pokemon-picture-vanish-affine-transition"] = newAttackerWave
@@ -628,8 +730,8 @@ local function newBattlefieldFlashShake(kind, args, context, services)
       -- last darken coefficient and the first blink share that frame.
       own._fadeFrame = own._fadeFrame + 1
       if own._fadeFrame < SHAKE_FLASH_DARKEN_TICKS then
-        if own._fadeFrame % 2 == 0 then
-          local amount = math.floor(own._fadeFrame / 2) * SHAKE_FLASH_DARKEN_STEP
+        if own._fadeFrame % 2 == 1 then
+          local amount = ((own._fadeFrame + 1) / 2) * SHAKE_FLASH_DARKEN_STEP
           self:writeCompositor({ battlefieldFade = { color = SHAKE_FLASH_BLACK, amount = amount } })
         end
         return false
@@ -699,10 +801,16 @@ local WINDOW_SWEEP_FADE_LEVEL = 16
 local WINDOW_SWEEP_FADE_STEP = 2
 local WINDOW_SWEEP_WHITE = { r = 31, g = 31, b = 31 }
 
+-- Window 0 shows every plane inside while the battlefield hides
+-- outside, so the sweep closes the battlefield toward the centre and
+-- leaves the backdrop showing around it.
+local SWEEP_INSIDE_MASK = { world3d = true, window = true, transition = true, battlefield = true, objects = true }
+local SWEEP_OUTSIDE_MASK = { world3d = true, window = true, transition = true, battlefield = false, objects = true }
+
 ---@class SourceTimedWindowSweepFlash
 ---@field _taskState string current native task state
 ---@field _timer integer delay frames left before the white fade
----@field _sweepTicks integer window interior sweep ticks spent
+---@field _sweep SourceTimedLinearMotion? window interior sweep under advancement
 ---@field _fade { cur: integer, finish: integer }? scheduled palette fade under advancement
 
 -- BattleAnimFunc_WindowSweepFlashWhite (battle_anim_effects.c, selector 41 of
@@ -710,11 +818,11 @@ local WINDOW_SWEEP_WHITE = { r = 31, g = 31, b = 31 }
 -- BattleAnimUtil_InitLinearMotion(127, 0, 0, 0, 8) for the window interior,
 -- DELAY counts its seven frames down, SWEEP walks the interior while the
 -- palette rises to white, WAIT_FLASH closes the window and starts the return
--- fade, WAIT_RESTORE holds until it clears, and END destroys the task. The
--- scene presents the battle BG palette only, so reg_G2_WIN0H/reg_G2_WIN0V (the
--- swept interior rectangle), GX_SetVisibleWnd(GX_WNDMASK_W0/NONE), the window
--- plane masks and the windowed palette update stay unreproduced and the whole
--- battlefield plane takes the flash.
+-- fade, WAIT_RESTORE holds until it clears, and END destroys the task.
+-- WINDOW_SWEEP_STATE_INIT opens window 0 over the whole screen and the
+-- sweep walks its interior edges; the windowed palette update itself
+-- has no scene expression, so the surrounding backdrop keeps its base
+-- colour while the battlefield plane takes the flash.
 ---@param kind string task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param _ table<string, unknown> unused occurrence context, this native owns no picture
@@ -722,6 +830,17 @@ local WINDOW_SWEEP_WHITE = { r = 31, g = 31, b = 31 }
 ---@return SourceTimedBody runnable window sweep flash task
 local function newWindowSweepFlash(kind, args, _, services)
   Support.parameters(args, kind)
+  ---@param self SourceTimedBody body under advancement
+  ---@param left integer window left column
+  ---@param width integer window opening width
+  local function publishSweepWindow(self, left, width)
+    self:writeCompositor({
+      windows = {
+        win0 = { x = left, y = 0, width = width, height = 191, mask = SWEEP_INSIDE_MASK },
+        outside = { mask = SWEEP_OUTSIDE_MASK },
+      },
+    })
+  end
   ---@param self SourceTimedBody body under advancement
   ---@param own SourceTimedWindowSweepFlash body under its own fields
   local function applyFadeStep(self, own)
@@ -747,6 +866,10 @@ local function newWindowSweepFlash(kind, args, _, services)
     applyFadeStep(self, own)
     local state = own._taskState
     if state == "init" then
+      -- WINDOW_SWEEP_STATE_INIT: GX_SetVisibleWnd(W0) with the interior
+      -- registers spanning the whole screen (255 by 191).
+      own._sweep = Support.linear(127, 0, 0, 0, WINDOW_SWEEP_TICKS) --[[@as SourceTimedLinearMotion]]
+      publishSweepWindow(self, 0, 255)
       own._timer = WINDOW_SWEEP_DELAY_TICKS
       own._taskState = "delay"
       return false
@@ -763,11 +886,14 @@ local function newWindowSweepFlash(kind, args, _, services)
       return false
     end
     if state == "sweep" then
-      -- WINDOW_SWEEP_STATE_SWEEP spends a sweep tick and steps into the flash
-      -- gate on the frame after the motion reports exhausted.
-      own._sweepTicks = own._sweepTicks + 1
-      if own._sweepTicks > WINDOW_SWEEP_TICKS then
+      -- WINDOW_SWEEP_STATE_SWEEP spends a sweep tick, writing the signed
+      -- interior edges (127 - x at the left, x + 128 at the right), and
+      -- steps into the flash gate on the frame the motion exhausts.
+      local sweep = own._sweep --[[@as SourceTimedLinearMotion]]
+      if not sweep:step() then
         own._taskState = "wait-flash"
+      else
+        publishSweepWindow(self, 127 - sweep.x, 2 * sweep.x + 1)
       end
       return false
     end
@@ -775,6 +901,12 @@ local function newWindowSweepFlash(kind, args, _, services)
       -- WINDOW_SWEEP_STATE_WAIT_FLASH waits for the white fade, closes the
       -- window, and starts the return fade from the white endpoint.
       if own._fade == nil then
+        self:writeCompositor({
+          windows = {
+            win0 = { x = 0, y = 0, width = 255, height = 191, mask = SWEEP_INSIDE_MASK },
+            outside = { mask = SWEEP_INSIDE_MASK },
+          },
+        })
         own._fade = { cur = WINDOW_SWEEP_FADE_LEVEL, finish = 0 }
         applyFadeStep(self, own)
         own._taskState = "wait-restore"
@@ -795,7 +927,7 @@ local function newWindowSweepFlash(kind, args, _, services)
   return Support.newBody(kind, services, {
     _taskState = "init",
     _timer = 0,
-    _sweepTicks = 0,
+    _sweep = nil,
     _fade = nil,
   }, advance)
 end

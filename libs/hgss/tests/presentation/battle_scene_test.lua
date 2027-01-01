@@ -219,6 +219,81 @@ function T.picture_palette_fade_steps_with_native_delay_and_restores_activation_
   Assert.equal(scene:pictureState(battler).paletteFade, nil, "the source activation snapshot has no changed fade")
 end
 
+function T.task_picture_patches_merge_per_field_with_last_writer_ownership()
+  local scene = BattleScene.new()
+  local battler = { combatant = 2, activation = "merge-source", portraitSelector = "EEVEE/f0/male/plain/front" }
+  scene:install(battler)
+  local blink, leap, other, group = {}, {}, {}, {}
+  scene:applyTaskPicturePatch(blink, battler, { vanished = true })
+  scene:applyTaskPicturePatch(leap, battler, { affineMode = true, affineWidth = 232, affineHeight = 232 })
+  local shown = scene:pictureState(battler)
+  Assert.equal(shown.vanished, true, "the blink field shows beside the leap patch")
+  Assert.equal(shown.affineWidth, 232, "the leap field shows beside the blink patch")
+  scene:applyTaskPicturePatch(blink, battler, { vanished = false })
+  shown = scene:pictureState(battler)
+  Assert.equal(shown.vanished, false, "the blink republishes its own field")
+  Assert.equal(shown.affineWidth, 232, "the leap survives a blink republish")
+  scene:applyTaskPicturePatch(other, battler, { vanished = true })
+  scene:removeTaskPicturePatch(blink, battler)
+  Assert.equal(scene:pictureState(battler).vanished, true, "removing the older owner keeps the newer same-field value")
+  scene:removeTaskPicturePatch(other, battler)
+  shown = scene:pictureState(battler)
+  Assert.isNil(shown.vanished, "a dropped field falls back to the saved state")
+  Assert.equal(shown.affineWidth, 232, "unrelated fields survive another owner's removal")
+  scene:applyTaskPicturePatch(group, battler, { scaleX = 0.5, scaleY = 0.5 })
+  shown = scene:pictureState(battler)
+  Assert.isNil(shown.affineWidth, "a scale write drops the affine group held by another task")
+  Assert.isNil(shown.affineMode, "the affine group drops together")
+  Assert.equal(shown.scaleX, 0.5, "the newest scale write owns the group")
+  scene:removeTaskPicturePatch(group, battler)
+  scene:removeTaskPicturePatch(leap, battler)
+  Assert.isNil(scene:pictureState(battler), "removing every owner leaves no picture patch")
+end
+
+function T.task_picture_fade_keeps_stepping_while_another_owner_writes_offsets()
+  local scene = BattleScene.new()
+  local battler = { combatant = 2, activation = "fade-shake-source", portraitSelector = "EEVEE/f0/male/plain/front" }
+  scene:install(battler)
+  local fadeOwner, shakeOwner = {}, {}
+  scene:applyTaskPicturePatch(fadeOwner, battler, {
+    paletteFade = { start = 4, finish = 0, framesPer = 1, targetColor = 0x7FFF },
+  })
+  for tick = 1, 3 do
+    scene:applyTaskPicturePatch(shakeOwner, battler, { pictureXOffset = tick })
+    scene:stepSourceTick()
+    local shown = assert(scene:pictureState(battler), "the merged patch stays live")
+    Assert.equal(shown.pictureXOffset, tick, "the shake offset shows beside the fade on tick " .. tick)
+    Assert.isTrue(shown.paletteFade ~= nil, "the fade shows beside the shake on tick " .. tick)
+  end
+  Assert.equal(scene:pictureState(battler).paletteFade.intensity, 3, "the fade kept stepping while offsets republished")
+  scene:removeTaskPicturePatch(shakeOwner, battler)
+  local shown = scene:pictureState(battler)
+  Assert.isNil(shown.pictureXOffset, "removing the shake drops only its offset")
+  Assert.isTrue(shown.paletteFade ~= nil, "the fade survives the shake removal")
+end
+
+function T.committed_task_picture_fields_survive_later_removal_and_journal_restore()
+  local scene = BattleScene.new()
+  local battler = { combatant = 2, activation = "kept-source", portraitSelector = "EEVEE/f0/male/plain/front" }
+  scene:install(battler)
+  local slide, shake, blink = {}, {}, {}
+  scene:applyTaskPicturePatch(slide, battler, { pictureXOffset = -24 })
+  scene:commitTaskPicturePatch(slide, "occurrence-1", battler)
+  Assert.equal(scene:pictureState(battler).pictureXOffset, -24, "the committed offset persists in the saved state")
+  scene:applyTaskPicturePatch(shake, battler, { pictureXOffset = -23, pictureYOffset = 0 })
+  scene:removeTaskPicturePatch(shake, battler)
+  Assert.equal(scene:pictureState(battler).pictureXOffset, -24, "a later task dropping its offset returns to the kept value")
+  scene:applyTaskPicturePatch(blink, battler, { vanished = true })
+  scene:writeBattlerAnimation("occurrence-1", battler, { vanished = false })
+  Assert.equal(scene:pictureState(battler).vanished, false, "the saved write shows below the task layer")
+  scene:removeTaskPicturePatch(blink, battler)
+  Assert.equal(scene:pictureState(battler).vanished, false, "the saved write drops the same-named task field for good")
+  scene:restoreBattlerAnimations("occurrence-1")
+  local shown = scene:pictureState(battler)
+  Assert.isNil(shown.pictureXOffset, "cancelling the occurrence journal restores the kept offset")
+  Assert.isNil(shown.vanished, "cancelling the occurrence journal restores the saved vanished field")
+end
+
 function T.picture_restore_resumes_only_the_activation_source_animation_task()
   local scene = BattleScene.new()
   local changed = { combatant = 4, activation = "form-7", portraitSelector = "EEVEE/f0/male/plain/back" }
@@ -1614,16 +1689,26 @@ function T.brightness_flash_steps_up_and_back_on_its_mask()
     end
     return brightness.coefficient
   end
+  local modes = {}
+  local function modeNow()
+    local brightness = scene:animationFrame().main.compositor.brightness
+    return type(brightness) == "table" and brightness.mode or "none"
+  end
   seen[#seen + 1] = brightnessNow()
-  for _ = 1, 17 do
+  modes[#modes + 1] = modeNow()
+  for _ = 1, 18 do
     scene:stepHostTick()
     seen[#seen + 1] = brightnessNow()
+    modes[#modes + 1] = modeNow()
   end
   Assert.deepEqual(
     seen,
-    { 0, 2, 4, 6, 8, 10, 12, 14, 16, 14, 12, 10, 8, 6, 4, 2, -1, -1 },
-    "the flash walks up and back over sixteen ticks"
+    { 0, 0, 2, 4, 6, 8, 10, 12, 14, 16, 14, 12, 10, 8, 6, 4, 2, -1, -1 },
+    "the flash holds its spawn coefficient for the creation tick, then walks up and back"
   )
+  for index = 1, #modes - 2 do
+    Assert.equal(modes[index], "up", "the flash brightens in both halves on tick " .. index)
+  end
   scene:release()
 end
 

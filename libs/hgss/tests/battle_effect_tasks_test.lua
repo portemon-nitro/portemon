@@ -235,8 +235,16 @@ local function occurrenceContext(seed)
       return 0
     end,
     topology = {
-      attacker = { combatant = 1, activation = 1, slot = "solo-player", sideType = 0 },
-      targets = { { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1 } },
+      attacker = {
+        combatant = 1,
+        activation = 1,
+        slot = "solo-player",
+        sideType = 0,
+        pictureY = 112,
+      },
+      targets = {
+        { combatant = 3, activation = 3, slot = "solo-enemy", sideType = 1, pictureY = 50 },
+      },
     },
     event = { sequence = 1, actionId = 1, hitIndex = 1, effectKey = "native-task-probe" },
     visualSeed = 4242,
@@ -263,6 +271,31 @@ function T.repeated_vanish_blinks_the_attacker_like_the_native_task()
   end
   Assert.deepEqual(seen, { true, false, true, false, false }, "the attacker blinks four times, then shows")
   Assert.equal(task:status(), "complete", "the blink retires once its count runs out")
+end
+
+function T.repeated_vanish_blinks_from_the_shown_phase_on_a_hidden_attacker()
+  local scene = sceneWithPair()
+  local context = occurrenceContext()
+  context.occurrenceKey = "blink-occ"
+  local attacker = { combatant = 1, activation = 1 }
+  scene:writeBattlerAnimation(context.occurrenceKey, attacker, { vanished = true })
+  local task = assert(BattleEffectTasks.create("pokemon-picture-repeated-vanish-transition", {
+    callback = "pokemon-picture-repeated-vanish-transition",
+    taskContext = "pokemon-picture",
+    parameters = { toggleCount = 4, intervalTicks = 0 },
+  }, context, journalServices(scene)))
+  local seen = {}
+  for _ = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+    local state = scene:pictureState(attacker)
+    seen[#seen + 1] = state ~= nil and state.vanished == true
+    if task:status() == "complete" then
+      break
+    end
+  end
+  Assert.deepEqual(seen, { false, true, false, true, false }, "a hidden attacker toggles from the shown phase, then shows")
+  Assert.equal(task:status(), "complete", "the hidden blink retires once its count runs out")
+  Assert.equal(scene:pictureState(attacker).vanished, false, "completion forces the attacker visible in the saved state")
 end
 
 function T.blend_transition_follows_compiled_ticks_not_a_fixed_budget()
@@ -476,11 +509,12 @@ end
 function T.palette_fade_interpolates_holds_and_clears_on_return()
   -- Selector 33 lowers the battle-background fade (retail
   -- BattleAnimFunc_FadeBgPalette over MAIN_BG): the compiled start/end
-  -- coefficients interpolate the battlefield toward the target color,
-  -- never a battler picture, so no activation is pictured and no lease
-  -- stages. Completion holds the faded palette like hardware until the
-  -- next fade overwrites it; the scripted return fade clears it and
-  -- cancellation restores the journaled compositor instead.
+  -- coefficients step the battlefield toward the target color at the
+  -- native two-levels-per-step cadence, never a battler picture, so no
+  -- activation is pictured and no lease stages. Completion holds the
+  -- faded palette like hardware until the next fade overwrites it; the
+  -- scripted return fade clears it and cancellation restores the
+  -- journaled compositor instead.
   local scene = sceneWithPair()
   local services, journal = journalServices(scene)
   local function compositorOf()
@@ -520,12 +554,13 @@ function T.palette_fade_interpolates_holds_and_clears_on_return()
   task:stepSourceTick({ tick = 1 })
   local early = compositorOf().battlefieldFade
   Assert.notNil(early, "the fade stages its battlefield fade instead of idling on a timer")
-  Assert.equal(early.amount, 10, "the first tick carries the compiled start coefficient")
+  Assert.equal(early.amount, 12, "the first tick shows the start stepped two levels toward the end")
   Assert.equal(early.color.r, 300 % 32, "the fade decodes the target red channel")
   -- Animation frames are scene-owned and rewritten by the next read.
   local earlyAmount = early.amount
-  task:stepSourceTick({ tick = 1 })
-  task:stepSourceTick({ tick = 1 })
+  for _ = 1, 5 do
+    task:stepSourceTick({ tick = 1 })
+  end
   local late = compositorOf().battlefieldFade
   Assert.notNil(late, "the fade keeps publishing its battlefield fade across ticks")
   Assert.isTrue(
@@ -569,6 +604,64 @@ function T.palette_fade_interpolates_holds_and_clears_on_return()
   )
   back:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the fade legs release every staged lease once")
+end
+
+function T.palette_fade_steps_at_the_native_cadence_for_each_wait_shape()
+  -- The native palette fade steps two levels every wait+1 ticks, and a
+  -- negative wait steps |wait|+2 levels every tick; the task then holds
+  -- one extra tick before completing so a following wait releases on
+  -- the native tick. The effect-background target writes its own
+  -- compositor field instead of tinting the battlefield.
+  local function amountsFor(wait, from, to, target, field)
+    local scene = sceneWithPair()
+    local services = journalServices(scene)
+    local task = assert(BattleEffectTasks.create("pokemon-picture-and-battle-palette-fade", {
+      callback = "pokemon-picture-and-battle-palette-fade",
+      taskContext = "battle-palette",
+      parameters = {
+        paletteTarget = target,
+        wait = wait,
+        startCoefficient = from,
+        endCoefficient = to,
+        nextColor = 0,
+      },
+    }, occurrenceContext(), services))
+    local amounts = {}
+    for _ = 1, 40 do
+      task:stepSourceTick({ tick = 1 })
+      local compositor = scene:animationFrame().main.compositor
+      local fade = compositor[field]
+      amounts[#amounts + 1] = type(fade) == "table" and fade.amount or -1
+      if task:status() == "complete" then
+        break
+      end
+    end
+    Assert.equal(task:status(), "complete", "the fade completes at its native cadence")
+    task:dispose()
+    return amounts, scene:animationFrame().main.compositor
+  end
+  Assert.deepEqual(
+    amountsFor(0, 0, 10, "battle-animation-palette-target", "battlefieldFade"),
+    { 2, 4, 6, 8, 10, 10 },
+    "wait zero steps two levels a tick and holds the end one tick"
+  )
+  Assert.deepEqual(
+    amountsFor(1, 12, 0, "battle-animation-palette-target", "battlefieldFade"),
+    { 10, 10, 8, 8, 6, 6, 4, 4, 2, 2, 0, 0 },
+    "wait one repeats every level for two ticks"
+  )
+  Assert.deepEqual(
+    amountsFor(-2, 0, 15, "battle-animation-palette-target", "battlefieldFade"),
+    { 4, 8, 12, 15, 15 },
+    "wait minus two steps four levels a tick"
+  )
+  local effectAmounts, effectCompositor =
+    amountsFor(-4, 12, 0, "main-extra-background-1", "effectBackgroundFade")
+  Assert.deepEqual(effectAmounts, { 6, 0, 0 }, "wait minus four steps six levels a tick")
+  Assert.isTrue(
+    effectCompositor.battlefieldFade == nil,
+    "an effect fade never writes the battlefield fade"
+  )
 end
 
 function T.palette_fade_cancel_restores_the_compositor_and_malformed_stays_loud()
@@ -715,6 +808,7 @@ function T.overlapping_native_tasks_restore_only_owned_activation_state()
   )
   first:stepSourceTick({ tick = 1 })
   second:stepSourceTick({ tick = 1 })
+  second:stepSourceTick({ tick = 1 })
   Assert.isTrue(scene:pictureState(secondActivation) ~= nil, "the survivor owns its patch while running")
   first:cancel("overlap-superseded")
   Assert.equal(first:status(), "cancelled", "the cancelled task lands on cancelled")
@@ -728,7 +822,8 @@ function T.overlapping_native_tasks_restore_only_owned_activation_state()
     end
   end
   Assert.equal(second:status(), "complete", "the survivor completes after the overlap")
-  Assert.isTrue(scene:pictureState(secondActivation) == nil, "the survivor restores its own patch on completion")
+  local kept = assert(scene:pictureState(secondActivation), "the survivor slide keeps its mirrored endpoint")
+  Assert.equal(kept.pictureXOffset, 24, "the enemy slide of -24 persists as +24 on completion")
   first:dispose()
   second:dispose()
   Assert.equal(#firstJournal.released, #firstJournal.acquired, "the cancelled run releases exactly its own leases")
@@ -773,7 +868,8 @@ function T.horizontal_offset_partner_target_patches_the_defender_partner()
   end
   local partner = scene:pictureState({ combatant = 3, activation = 3 })
   Assert.notNil(partner, "the defender-partner picture carries the offset")
-  Assert.isTrue((partner.pictureXOffset2 or 0) ~= 0, "the defender-partner offset is live")
+  Assert.isTrue((partner.pictureXOffset or 0) ~= 0, "the defender-partner offset is live")
+  Assert.isNil(partner.pictureXOffset2, "the slide writes the rigid offset, never the crop byte")
   Assert.isNil(scene:pictureState({ combatant = 4, activation = 4 }), "the diagonal defender stays undisplaced")
   Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the attacker stays undisplaced")
   task:dispose()
@@ -812,12 +908,12 @@ function T.visual_duration_prefers_compiled_ticks_over_the_fallback()
       services
     )
   )
-  for _ = 1, 6 do
+  for _ = 1, 7 do
     explicit:stepSourceTick({ tick = 1 })
     Assert.isTrue(explicit:status() ~= "complete", "the compiled boundary is not reached early")
   end
   explicit:stepSourceTick({ tick = 1 })
-  Assert.equal(explicit:status(), "complete", "the run completes at its compiled duration")
+  Assert.equal(explicit:status(), "complete", "the run completes one tick after its last written frame")
   explicit:dispose()
   local swept = assert(
     BattleEffectTasks.create(
@@ -864,7 +960,10 @@ function T.battle_animation_position_path_runs_source_sine_and_restores_picture_
   for tick = 3, 6 do
     task:stepSourceTick({ tick = tick })
   end
-  Assert.equal(task:status(), "complete", "the task ends after duration times multiplier")
+  Assert.equal(task:status(), "running", "the last circle frame still shows after duration times multiplier")
+  Assert.notNil(scene:pictureState(attacker), "the last circle frame holds before the snap home")
+  task:stepSourceTick({ tick = 7 })
+  Assert.equal(task:status(), "complete", "the task snaps home and ends one tick after its last frame")
   Assert.isNil(scene:pictureState(attacker), "completion restores the attacker's picture")
   Assert.isNil(scene:pictureState(target), "completion restores the target's picture")
   task:dispose()
@@ -935,20 +1034,44 @@ function T.pic_orbit_circles_the_attacker_once_and_mirrors_enemy_side()
     for tick = 3, 8 do
       task:stepSourceTick({ tick = tick })
     end
-    Assert.isNil(scene:pictureState(attacker), "the pokepic circle retires after 8 ticks")
+    local held = assert(scene:pictureState(attacker), "the pokepic circle holds its eighth step")
+    local heldX = context.topology.attacker.sideType % 2 == 0 and -1 or 0
+    Assert.equal(held.pictureXOffset, heldX, "the eighth circle step keeps its reached X until the task ends")
+    Assert.equal(held.pictureYOffset, 0, "the eighth circle step settles the vertical baseline")
     Assert.isTrue(task:status() ~= "complete", "the sprite sequence outlives the pokepic circle")
+    Assert.isTrue(
+      assert(scene:animationSprite(0), "the first orbit copy reads back").draw,
+      "the first copy is still drawn on the pokepic circle's last step"
+    )
     -- Afterimages trail the attacker: slot 0 started first, slot 1 delayed.
     local ownerKey = context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(context.programKey)
     local slots = scene._battlerSpriteSlots[ownerKey]
     Assert.notNil(slots, "the orbit stages both afterimage slots")
     Assert.notNil(slots[0], "afterimage 0 exists")
     Assert.notNil(slots[1], "afterimage 1 exists")
+    local orbitSlot = function(slot)
+      return assert(scene:animationSprite(slot), "the orbit sprite slot reads back")
+    end
+    local completedAt = nil
     for tick = 9, 20 do
       task:stepSourceTick({ tick = tick })
+      if tick == 12 then
+        Assert.isTrue(orbitSlot(0).draw, "the first copy is still drawn on its tenth step")
+      end
+      if tick == 13 then
+        Assert.isFalse(orbitSlot(0).draw, "the first copy hides on the step after its tenth")
+        Assert.isTrue(orbitSlot(1).draw, "the second copy is still drawn after the first hides")
+      end
+      if tick == 14 then
+        Assert.isTrue(orbitSlot(1).draw, "the second copy is still drawn on its tenth step")
+      end
       if task:status() == "complete" then
+        completedAt = tick
         break
       end
     end
+    Assert.equal(completedAt, 15, "the orbit retires on the frame the second copy hides")
+    Assert.isNil(scene:animationSprite(1), "the retired orbit releases its owned second copy")
     Assert.equal(task:status(), "complete", "the orbit retires once motion and sequence finish")
     Assert.isNil(scene:pictureState(attacker), "the orbit lands the attacker back on its position")
     task:dispose()
@@ -984,7 +1107,51 @@ function T.attacker_afterimages_sweep_four_copies_in_nine_passes_then_fade()
     end
   end
   Assert.equal(firstOffset, 4, "the start pass falls through to the first motion step on its first tick")
-  local spent = 1
+  -- The fixed-point linear walk reaches -33 on the first pass's second
+  -- sprite where exact interpolation stops at -32, and the slower inner
+  -- pair ends its ten-tick pass one pixel short of its target.
+  local rows = { {}, {}, {}, {} }
+  local function captureRow(slot)
+    for _, view in ipairs(scene:effectViews()) do
+      if type(view.picture) == "table" and view.picture.spriteSlot == slot then
+        rows[slot + 1][#rows[slot + 1] + 1] = view.picture.spriteOffsetX
+      end
+    end
+  end
+  for slot = 0, 3 do
+    captureRow(slot)
+  end
+  for _ = 2, 10 do
+    task:stepSourceTick({ tick = 1 })
+    for slot = 0, 3 do
+      captureRow(slot)
+    end
+  end
+  local function firstRow(slot, count)
+    local row = {}
+    for index = 1, count do
+      row[index] = rows[slot + 1][index]
+    end
+    return row
+  end
+  Assert.deepEqual(
+    firstRow(1, 7),
+    { -5, -10, -14, -19, -23, -28, -33 },
+    "the first pass walks the mirrored copy with the fixed-point step"
+  )
+  Assert.deepEqual(
+    firstRow(2, 10),
+    { 3, 6, 9, 12, 15, 19, 22, 25, 28, 31 },
+    "the first pass walks the slower inner copy with the fixed-point step"
+  )
+  -- Player-side copies keep the darker pair behind the lighter pair.
+  local behind = assert(scene:animationSprite(0), "the behind copy reads back")
+  Assert.equal(behind.drawPriority, 10, "the player behind copies draw behind")
+  Assert.equal(behind.grayTone, 0x80, "the player behind copies carry the darker gray tone")
+  local front = assert(scene:animationSprite(2), "the front copy reads back")
+  Assert.equal(front.drawPriority, 20, "the player front copies draw in front")
+  Assert.equal(front.grayTone, 0xC4, "the player front copies carry the lighter gray tone")
+  local spent = 10
   while task:status() ~= "complete" do
     task:stepSourceTick({ tick = 1 })
     spent = spent + 1
@@ -993,6 +1160,22 @@ function T.attacker_afterimages_sweep_four_copies_in_nine_passes_then_fade()
   Assert.equal(spent, 89, "nine passes plus the blend fade retire on the native tick")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "afterimages stage no leases")
+  -- A foe attacker's pairs swap both their order and their tones.
+  local foeScene = sceneWithPair()
+  local foeServices = journalServices(foeScene)
+  local foeContext = occurrenceContext()
+  foeContext.topology.attacker.sideType = 1
+  foeContext.topology.attacker.slot = "solo-enemy"
+  local foeTask = assert(BattleEffectTasks.create("pokemon-picture-four-sprite-wave-transition", {
+    parameters = {},
+  }, foeContext, foeServices))
+  local foeFront = assert(foeScene:animationSprite(0), "the foe front copy reads back")
+  Assert.equal(foeFront.drawPriority, 20, "the foe front copies draw behind the attacker")
+  Assert.equal(foeFront.grayTone, 0xC4, "the foe front copies carry the lighter gray tone")
+  local foeBehind = assert(foeScene:animationSprite(2), "the foe behind copy reads back")
+  Assert.equal(foeBehind.drawPriority, 10, "the foe behind copies draw in front of the attacker")
+  Assert.equal(foeBehind.grayTone, 0x80, "the foe behind copies carry the darker gray tone")
+  foeTask:dispose()
 end
 
 function T.rotate_battler_tilts_about_its_side_pivot_and_eases_back()
@@ -1147,6 +1330,94 @@ function T.battler_sprite_active_position_roles_follow_attacker_and_defender_par
   Assert.equal(views[1].picture.battlerActivation.combatant, 4, "the first role resolves the attacker's partner")
   Assert.equal(views[2].picture.battlerActivation.combatant, 2, "the second role resolves the defender's partner")
   scene:releaseBattlerSpriteSlots("native-task-probe:1:native-task-probe")
+
+  -- A doubles side whose partner has left holds no source battler for
+  -- that side type: creating its copy completes with nothing published
+  -- while the surviving side's partner still resolves.
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+  }
+  local emptyTask = assert(BattleEffectTasks.create("pokemon-battler-sprite-slot", {
+    operation = "create",
+    battlerTarget = "first-battler-for-active-position-first",
+    spriteSlot = 4,
+    follow = false,
+    runtimeSelection = "battler-pokemon-picture-resource",
+  }, context, services))
+  emptyTask:stepSourceTick({ tick = 1 })
+  Assert.equal(emptyTask:status(), "complete", "an empty partner slot completes its create task")
+  Assert.equal(#scene:effectViews(), 0, "an empty partner slot publishes no copy")
+  emptyTask:dispose()
+  create("first-battler-for-active-position-second", 5)
+  views = scene:effectViews()
+  Assert.equal(#views, 1, "the surviving partner still publishes its copy")
+  Assert.equal(views[1].picture.battlerActivation.combatant, 2, "the surviving partner copy keeps its battler")
+  scene:releaseBattlerSpriteSlots("native-task-probe:1:native-task-probe")
+  scene:release()
+end
+
+function T.empty_partner_battler_sprite_completes_the_program_without_drawing()
+  local scene = sceneWithPair()
+  local audio = {}
+  function audio.play(_name) end
+  function audio.stop(_name) return true end
+  function audio.setEffectPan(_pan) end
+  function audio.isFinished(_name) return true end
+  local resources = {}
+  function resources.resolve(key) return { key = key, lease = key } end
+  function resources.release(_lease) return true end
+  local player = assert(BattleAnimationPlayer.new({
+    scene = scene,
+    audio = audio,
+    resources = resources,
+    tasks = {
+      create = function(kind, args, context, collaborators)
+        return BattleEffectTasks.create(kind, args, context, collaborators)
+      end,
+    },
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start({
+    launchId = "empty-partner-probe",
+    packetId = 1,
+    topology = {
+      attacker = { combatant = 3, activation = 3, sideType = 3 },
+      defender = { combatant = 1, activation = 1, sideType = 2 },
+      targets = { { combatant = 1, activation = 1, sideType = 2 } },
+      sourceBattlers = {
+        { combatant = 1, activation = 1, sideType = 2 },
+        { combatant = 2, activation = 2, sideType = 4 },
+        { combatant = 3, activation = 3, sideType = 3 },
+      },
+    },
+  }, {
+    entry = "main",
+    instructions = {
+      {
+        op = "create-pokemon-sprite",
+        values = { 0 },
+        battlerTarget = "first-battler-for-active-position-first",
+        spriteSlot = 4,
+        runtimeSelection = "battler-pokemon-picture-resource",
+        taskKind = "pokemon-battler-sprite-slot",
+      },
+      { op = "reset-blend-alpha" },
+    },
+    subprograms = {},
+    taskKinds = {},
+  }))
+  for _ = 1, 20 do
+    player:stepSourceTick({ tick = 1 })
+    if player:status(handle) ~= "running" and player:status(handle) ~= "waiting" then
+      break
+    end
+  end
+  Assert.equal(player:status(handle), "complete", "the empty partner program completes")
+  Assert.isNil(scene:animationSprite(4), "the empty partner slot draws nothing")
+  Assert.equal(#scene:effectViews(), 0, "the empty partner publishes no copy")
+  player:dispose()
   scene:release()
 end
 
@@ -1207,12 +1478,12 @@ function T.palette_pulse_accepts_a_compiled_zero_frame_interval()
       pauseTicks = 0,
     },
   }, occurrenceContext(), services))
-  for _ = 1, 2 do
+  for _ = 1, 72 do
     task:stepSourceTick({ tick = 1 })
     Assert.isTrue(task:status() ~= "complete", "the repeats have not completed early")
   end
   task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "a zero frame interval still retires on its compiled repeat count")
+  Assert.equal(task:status(), "complete", "three native fade cycles retire on the seventy-third tick")
   task:dispose()
 end
 
@@ -1266,7 +1537,7 @@ function T.borrowed_player_leases_are_never_reacquired()
   task:dispose()
 end
 
-function T.negative_offsets_wrap_without_leaking()
+function T.negative_offsets_persist_without_leaking()
   local scene = sceneWithPair()
   local services, journal = journalServices(scene)
   local activation = { combatant = 1, activation = 1 }
@@ -1275,15 +1546,42 @@ function T.negative_offsets_wrap_without_leaking()
     activation = activation,
   }, occurrenceContext(), services))
   task:stepSourceTick({ tick = 1 })
+  Assert.isNil(scene:pictureState(activation), "the slide initialization frame writes nothing")
+  task:stepSourceTick({ tick = 1 })
   local running = scene:pictureState(activation)
   Assert.isTrue(running ~= nil, "the running offset owns its activation patch")
-  for _ = 1, 9 do
+  Assert.equal(running.pictureXOffset, -2, "the first motion frame steps the fixed-point slide")
+  for _ = 1, 10 do
     task:stepSourceTick({ tick = 1 })
+    Assert.isTrue(task:status() ~= "complete", "the slide outlives its motion frames")
   end
-  Assert.equal(task:status(), "complete", "the wrapped offset completes at its duration")
-  Assert.isNil(scene:pictureState(activation), "completion restores the owned activation exactly")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the slide completes on its destroy frame")
+  local kept = assert(scene:pictureState(activation), "the slide endpoint persists past completion")
+  Assert.equal(kept.pictureXOffset, -16, "completion keeps the signed offset in the rigid geometry")
+  Assert.isNil(kept.pictureXOffset2, "the kept offset never shifts the sampled crop")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the offset run releases every holding once")
+end
+
+function T.slide_battler_mirrors_persists_and_holds_the_native_frames()
+  local scene = sceneWithPair()
+  local services, _ = journalServices(scene)
+  local task = assert(BattleEffectTasks.create("pokemon-picture-selected-horizontal-offset-transition", {
+    parameters = { pictureTarget = "opposing-battler", durationTicks = 1, signedOffset = 8 },
+    activation = { combatant = 3, activation = 3 },
+  }, occurrenceContext(), services))
+  task:stepSourceTick({ tick = 1 })
+  Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "the initialization frame writes nothing")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(scene:pictureState({ combatant = 3, activation = 3 }).pictureXOffset, -8, "the enemy slide mirrors")
+  task:stepSourceTick({ tick = 1 })
+  Assert.isTrue(task:status() ~= "complete", "the exhausted frame precedes the destroy frame")
+  Assert.equal(scene:pictureState({ combatant = 3, activation = 3 }).pictureXOffset, -8, "the exhausted frame rewrites the endpoint")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the slide destroys on the fourth tick")
+  Assert.equal(scene:pictureState({ combatant = 3, activation = 3 }).pictureXOffset, -8, "the endpoint stays after completion")
+  task:dispose()
 end
 
 function T.admission_predicate_covers_only_implemented_kinds()
@@ -1353,14 +1651,16 @@ function T.directed_offscreen_motion_exits_each_side_away_from_center()
     foeTask:stepSourceTick({ tick = 1 })
   end
   local midFoe = assert(scene:pictureState(foe), "the running slide stages its offscreen patch")
-  Assert.equal(midFoe.pictureXOffset2, 72, "the foe slides toward its own side at half time")
-  for _ = 1, 9 do
+  Assert.equal(midFoe.pictureXOffset, 71, "the foe slides toward its own side at half time")
+  Assert.isNil(midFoe.pictureXOffset2, "the slide writes the rigid offset, never the crop byte")
+  for _ = 1, 11 do
     foeTask:stepSourceTick({ tick = 1 })
     Assert.isTrue(foeTask:status() ~= "complete", "the offscreen run outlives its prefix")
   end
   foeTask:stepSourceTick({ tick = 1 })
-  Assert.equal(foeTask:status(), "complete", "the run completes at its compiled duration")
-  Assert.isNil(scene:pictureState(foe), "completion restores the base position")
+  Assert.equal(foeTask:status(), "complete", "the run completes on its destroy frame")
+  local exited = assert(scene:pictureState(foe), "completion keeps the offscreen endpoint")
+  Assert.equal(exited.pictureXOffset, 143, "the kept endpoint is the native offscreen edge offset")
   local friend = { combatant = 1, activation = 1 }
   local friendTask = assert(BattleEffectTasks.create("pokemon-picture-linear-offscreen-transition", {
     activation = friend,
@@ -1375,11 +1675,13 @@ function T.directed_offscreen_motion_exits_each_side_away_from_center()
     friendTask:stepSourceTick({ tick = 1 })
   end
   local midFriend = assert(scene:pictureState(friend), "the player-side run stages its own patch")
-  Assert.equal(midFriend.pictureXOffset2, (256 - 72) % 256, "the player-side battler exits left")
-  for _ = 1, 10 do
+  Assert.equal(midFriend.pictureXOffset, -72, "the player-side battler exits left")
+  for _ = 1, 12 do
     friendTask:stepSourceTick({ tick = 1 })
   end
-  Assert.equal(friendTask:status(), "complete", "the player-side run completes at its duration")
+  Assert.equal(friendTask:status(), "complete", "the player-side run completes on its destroy frame")
+  local exitedFriend = assert(scene:pictureState(friend), "completion keeps the player offscreen endpoint")
+  Assert.equal(exitedFriend.pictureXOffset, -144, "the kept endpoint is the native offscreen edge offset")
   friendTask:dispose()
   Assert.equal(#journal.released, #journal.acquired, "directed runs stage no leases")
 end
@@ -1391,6 +1693,7 @@ function T.directed_offscreen_motion_uses_the_slot_exact_edge_distance()
   local services, journal = journalServices(scene)
   local context = occurrenceContext()
   context.topology.attacker.sideType = 2
+  context.topology.attacker.slot = "player-side-slot-1"
   local friend = { combatant = 1, activation = 1 }
   local task = assert(BattleEffectTasks.create("pokemon-picture-linear-offscreen-transition", {
     activation = friend,
@@ -1405,7 +1708,7 @@ function T.directed_offscreen_motion_uses_the_slot_exact_edge_distance()
     task:stepSourceTick({ tick = 1 })
   end
   local mid = assert(scene:pictureState(friend), "the slot-1 run stages its own patch")
-  Assert.equal(mid.pictureXOffset2, (256 - 60) % 256, "half time covers half the exact 120-pixel edge run")
+  Assert.equal(mid.pictureXOffset, -60, "half time covers half the exact 120-pixel edge run")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the directed run stages no leases")
 end
@@ -1426,10 +1729,10 @@ function T.directed_offscreen_motion_without_a_known_side_stays_loud()
     BattleEffectTasks.create("pokemon-picture-linear-offscreen-transition", args, {}, services)
   end, "an offscreen run without its occurrence topology never constructs")
   local context = occurrenceContext()
-  context.topology.targets[1].sideType = 7
+  context.topology.targets[1].slot = "no-such-slot"
   Assert.throws(function()
     BattleEffectTasks.create("pokemon-picture-linear-offscreen-transition", args, context, services)
-  end, "an offscreen run with an unknown side type never constructs")
+  end, "an offscreen run without a known slot column never constructs")
   Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "the refused construction publishes nothing")
 end
 
@@ -1460,6 +1763,16 @@ function T.battler_motion_holds_keep_source_timing_without_invented_motion()
     activation = { combatant = 1, activation = 1 },
     parameters = { durationTicks = 22 },
   }, occurrenceContext(), services))
+  local dashCopy = assert(scene:animationSprite(0), "the dash afterimage copy reads back")
+  Assert.equal(dashCopy.priority, 2, "the dash afterimages composite behind the attacker")
+  Assert.equal(dashCopy.grayTone, 196, "the dash afterimages carry the gray tone")
+  local dashMode = nil
+  for _, view in ipairs(scene:effectViews()) do
+    if type(view.picture) == "table" and view.picture.spriteSlot == 0 then
+      dashMode = view.picture.oamMode
+    end
+  end
+  Assert.equal(dashMode, "translucent", "the dash afterimages draw translucent")
   dash:stepSourceTick({ tick = 1 })
   Assert.isNil(
     scene:pictureState({ combatant = 1, activation = 1 }),
@@ -1503,9 +1816,9 @@ function T.battler_motion_holds_keep_source_timing_without_invented_motion()
     activation = { combatant = 3, activation = 3 },
     parameters = { pictureTarget = "target" },
   }, occurrenceContext(), services))
-  Assert.equal(reset:status(), "pending", "markers open pending")
+  Assert.equal(reset:status(), "complete", "the reset completes at creation")
   reset:stepSourceTick({ tick = 1 })
-  Assert.equal(reset:status(), "complete", "the reset retires on its first tick")
+  Assert.equal(reset:status(), "complete", "stepping the finished reset changes nothing")
   local homed = assert(scene:pictureState({ combatant = 3, activation = 3 }), "the reset writes the defender picture")
   Assert.equal(homed.pictureXOffset, 0, "the reset snaps the picture X home")
   Assert.equal(homed.pictureYOffset, 0, "the reset snaps the picture Y home")
@@ -1563,7 +1876,7 @@ local function pictureDigest(scene, combatant, activation)
   end
   return string.format(
     "%s|%s|%s|%s",
-    tostring(state.pictureXOffset2),
+    tostring(state.pictureXOffset),
     tostring(state.pictureYOffset),
     tostring(state.rotationZ),
     tostring(state.scaleX)
@@ -1582,7 +1895,7 @@ local function runProfileTrace(power)
     )
   )
   local trace = {}
-  for _ = 1, 40 do
+  for _ = 1, 60 do
     task:stepSourceTick({ tick = 1 })
     trace[#trace + 1] = pictureDigest(scene, 1, 1) .. "/" .. pictureDigest(scene, 3, 3)
     if task:status() == "complete" then
@@ -1597,8 +1910,8 @@ end
 function T.move_power_profile_selects_distinct_visible_frames()
   local low, _, lowJournal = runProfileTrace(30)
   local high, _, highJournal = runProfileTrace(90)
-  Assert.equal(#low, 10, "the low-power run spans its ten compiled ticks")
-  Assert.equal(#high, 10, "the high-power run spans its ten compiled ticks")
+  Assert.equal(#low, 43, "the low-power run spans the native init, shake, and destroy ticks")
+  Assert.equal(#high, 43, "the high-power run spans the same native ticks")
   local moved = false
   for _, frame in ipairs(low) do
     if frame ~= low[1] then
@@ -1607,12 +1920,18 @@ function T.move_power_profile_selects_distinct_visible_frames()
   end
   Assert.isTrue(moved, "the low-power run animates across its ticks instead of holding one frame")
   local distinct = false
-  for index = 1, 10 do
+  for index = 1, 43 do
     if low[index] ~= high[index] then
       distinct = true
     end
   end
   Assert.isTrue(distinct, "the two ladder powers paint distinct visible frames")
+  local weakest = runProfileTrace(10)
+  Assert.equal(
+    string.sub(weakest[2], 1, 2),
+    "2|",
+    "the default profile still shakes two pixels on its first shake tick"
+  )
   Assert.equal(#lowJournal.released, #lowJournal.acquired, "the profile run stages no leases")
 end
 
@@ -1628,12 +1947,19 @@ function T.move_power_profile_restores_both_pictures_on_completion()
     )
   )
   task:stepSourceTick({ tick = 1 })
-  Assert.isTrue(
-    scene:pictureState({ combatant = 1, activation = 1 }) ~= nil
-      or scene:pictureState({ combatant = 3, activation = 3 }) ~= nil,
-    "the running profile owns battler picture state instead of idling on a timer"
+  Assert.isNil(
+    scene:pictureState({ combatant = 1, activation = 1 }),
+    "the init tick only creates the shake"
   )
-  for _ = 1, 40 do
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(
+    scene:pictureState({ combatant = 1, activation = 1 }).pictureXOffset,
+    3,
+    "the first shake tick moves every picture by the profile shake"
+  )
+  Assert.equal(scene:scroll().x, 3, "the battlefield scroll follows the shake X")
+  Assert.equal(scene:scroll().y, 1, "the battlefield scroll follows the shake Y")
+  for _ = 1, 60 do
     if task:status() == "complete" then
       break
     end
@@ -1645,6 +1971,8 @@ function T.move_power_profile_restores_both_pictures_on_completion()
     "completion restores the attacker picture exactly"
   )
   Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "completion restores the target picture exactly")
+  Assert.equal(scene:scroll().x, 0, "completion restores the battlefield scroll X")
+  Assert.equal(scene:scroll().y, 0, "completion restores the battlefield scroll Y")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the profile run stages no leases")
 end
@@ -1666,6 +1994,7 @@ function T.move_power_profile_cancels_without_stranding_pictures()
   Assert.equal(task:status(), "cancelled", "cancellation lands on cancelled")
   Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "cancellation restores the attacker picture")
   Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "cancellation restores the target picture")
+  Assert.equal(scene:scroll().x, 0, "cancellation restores the battlefield scroll")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "cancellation stages no leases")
 end
@@ -1850,7 +2179,7 @@ function T.scanline_sine_sweep_writes_per_row_offsets_and_cleans_up()
     end
   end
   Assert.equal(task:status(), "complete", "the sine sweep completes at its compiled duration")
-  Assert.equal(#seen, 12, "the sine sweep spans its twelve compiled ticks")
+  Assert.equal(#seen, 13, "the sine sweep spans twelve wave ticks and frees on the next")
   for index, frame in ipairs(seen) do
     Assert.equal(frame, "0,0", "a scanline wave never shifts the whole viewport on tick " .. index)
   end
@@ -1881,6 +2210,7 @@ function T.scanline_wave_rows_carry_the_negated_native_wave_values()
   local rows = scene:animationFrame().scanlines
   Assert.equal(rows[1].x, 0, "row zero starts at the wave origin")
   Assert.equal(rows[2].x, -1, "row one samples one pixel past the wave value")
+  Assert.equal(rows[17].x, -15, "row sixteen floors the native wave product instead of rounding it")
   Assert.equal(rows[161].x, 28, "row 160 still carries the wave")
   Assert.equal(rows[162].x, 0, "row 161 stays outside the wave")
   task:stepSourceTick({ tick = 1 })
@@ -2010,11 +2340,22 @@ end
 
 local function backgroundLoadArgs(values)
   return {
-    values = values or { 9, 0x1234 },
+    values = values or { 9, 0 },
+    switchFunc = 1,
     screenFlipArg = 0,
     resourceKeys = BACKGROUND_RESOURCE_KEYS,
     runtimeSelection = "battle-background-screen-selection",
   }
+end
+
+local function stepTaskToCompletion(task, limit)
+  for _ = 1, limit or 60 do
+    task:stepSourceTick({ tick = 1 })
+    if task:status() == "complete" then
+      return true
+    end
+  end
+  return task:status() == "complete"
 end
 
 local function backgroundPlayback(scene, journal, attackerSide, defenderSide, arg, cleanup)
@@ -2030,7 +2371,8 @@ local function backgroundPlayback(scene, journal, attackerSide, defenderSide, ar
   local instruction = {
     op = "start-visual-task",
     taskKind = cleanup and "battle-presentation-resource-cleanup" or "battle-background-resource-load",
-    values = { 9, 0x1234 },
+    switchFunc = cleanup and 4 or 1,
+    values = { 9, 0 },
   }
   if not cleanup then
     instruction.resourceKeys = BACKGROUND_RESOURCE_KEYS
@@ -2184,7 +2526,8 @@ function T.native_background_selection_persists_until_cleanup_and_rejects_missin
       {
         op = "start-visual-task",
         taskKind = "battle-background-resource-load",
-        values = { 9, 0x1234 },
+        switchFunc = 1,
+        values = { 9, 0 },
         resourceKeys = BACKGROUND_RESOURCE_KEYS,
         runtimeSelection = "battle-background-screen-selection",
       },
@@ -2226,13 +2569,36 @@ function T.background_resource_load_installs_the_staged_layer_and_holds_it_past_
     { 200, 0, 0, 255 },
     "construction stages the layer without installing it"
   )
+  -- The fade-in switch fades the battlefield out over nine ticks
+  -- before the load step installs the staged layer.
+  for tick = 1, 9 do
+    task:stepSourceTick({ tick = 1 })
+    Assert.equal(task:status(), "running", "the load keeps switching through the fade-out")
+    Assert.equal(task:backgroundSwitchState(), 1, "the switch stays in the switching phase before the load")
+    local fade = scene:animationFrame().main.compositor.battlefieldFade
+    Assert.equal(fade.amount, (tick - 1) * 2, "battlefield levels step two per tick from black")
+    Assert.deepEqual(
+      { scene:backgroundRaster():pixel(1, 0) },
+      { 200, 0, 0, 255 },
+      "the persistent plane still shows while the battlefield fades"
+    )
+  end
   task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the load retires on its first tick")
+  Assert.equal(task:backgroundSwitchState(), 2, "the switch reaches the loaded phase at the load step")
+  local effectFade = scene:animationFrame().main.compositor.effectBackgroundFade
+  Assert.equal(effectFade.amount, 16, "the effect palettes start fully faded at the load step")
   Assert.deepEqual(
     { scene:backgroundRaster():pixel(1, 0) },
     { 0, 180, 0, 255 },
-    "the staged effect pixels replace the ordinary BG3 plane"
+    "the staged effect pixels replace the ordinary BG3 plane at the load step"
   )
+  for _ = 11, 18 do
+    task:stepSourceTick({ tick = 1 })
+    Assert.equal(task:status(), "running", "the load keeps switching through the fade-in")
+  end
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the load retires after the fade-in completes")
+  Assert.equal(task:backgroundSwitchState(), 0, "the switch reads complete after retiring")
   Assert.deepEqual(
     { scene:backgroundRaster():pixel(0, 0) },
     { 0, 0, 0, 255 },
@@ -2257,25 +2623,38 @@ function T.background_resource_cleanup_removes_the_layer_exactly_once()
   local load = assert(
     BattleEffectTasks.create("battle-background-resource-load", backgroundLoadArgs(), occurrenceContext(), services)
   )
-  load:stepSourceTick({ tick = 1 })
+  Assert.isTrue(stepTaskToCompletion(load), "the load reaches its restore-ready state")
   load:dispose()
   local cleanupServices, cleanupJournal = journalServices(scene)
   local cleanup = assert(
     BattleEffectTasks.create(
       "battle-presentation-resource-cleanup",
-      { values = { 9, 0x1234 } },
+      { values = { 9, 0 }, switchFunc = 4 },
       occurrenceContext(),
       cleanupServices
     )
   )
   Assert.equal(cleanup:status(), "pending", "cleanup opens pending")
+  -- The fade-out switch fades the effect palettes out for nine
+  -- ticks; the layer leaves at the restore step (tick 10).
+  for _ = 1, 9 do
+    cleanup:stepSourceTick({ tick = 1 })
+    Assert.deepEqual(
+      { scene:backgroundRaster():pixel(1, 0) },
+      { 0, 180, 0, 255 },
+      "the effect plane stays through the fade-out"
+    )
+  end
   cleanup:stepSourceTick({ tick = 1 })
-  Assert.equal(cleanup:status(), "complete", "cleanup retires on its first tick")
+  Assert.equal(cleanup:status(), "running", "cleanup keeps fading the restored battlefield in")
+  Assert.equal(cleanup:backgroundSwitchState(), 1, "cleanup stays switching until the fade completes")
   Assert.deepEqual(
     { scene:backgroundRaster():pixel(1, 0) },
     { 200, 0, 0, 255 },
     "removal restores the persistent BG3 plane"
   )
+  Assert.isTrue(stepTaskToCompletion(cleanup), "cleanup completes after the battlefield fade-in")
+  Assert.equal(cleanup:backgroundSwitchState(), 0, "cleanup reads complete once faded in")
   cleanup:dispose()
   cleanup:cancel("late")
   Assert.equal(cleanup:status(), "complete", "cleanup completion survives late cancellation")
@@ -2285,6 +2664,235 @@ function T.background_resource_cleanup_removes_the_layer_exactly_once()
     "repeated teardown never reinstalls or disturbs the restored plane"
   )
   Assert.equal(#cleanupJournal.released, #cleanupJournal.acquired, "cleanup stages no leases")
+end
+
+function T.background_switch_phases_release_on_the_native_ticks()
+  -- Opcode at tick T: the load step lands at T+10, the loaded phase
+  -- releases the following wait at T+11, and the complete phase
+  -- releases at T+20 while the fade-in is still running at T+11.
+  local scene = sceneWithEffectBackground()
+  local journal = { acquired = {}, released = {} }
+  local services = backgroundServices(scene, journal)
+  local played = {}
+  local tickNumber = 0
+  services.audio = {
+    play = function(sound)
+      played[#played + 1] = { sound = sound, tick = tickNumber }
+    end,
+    stop = function() end,
+    setEffectPan = function() end,
+    isFinished = function()
+      return true
+    end,
+  }
+  local player = assert(BattleAnimationPlayer.new({
+    scene = scene,
+    audio = services.audio,
+    resources = services.resources,
+    tasks = {
+      create = function(kind, args, context, collaborators)
+        return BattleEffectTasks.create(kind, args, context, collaborators)
+      end,
+    },
+    services = { onNativeFrame = function() end },
+  }))
+  assert(player:start({
+    launchId = "background-switch-phases",
+    packetId = 1,
+    topology = {
+      attacker = { combatant = 1, activation = 1, sideType = 0 },
+      targets = { { combatant = 2, activation = 2, sideType = 1 } },
+    },
+  }, {
+    entry = "main",
+    instructions = {
+      {
+        op = "start-visual-task",
+        taskKind = "battle-background-resource-load",
+        switchFunc = 1,
+        values = { 9, 0 },
+        resourceKeys = BACKGROUND_RESOURCE_KEYS,
+        runtimeSelection = "battle-background-screen-selection",
+      },
+      { op = "wait-for-battle-phase", values = { 2 } },
+      { op = "play-sound", sound = "loaded-cue" },
+      { op = "wait-for-battle-phase", values = { 0 } },
+      { op = "play-sound", sound = "done-cue" },
+    },
+    subprograms = {},
+    taskKinds = {},
+  }))
+  for _ = 1, 40 do
+    tickNumber = tickNumber + 1
+    player:stepSourceTick({ tick = 1 })
+    if #played >= 2 then
+      break
+    end
+  end
+  Assert.equal(#played, 2, "both phase waits release")
+  Assert.equal(played[1].sound, "loaded-cue", "the loaded wait releases first")
+  Assert.equal(played[1].tick, 12, "the loaded wait releases one tick after the load step")
+  Assert.equal(played[2].sound, "done-cue", "the complete wait releases second")
+  Assert.equal(played[2].tick, 21, "the complete wait releases one tick after the switch completes")
+  player:dispose()
+end
+
+function T.background_switch_scroll_starts_after_the_load_and_zeroes_on_restore()
+  -- Scroll-flagged switches start the compositor scroll from the
+  -- argument snapshot at the load step (first movement the tick
+  -- after), and the restore step zeroes every scroll register so
+  -- the restored battlefield stands still.
+  local scene = sceneWithEffectBackground()
+  local journal = { acquired = {}, released = {} }
+  local services = backgroundServices(scene, journal)
+  local args = backgroundLoadArgs({ 9, 2 })
+  args.switchParams = { -32, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+  local load = assert(BattleEffectTasks.create("battle-background-resource-load", args, occurrenceContext(), services))
+  for _ = 1, 10 do
+    load:stepSourceTick({ tick = 1 })
+  end
+  local compositor = scene:animationFrame().main.compositor
+  Assert.isNil(compositor.bgScrollDx, "the scroll start waits past the load tick host step")
+  load:stepSourceTick({ tick = 1 })
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.bgScrollDx, -32, "the scroll delta lands the tick after the load")
+  Assert.equal(compositor.bgScrollX, 0, "the scroll position starts at the authored origin")
+  Assert.isNil(compositor.bgScrollY, "a still axis is never written")
+  scene:stepHostTick()
+  Assert.equal(scene:animationFrame().main.compositor.bgScrollX, -32, "the host tick moves the plane by the delta")
+  load:stepSourceTick({ tick = 1 })
+  scene:stepHostTick()
+  Assert.equal(scene:animationFrame().main.compositor.bgScrollX, -64, "the plane keeps scrolling each tick")
+  Assert.isTrue(stepTaskToCompletion(load), "the load completes over the scrolling plane")
+  load:dispose()
+  local cleanupServices = backgroundServices(scene, { acquired = {}, released = {} })
+  local cleanup = assert(BattleEffectTasks.create(
+    "battle-presentation-resource-cleanup",
+    { values = { 9, 0 }, switchFunc = 4 },
+    occurrenceContext(),
+    cleanupServices
+  ))
+  for _ = 1, 10 do
+    cleanup:stepSourceTick({ tick = 1 })
+  end
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.bgScrollX, 0, "the restore zeroes the scroll position")
+  Assert.equal(compositor.bgScrollY, 0, "the restore zeroes the still axis too")
+  Assert.equal(compositor.bgScrollDx, 0, "the restore zeroes the horizontal delta")
+  Assert.equal(compositor.bgScrollDy, 0, "the restore zeroes the vertical delta")
+  scene:stepHostTick()
+  Assert.equal(scene:animationFrame().main.compositor.bgScrollX, 0, "the restored battlefield stays still")
+  cleanup:dispose()
+end
+
+local function paletteCycleColors(red)
+  local colors = {}
+  for index = 1, 16 do
+    colors[index] = { r = red, g = 0, b = 0 }
+  end
+  return colors
+end
+
+function T.background_switch_palette_cycle_advances_and_stops_on_restore()
+  -- The flagged cycle loads its first entry the tick after the
+  -- switch load step, walks entries at the native timer cadence,
+  -- loops, and stops at the restore step.
+  local scene = sceneWithEffectBackground()
+  local journal = { acquired = {}, released = {} }
+  local services = backgroundServices(scene, journal)
+  local args = backgroundLoadArgs({ 9, 128 })
+  args.paletteCycle = {
+    { offset = 0, duration = 2, colors = paletteCycleColors(30) },
+    { offset = 1, duration = 3, colors = paletteCycleColors(60) },
+    { offset = 2, duration = 2, colors = paletteCycleColors(90) },
+  }
+  local load = assert(BattleEffectTasks.create("battle-background-resource-load", args, occurrenceContext(), services))
+  for _ = 1, 10 do
+    load:stepSourceTick({ tick = 1 })
+  end
+  local function redAtPixel()
+    return ({ scene:backgroundRaster():pixel(1, 0) })[1]
+  end
+  Assert.equal(redAtPixel(), 0, "the staged palette shows before the first cycle step")
+  scene:stepHostTick()
+  Assert.equal(redAtPixel(), 0, "the load tick host step only arms the cycle")
+  local seen = {}
+  for _ = 1, 5 do
+    scene:stepHostTick()
+    seen[#seen + 1] = redAtPixel()
+  end
+  Assert.deepEqual(seen, { 30, 30, 60, 90, 30 }, "entries advance at the native timer cadence and loop")
+  Assert.isTrue(stepTaskToCompletion(load), "the load completes while the cycle runs")
+  load:dispose()
+  local cleanupServices = backgroundServices(scene, { acquired = {}, released = {} })
+  local cleanup = assert(BattleEffectTasks.create(
+    "battle-presentation-resource-cleanup",
+    { values = { 9, 0 }, switchFunc = 4 },
+    occurrenceContext(),
+    cleanupServices
+  ))
+  for _ = 1, 10 do
+    cleanup:stepSourceTick({ tick = 1 })
+  end
+  Assert.equal(redAtPixel(), 200, "the restore brings the persistent plane back")
+  scene:stepHostTick()
+  Assert.equal(redAtPixel(), 200, "the stopped cycle never patches again")
+  cleanup:dispose()
+end
+
+function T.background_switch_blend_crossfades_and_restores()
+  -- BlendIn copies the battlefield to the transition plane, mixes
+  -- to the held weights, and BlendOut mixes back before restoring
+  -- BG3 and dropping the copy.
+  local scene = sceneWithEffectBackground()
+  local journal = { acquired = {}, released = {} }
+  local services = backgroundServices(scene, journal)
+  local args = backgroundLoadArgs({ 9, 0 })
+  args.switchFunc = 0
+  args.switchParams = { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 }
+  local load = assert(BattleEffectTasks.create("battle-background-resource-load", args, occurrenceContext(), services))
+  load:stepSourceTick({ tick = 1 })
+  Assert.isTrue(scene:hasStripeLayer(), "the battlefield copy lands on the transition plane first")
+  local compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.priority.transition, 3, "both planes share the battle priority")
+  Assert.equal(compositor.priority.battlefield, 3, "both planes share the battle priority")
+  load:stepSourceTick({ tick = 1 })
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.blend.eva, 29, "the battlefield weight steps down from the first blend tick")
+  Assert.equal(compositor.blend.evb, 2, "the effect weight steps in")
+  Assert.isTrue(stepTaskToCompletion(load), "the blend-in completes at the held weights")
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.blend.eva, 7, "the held battlefield weight stays mixed in")
+  Assert.equal(compositor.blend.evb, 15, "the held effect weight stays mixed in")
+  Assert.isTrue(scene:hasStripeLayer(), "the battlefield copy survives the held blend")
+  load:dispose()
+  local cleanupServices = backgroundServices(scene, { acquired = {}, released = {} })
+  local cleanupArgs = { values = { 9, 0 }, switchFunc = 3, switchParams = { 0, 0, 0, 0, 0, 2, 0, 0, 0, 0 } }
+  local cleanup = assert(
+    BattleEffectTasks.create("battle-presentation-resource-cleanup", cleanupArgs, occurrenceContext(), cleanupServices)
+  )
+  cleanup:stepSourceTick({ tick = 1 })
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.blend.eva, 9, "the blend-out starts from the held register")
+  Assert.equal(compositor.blend.evb, 13, "the blend-out walks the effect weight down")
+  for _ = 2, 12 do
+    cleanup:stepSourceTick({ tick = 1 })
+  end
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.blend.eva, 31, "the blend-out overshoots to the register end")
+  Assert.equal(compositor.blend.evb, 0, "the blend-out ends on the battlefield alone")
+  cleanup:stepSourceTick({ tick = 1 })
+  Assert.deepEqual(
+    { scene:backgroundRaster():pixel(1, 0) },
+    { 200, 0, 0, 255 },
+    "the restore step brings the persistent plane back"
+  )
+  cleanup:stepSourceTick({ tick = 1 })
+  Assert.isFalse(scene:hasStripeLayer(), "the reset step drops the battlefield copy")
+  compositor = scene:animationFrame().main.compositor
+  Assert.equal(compositor.blend.mode, "none", "the reset step restores the default blend")
+  Assert.isTrue(stepTaskToCompletion(cleanup), "the blend-out completes after the reset")
+  cleanup:dispose()
 end
 
 function T.sliding_background_installs_bg2_tiles_blends_and_scrolls_offscreen()
@@ -2360,9 +2968,14 @@ function T.sliding_background_installs_bg2_tiles_blends_and_scrolls_offscreen()
   local planeRaster = scene._stripe.rasterizer:render()
   Assert.equal(planeRaster.width, 512, "the sliding plane spans the full BG2 width")
   Assert.equal(planeRaster.height, 512, "the sliding plane spans the full BG2 height, cleared below the screen file")
-  local blend = scene:animationFrame().main.compositor.blend
+  local compositor = scene:animationFrame().main.compositor
+  local blend = compositor.blend
   Assert.equal(blend.eva, 2, "the blend-in steps the first coefficient")
   Assert.equal(blend.evb, 29, "the background weight steps down with it")
+  Assert.isTrue(compositor.firstTarget.transition == true, "the wave blends as the first target")
+  Assert.isTrue(blend.firstTarget == nil, "blend targets ride the compositor, not the blend record")
+  Assert.isTrue(compositor.secondTarget.objects == nil, "objects are not a second-target role")
+  Assert.isTrue(compositor.objTargets.second == true, "objects ride the object-target mask")
   local spent = 1
   while task:status() ~= "complete" do
     task:stepSourceTick({ tick = 1 })
@@ -2427,9 +3040,12 @@ function T.sprite_slide_in_contest_flips_dx_and_starts_from_the_native_blend()
   task:stepSourceTick({ tick = 1 })
   Assert.equal(journal.acquired[3], keys.screenContextFlag, "the contest screen wins the three-way selection")
   Assert.equal(scene._stripe.scrollX, 7, "the contest flips the horizontal step before the first scroll")
-  local blend = scene:animationFrame().main.compositor.blend
+  local compositor = scene:animationFrame().main.compositor
+  local blend = compositor.blend
   Assert.equal(blend.eva, 2, "the sprite slide blend-in steps the first coefficient")
   Assert.equal(blend.evb, 14, "the sprite slide blend-in starts from EVB 16, not 31")
+  Assert.isTrue(compositor.firstTarget.transition == true, "the sprite slide blends as the first target")
+  Assert.isTrue(blend.firstTarget == nil, "blend targets ride the compositor, not the blend record")
   task:dispose()
 end
 
@@ -2440,11 +3056,19 @@ function T.background_resource_failures_stay_closed()
   local first = assert(
     BattleEffectTasks.create("battle-background-resource-load", backgroundLoadArgs(), occurrenceContext(), services)
   )
-  first:stepSourceTick({ tick = 1 })
+  for _ = 1, 10 do
+    first:stepSourceTick({ tick = 1 })
+  end
   local second = assert(
     BattleEffectTasks.create("battle-background-resource-load", backgroundLoadArgs(), occurrenceContext(), services)
   )
-  local ok, failure = pcall(second.stepSourceTick, second, { tick = 1 })
+  local ok, failure = true, nil
+  for _ = 1, 10 do
+    ok, failure = pcall(second.stepSourceTick, second, { tick = 1 })
+    if not ok then
+      break
+    end
+  end
   Assert.isTrue(not ok, "a duplicate effect layer never installs twice")
   Assert.isTrue(
     string.find(tostring(failure), "effect layer keys are unique", 1, true) ~= nil,
@@ -2457,18 +3081,17 @@ function T.background_resource_failures_stay_closed()
   local cleanup = assert(
     BattleEffectTasks.create(
       "battle-presentation-resource-cleanup",
-      { values = { 9, 0x1234 } },
+      { values = { 9, 0 }, switchFunc = 4 },
       occurrenceContext(),
       bareServices
     )
   )
   -- Restoring an already-clean plane is a silent no-op: shipped
-  -- restores run unconditionally (SUPERPOWER restores with no staged
-  -- load in its program), so only a missing layer is tolerated while
-  -- duplicate installs and malformed loads keep failing closed below.
-  local removed, removeFailure = pcall(cleanup.stepSourceTick, cleanup, { tick = 1 })
+  -- restores run unconditionally, so only a missing layer is
+  -- tolerated while duplicate installs and malformed loads keep
+  -- failing closed below.
+  local removed = stepTaskToCompletion(cleanup)
   Assert.isTrue(removed, "restoring an absent layer succeeds silently")
-  Assert.isNil(removeFailure, "the tolerant restore carries no failure")
   Assert.equal(cleanup:status(), "complete", "the tolerant restore still retires")
   Assert.deepEqual(
     { bare:backgroundRaster():pixel(1, 0) },
@@ -2589,11 +3212,17 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
       services
     )
   )
+  local created = assert(scene:pictureState(activation), "the lunge owns its patch right after creation")
+  Assert.equal(created.pictureXOffset, 7, "the creation step already interpolates halfway")
+  Assert.equal(created.pictureYOffset, -4, "the creation step already rises halfway")
   outLeg:stepSourceTick({ tick = 1 })
   local mid = assert(scene:pictureState(activation), "the lunge owns its patch while running")
-  Assert.equal(mid.pictureXOffset, 7, "the out-leg interpolates from base on its first tick")
+  Assert.equal(mid.pictureXOffset, 14, "the first tick after creation reaches the endpoint")
+  Assert.isTrue(outLeg:status() ~= "complete", "the endpoint frame does not complete the lunge")
   outLeg:stepSourceTick({ tick = 1 })
-  Assert.equal(outLeg:status(), "complete", "the out-leg completes on its compiled duration")
+  Assert.isTrue(outLeg:status() ~= "complete", "the exhausted rewrite still holds the endpoint")
+  outLeg:stepSourceTick({ tick = 1 })
+  Assert.equal(outLeg:status(), "complete", "the lunge completes on the destroy tick after the rewrite")
   local held =
     assert(scene:pictureState(activation), "the out-leg endpoint persists past completion for the impact wait")
   Assert.equal(held.pictureXOffset, 14, "the persisted endpoint keeps the full lunge distance")
@@ -2607,12 +3236,15 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
       services
     )
   )
+  local backCreated = assert(scene:pictureState(activation), "the return leg owns its patch right after creation")
+  Assert.equal(backCreated.pictureXOffset, 7, "the return leg creation step chains from the displaced position")
+  Assert.equal(backCreated.pictureYOffset, -4, "the return leg creation step chains both axes from the displaced position")
   backLeg:stepSourceTick({ tick = 1 })
   local chained = assert(scene:pictureState(activation), "the return leg owns its patch while running")
-  Assert.equal(chained.pictureXOffset, 7, "the return leg chains from the displaced position")
-  Assert.equal(chained.pictureYOffset, -4, "the return leg chains both axes from the displaced position")
+  Assert.equal(chained.pictureXOffset, 0, "the return leg reaches home on its first tick after creation")
   backLeg:stepSourceTick({ tick = 1 })
-  Assert.equal(backLeg:status(), "complete", "the return leg completes on its compiled duration")
+  backLeg:stepSourceTick({ tick = 1 })
+  Assert.equal(backLeg:status(), "complete", "the return leg completes on its destroy tick")
   local home = assert(scene:pictureState(activation), "the return endpoint persists like the out-leg")
   Assert.equal(home.pictureXOffset, 0, "the chained return lands back on base")
   Assert.equal(home.pictureYOffset, 0, "the chained return lands back on base on both axes")
@@ -2627,7 +3259,9 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
   )
   cancelled:stepSourceTick({ tick = 1 })
   cancelled:cancel("superseded")
-  Assert.isNil(scene:pictureState(activation), "cancelling a lunge still drops its owned patch")
+  local restored = assert(scene:pictureState(activation), "the completed legs keep their saved home state")
+  Assert.equal(restored.pictureXOffset, 0, "cancelling a lunge drops its patch back to the saved X")
+  Assert.equal(restored.pictureYOffset, 0, "cancelling a lunge drops its patch back to the saved Y")
   cancelled:dispose()
   local foeScene = sceneWithPair()
   local foeServices, _ = journalServices(foeScene)
@@ -2642,7 +3276,8 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
   )
   foeLunge:stepSourceTick({ tick = 1 })
   foeLunge:stepSourceTick({ tick = 1 })
-  Assert.equal(foeLunge:status(), "complete", "the foe lunge completes on its compiled duration")
+  foeLunge:stepSourceTick({ tick = 1 })
+  Assert.equal(foeLunge:status(), "complete", "the foe lunge completes on its destroy tick")
   local mirrored = assert(foeScene:pictureState(foeActivation), "the foe lunge persists its endpoint")
   Assert.equal(mirrored.pictureXOffset, -14, "the foe lunge mirrors X away from the player")
   Assert.equal(mirrored.pictureYOffset, 8, "the foe lunge mirrors Y away from the player")
@@ -2656,13 +3291,94 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
     taskContext = "pokemon-picture",
     parameters = { pictureTarget = "active-battler", durationTicks = 2, signedOffset = 24 },
   }, enemyAttackerContext(), slideServices))
+  local slideCreated = assert(slideScene:pictureState(foeActivation), "the slide owns its patch right after creation")
+  Assert.equal(slideCreated.pictureXOffset, -12, "the slide creation step already travels half the offset")
+  slide:stepSourceTick({ tick = 1 })
+  local slideMid = assert(slideScene:pictureState(foeActivation), "the slide owns its patch while running")
+  Assert.equal(slideMid.pictureXOffset, -24, "the slide reaches its endpoint on its first tick after creation")
+  Assert.isTrue(slide:status() ~= "complete", "the slide endpoint frame does not complete the slide")
   slide:stepSourceTick({ tick = 1 })
   slide:stepSourceTick({ tick = 1 })
-  Assert.equal(slide:status(), "complete", "the slide completes on its compiled duration")
+  Assert.equal(slide:status(), "complete", "the slide completes on its destroy tick")
   local slid = assert(slideScene:pictureState(foeActivation), "the slide endpoint persists for its return leg")
   Assert.equal(slid.pictureXOffset, -24, "the foe slide mirrors X through the rigid geometry offset")
   Assert.isNil(slid.pictureXOffset2, "the slide never shifts the sampled crop")
   slide:dispose()
+end
+
+function T.chained_slides_peak_and_return_without_drift()
+  local scene = sceneWithPair()
+  local services, _ = journalServices(scene)
+  local activation = { combatant = 1, activation = 1 }
+  local function slide(offset, duration)
+    local task = assert(BattleEffectTasks.create("pokemon-picture-selected-position-offset-transition", {
+      callback = "pokemon-picture-selected-position-offset-transition",
+      taskContext = "pokemon-picture",
+      parameters = { pictureTarget = "active-battler", durationTicks = duration, signedOffset = offset },
+    }, occurrenceContext(), services))
+    for _ = 1, duration + 1 do
+      task:stepSourceTick({ tick = 1 })
+    end
+    Assert.equal(task:status(), "complete", "the chained slide completes after its duration plus the boundary ticks")
+    local held = assert(scene:pictureState(activation), "the chained slide endpoint persists")
+    task:dispose()
+    return held.pictureXOffset
+  end
+  for _ = 1, 2 do
+    Assert.equal(slide(8, 8), 8, "the first chained slide peaks at +8")
+    Assert.equal(slide(-16, 16), -8, "the second chained slide peaks at -8")
+    Assert.equal(slide(8, 8), 0, "the chained slides end back at zero")
+  end
+end
+
+function T.partner_lunge_roles_create_no_task_in_singles()
+  local scene = sceneWithPair()
+  local services, _ = journalServices(scene)
+  for _, kind in ipairs({
+    "pokemon-picture-position-offset-transition",
+    "pokemon-picture-selected-position-offset-transition",
+    "pokemon-picture-selected-horizontal-offset-transition",
+  }) do
+    local parameters = { pictureTarget = "opposing-battler-pair-when-enabled", durationTicks = 2, signedOffset = 8 }
+    if kind == "pokemon-picture-position-offset-transition" then
+      parameters = { pictureTarget = "opposing-battler-pair-when-enabled", durationTicks = 2, offsetX = 0, offsetY = 8 }
+    end
+    local task = assert(BattleEffectTasks.create(kind, { parameters = parameters }, occurrenceContext(), services))
+    Assert.equal(task:status(), "complete", "a missing partner completes at creation: " .. kind)
+    Assert.isNil(scene:pictureState({ combatant = 3, activation = 3 }), "the defender is not moved for its partner")
+    Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the attacker is not moved either")
+    task:dispose()
+  end
+end
+
+function T.partner_lunge_roles_move_the_partner_in_doubles()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local services, _ = journalServices(scene)
+  local context = occurrenceContext()
+  context.topology.defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 }
+  context.topology.targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 3, activation = 3, sideType = 3 },
+    { combatant = 4, activation = 4, sideType = 5 },
+  }
+  local task = assert(BattleEffectTasks.create("pokemon-picture-position-offset-transition", {
+    parameters = { pictureTarget = "opposing-battler-pair-when-enabled", durationTicks = 2, offsetX = 0, offsetY = 8 },
+  }, context, services))
+  Assert.isTrue(task:status() ~= "complete", "a present partner keeps the lunge running")
+  local partnerAtCreation =
+    assert(scene:pictureState({ combatant = 3, activation = 3 }), "the partner owns the lunge at creation")
+  Assert.equal(partnerAtCreation.pictureYOffset, -4, "only the partner moves at creation, mirrored for its enemy side")
+  task:stepSourceTick({ tick = 1 })
+  local partner = assert(scene:pictureState({ combatant = 3, activation = 3 }), "the partner owns the lunge")
+  Assert.equal(partner.pictureYOffset, -8, "the partner reaches the mirrored endpoint on the next tick")
+  Assert.isNil(scene:pictureState({ combatant = 4, activation = 4 }), "the defender itself stays put")
+  task:dispose()
 end
 
 local ZIGZAG_SLASH_KIND = "pokemon-picture-zigzag-slash"
@@ -2773,7 +3489,15 @@ function T.zigzag_slash_drives_the_native_six_leg_assault()
   Assert.equal(openAlpha, 1, "the sprite stays opaque through the legs")
   task:stepSourceTick({ tick = 1 })
   local _, _, fadeAlpha = zigzagCenter(services)
-  Assert.equal(fadeAlpha, 15 / 16, "the sprite fades over the native 16 ticks")
+  Assert.equal(fadeAlpha, 1, "the fading sprite publishes full alpha; the blend registers carry the fade")
+  local fadePicture = assert(services.scene:effectViews()[1].picture, "the fading sprite publishes")
+  Assert.equal(fadePicture.oamPriority, 1, "the magnifier keeps its authored OAM priority")
+  Assert.equal(fadePicture.oamMode, "translucent", "the magnifier turns translucent for the blend fade")
+  Assert.deepEqual(
+    services.scene:blendCoefficients(),
+    { blendCoefficientA = 15, blendCoefficientB = 1 },
+    "the blend fade steps one coefficient on its first tick"
+  )
   for tick = 86, 100 do
     task:stepSourceTick({ tick = 1 })
     Assert.isTrue(task:status() ~= "complete", "the restore flash holds completion at tick " .. tick)
@@ -2890,16 +3614,19 @@ function T.shake_targets_shakes_the_named_pictures_around_their_base()
   local defender = { combatant = 3, activation = 3 }
   local task = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, shakeTargetsArgs(), occurrenceContext(), services))
   Assert.equal(task:status(), "pending", "shake targets open pending")
-  local expectedX = { 1, 0, -1, 0, 1, 0, -1 }
-  for tick = 1, 7 do
+  task:stepSourceTick({ tick = 1 })
+  Assert.isTrue(task:status() ~= "complete", "the init tick does not complete the shake")
+  Assert.isNil(scene:pictureState(defender), "the init tick writes no shake displacement")
+  local expectedX = { 1, 0, -1, 0, 1, 0, -1, 0, 0 }
+  for tick = 2, 10 do
     task:stepSourceTick({ tick = 1 })
     Assert.isTrue(task:status() ~= "complete", "the shake outlives tick " .. tick)
     local shown = assert(scene:pictureState(defender), "the shake owns its patch on tick " .. tick)
-    Assert.equal(shown.pictureXOffset, expectedX[tick], "shake X alternates ±amp on tick " .. tick)
+    Assert.equal(shown.pictureXOffset, expectedX[tick - 1], "shake X alternates ±amp on tick " .. tick)
     Assert.equal(shown.pictureYOffset, 0, "shake Y holds its zero amp on tick " .. tick)
   end
   task:stepSourceTick({ tick = 1 })
-  Assert.equal(task:status(), "complete", "the shake completes after its count cycles")
+  Assert.equal(task:status(), "complete", "the shake completes on its destroy tick")
   Assert.isNil(scene:pictureState(defender), "completion restores the undisplaced base")
   Assert.equal(#journal.released, #journal.acquired, "completion stages no leases")
   task:dispose()
@@ -2918,6 +3645,34 @@ function T.shake_targets_cancel_restores_the_owned_base()
   Assert.isNil(scene:pictureState(defender), "cancellation restores the undisplaced base")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "cancellation stages no leases")
+end
+
+function T.shake_targets_rides_a_kept_offset_and_cancellation_returns_to_it()
+  local scene = sceneWithPair()
+  local services, journal = journalServices(scene)
+  local defender = { combatant = 3, activation = 3 }
+  local context = occurrenceContext()
+  context.occurrenceKey = "shake-occ"
+  scene:writeBattlerAnimation(context.occurrenceKey, defender, { pictureXOffset = -24 })
+  local task = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, shakeTargetsArgs(), context, services))
+  local expectedX = { -24, -23, -24, -25, -24, -23, -24, -25, -24, -24 }
+  for tick = 1, 10 do
+    task:stepSourceTick({ tick = 1 })
+    local shown = assert(scene:pictureState(defender), "the shake owns its patch on tick " .. tick)
+    Assert.equal(shown.pictureXOffset, expectedX[tick], "the shake rides the kept offset on tick " .. tick)
+  end
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the kept-offset shake completes")
+  Assert.equal(scene:pictureState(defender).pictureXOffset, -24, "completion returns to the kept offset")
+  local cancelled = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, shakeTargetsArgs(), context, services))
+  cancelled:stepSourceTick({ tick = 1 })
+  cancelled:stepSourceTick({ tick = 1 })
+  cancelled:cancel("superseded")
+  Assert.equal(scene:pictureState(defender).pictureXOffset, -24, "cancellation returns to the kept offset")
+  cancelled:dispose()
+  scene:restoreBattlerAnimations(context.occurrenceKey)
+  Assert.isNil(scene:pictureState(defender).pictureXOffset, "restoring the occurrence journal drops the kept offset")
+  Assert.equal(#journal.released, #journal.acquired, "the kept-offset shake stages no leases")
 end
 
 function T.shake_targets_without_named_pictures_degrades_to_its_timing()
@@ -2952,11 +3707,14 @@ function T.shake_targets_background_flag_oscillates_the_viewport()
   args.parameters.backgroundPositionEnabled = true
   local task = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, args, occurrenceContext(), services))
   local seen = {}
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     task:stepSourceTick({ tick = 1 })
     seen[#seen + 1] = scene:scroll().x
   end
-  Assert.deepEqual(seen, { 3, 0, -3, 0 }, "the BG scroll follows the shake oscillation and returns to zero")
+  Assert.deepEqual(seen, { 0, 3, 0, -3, 0, 0 }, "the BG scroll follows the shake oscillation after the init tick")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the BG shake completes on its destroy tick")
+  Assert.equal(scene:scroll().x, 0, "the BG shake returns the viewport to zero")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the BG shake stages no leases")
 end
@@ -2976,7 +3734,7 @@ function T.shake_targets_sprite_flag_offsets_the_battler_sprites()
   args.parameters.managedSpriteOffset = true
   local task = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, args, context, services))
   local seen = {}
-  for _ = 1, 4 do
+  for _ = 1, 6 do
     task:stepSourceTick({ tick = 1 })
     local offset = nil
     for _, view in ipairs(scene:effectViews()) do
@@ -2984,11 +3742,57 @@ function T.shake_targets_sprite_flag_offsets_the_battler_sprites()
         offset = view.picture.spriteOffsetX
       end
     end
+    if offset == nil then
+      offset = false
+    end
     seen[#seen + 1] = offset
   end
-  Assert.deepEqual(seen, { 3, 0, -3, 0 }, "the battler sprite rides the shake displacement")
+  Assert.deepEqual(seen, { false, 3, 0, -3, 0, 0 }, "the battler sprite rides the shake displacement after the init tick")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the sprite shake completes on its destroy tick")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the sprite shake stages no leases")
+end
+
+function T.shake_targets_sprite_flag_in_singles_lets_the_later_task_win_slot_zero()
+  -- In singles the sprite collection has no partner gate: each script
+  -- task naming one sprite role collects slot 0, so the later task's
+  -- displacement overrides the earlier one's on the shared slot.
+  local scene = sceneWithPair()
+  local services, journal = journalServices(scene)
+  local context = occurrenceContext()
+  context.occurrenceKey = "probe:1"
+  scene:setBattlerSpriteSlot("probe:1", 0, { combatant = 3, activation = 3 }, false)
+  local function spriteShake(offsetX, pictureSet)
+    local args = shakeTargetsArgs()
+    args.parameters.offsetX = offsetX
+    args.parameters.steps = 1
+    args.parameters.pictureSets = { pictureSet }
+    args.parameters.pictureAttributeOffset = false
+    args.parameters.managedSpriteOffset = true
+    return assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, args, context, services))
+  end
+  local first = spriteShake(-20, "active-battler")
+  local second = spriteShake(20, "active-battler-pair-when-enabled")
+  local seen = {}
+  for _ = 1, 5 do
+    first:stepSourceTick({ tick = 1 })
+    second:stepSourceTick({ tick = 1 })
+    local offset = nil
+    for _, view in ipairs(scene:effectViews()) do
+      if type(view.picture) == "table" and view.picture.spriteSlot == 0 then
+        offset = view.picture.spriteOffsetX
+      end
+    end
+    if offset == nil then
+      offset = false
+    end
+    seen[#seen + 1] = offset
+  end
+  Assert.deepEqual(seen, { false, 20, 0, -20, 0 }, "the later singles sprite shake wins slot zero")
+  first:dispose()
+  second:dispose()
+  Assert.equal(#journal.released, #journal.acquired, "the singles sprite shakes stage no leases")
 end
 
 -- BattleAnimFunc_AnimateSprites draws the shared battler sprite manager for

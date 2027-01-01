@@ -317,6 +317,173 @@ function T.charge_release_keeps_variant_one_and_native_defender()
   Assert.equal(release[1].playback.topology.defender.combatant, 2, "the release keeps its native defender")
 end
 
+-- Secret Power plays the animation its battle terrain names, never
+-- its own script: the executed move stays Secret Power for narration
+-- and gating while the effect key follows the terrain table.
+function T.secret_power_selects_the_terrain_animation()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  for _, terrainCase in ipairs({
+    { terrain = "cave", root = "ROCK_THROW" },
+    { terrain = "will", root = "BODY_SLAM" },
+    { terrain = "koga", root = "POUND" },
+    { terrain = "water", root = "WATER_PULSE" },
+  }) do
+    local before = views()
+    local execution = {
+      selectedMove = "SECRET_POWER",
+      executedMove = "SECRET_POWER",
+      moment = "use",
+      branch = "default",
+      attacker = { combatant = 1, activation = 7 },
+      defender = { combatant = 2, activation = 9 },
+      targets = { { combatant = 2, activation = 9 } },
+      damage = -10,
+      power = 70,
+      friendship = 70,
+      hitOrdinal = 1,
+      hitCount = 1,
+      hitCycle = 1,
+    }
+    local packet = packetFor(before, before, {
+      rawEvent(
+        11,
+        "struck",
+        { kind = "move", key = "SECRET_POWER" },
+        { target = 2, hitIndex = 1, damage = 10, calculated = 10 },
+        { { combatant = 1, activation = 7 } },
+        { { combatant = 2, activation = 9 } },
+        { selected = "SECRET_POWER", executed = "SECRET_POWER", phase = "direct" },
+        { context = { terrain = terrainCase.terrain }, execution = execution }
+      ),
+    }, "secret-power-probe", 11)
+    local requests = select(packet, packet.events[1], geometry)
+    Assert.equal(#requests, 1, "Secret Power on " .. terrainCase.terrain .. " selects one request")
+    Assert.equal(requests[1].effectKey, terrainCase.root, "Secret Power on " .. terrainCase.terrain .. " plays its terrain animation")
+  end
+end
+
+-- The attacker-active flag means the attacker is the mon walking
+-- behind the player: an own battler whose party slot equals the
+-- view follower slot, and nobody else.
+function T.attacker_active_follows_only_the_follow_mon()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local function executionFor(attacker, defender)
+    return {
+      selectedMove = "BATON_PASS",
+      executedMove = "BATON_PASS",
+      moment = "use",
+      branch = "default",
+      attacker = attacker,
+      defender = defender,
+      targets = { defender },
+      damage = 0,
+      power = 0,
+      friendship = 70,
+    }
+  end
+  local function requestFor(before, attacker, defender, launchId)
+    local packet = packetFor(before, before, {
+      rawEvent(
+        12,
+        "struck",
+        { kind = "move", key = "BATON_PASS" },
+        { target = defender.combatant, hitIndex = 1, damage = 0, calculated = 0 },
+        { attacker },
+        { defender },
+        { selected = "BATON_PASS", executed = "BATON_PASS", phase = "direct" },
+        { context = {}, execution = executionFor(attacker, defender) }
+      ),
+    }, launchId, 12)
+    return select(packet, packet.events[1], geometry)[1]
+  end
+  local own = { combatant = 1, activation = 7 }
+  local foe = { combatant = 2, activation = 9 }
+  local follower = views()
+  follower.own[1].slot = 0
+  follower.followMonSlot = 0
+  Assert.isTrue(
+    requestFor(follower, own, foe, "follower-probe").playback.context.attackerActive,
+    "the walking follower freezes the active flag"
+  )
+  local benched = views()
+  benched.own[1].slot = 1
+  benched.followMonSlot = 0
+  Assert.isFalse(
+    requestFor(benched, own, foe, "benched-probe").playback.context.attackerActive,
+    "a different party slot freezes the flag clear"
+  )
+  Assert.isFalse(
+    requestFor(follower, foe, own, "foe-probe").playback.context.attackerActive,
+    "a foe never freezes the flag set"
+  )
+  local unfollowed = views()
+  unfollowed.own[1].slot = 0
+  Assert.isFalse(
+    requestFor(unfollowed, own, foe, "unfollowed-probe").playback.context.attackerActive,
+    "no follower freezes the flag clear"
+  )
+end
+
+-- The preparation and interception moments freeze the variants their
+-- retail calls carry: focus preparation plays the first arm, the
+-- snatch interception plays the second.
+function T.preparation_and_interception_moments_freeze_their_variants()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local before = views()
+  local focusRole = { combatant = 1, activation = 7 }
+  local focusExecution = {
+    selectedMove = "FOCUS_PUNCH",
+    executedMove = "FOCUS_PUNCH",
+    moment = "focus-preparation",
+    branch = "default",
+    attacker = focusRole,
+    defender = focusRole,
+    targets = { focusRole },
+  }
+  local snatchRole = { combatant = 2, activation = 9 }
+  local snatchExecution = {
+    selectedMove = "SNATCH",
+    executedMove = "SNATCH",
+    moment = "snatch-interception",
+    branch = "default",
+    attacker = snatchRole,
+    defender = snatchRole,
+    targets = { snatchRole },
+    damage = 0,
+    power = 0,
+    friendship = 70,
+  }
+  local packet = packetFor(before, before, {
+    rawEvent(
+      13,
+      "focus-preparation",
+      { kind = "move", key = "FOCUS_PUNCH", combatant = 1 },
+      { user = 1, target = 1 },
+      { focusRole },
+      { focusRole },
+      nil,
+      { context = {}, execution = focusExecution }
+    ),
+    rawEvent(
+      14,
+      "snatch-interception",
+      { kind = "move", key = "SNATCH", combatant = 2 },
+      { user = 2, target = 2 },
+      { snatchRole },
+      { snatchRole },
+      nil,
+      { context = {}, execution = snatchExecution }
+    ),
+  }, "moment-probe", 13)
+  local focus = select(packet, packet.events[1], geometry)
+  Assert.equal(focus[1].effectKey, "FOCUS_PUNCH", "the preparation selects the focus animation")
+  Assert.equal(focus[1].playback.context.animationVariant, 0, "the preparation freezes variant zero")
+  local snatch = select(packet, packet.events[2], geometry)
+  Assert.equal(snatch[1].effectKey, "SNATCH", "the interception selects the snatch animation")
+  Assert.equal(snatch[1].playback.context.animationVariant, 1, "the interception freezes variant one")
+  Assert.equal(snatch[1].playback.topology.attacker.combatant, 2, "the interception animates on the snatcher")
+end
+
 function T.applied_sleep_admits_while_rest_uses_its_own_move()
   local geometry = ManifestFixture.manifest().battlefield.slots
   local before = views()

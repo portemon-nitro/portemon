@@ -259,6 +259,22 @@ local function topologyPlayback(key)
   local geometry = ManifestFixture.manifest().battlefield.slots
   local requests = BattlePresentationFlow.animationPlayback(packet, event, geometry)
   local request = assert(requests[1], "the selector publishes its frozen request")
+  -- The timeline anchors every binding with its picture row and species
+  -- heights; this direct flow probe stamps the same anchored facts.
+  local topology = request.playback.topology
+  topology.attacker.pictureY = 120
+  topology.attacker.pictureHeight = 8
+  topology.attacker.shadowHeight = 4
+  for _, binding in ipairs(topology.targets) do
+    binding.pictureY = 58
+    binding.pictureHeight = 8
+    binding.shadowHeight = 4
+  end
+  if topology.defender ~= nil then
+    topology.defender.pictureY = 58
+    topology.defender.pictureHeight = 8
+    topology.defender.shadowHeight = 4
+  end
   Assert.equal(request.disposition, "admit", "the connected probe hit admits its request")
   return {
     launchId = packet.launchId,

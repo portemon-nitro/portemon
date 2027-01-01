@@ -11,6 +11,8 @@
 -- src/battle/battle_command.c and the player controller in
 -- src/battle/battle_controller_player.c.
 
+local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
+
 ---@class PresentationFacts
 local PresentationFacts = {}
 
@@ -334,10 +336,10 @@ local WEATHER_BY_FIELD_KEY = {
 }
 
 -- Field-condition keys behind the source no-field-conditions
--- predicate. Suppressed weather does not count: the source zeroes
--- the whole field-condition value while suppression holds, so
--- suppressed rain normalizes to none with no conditions, while
--- Gravity alone keeps weather none with conditions present.
+-- predicate. While suppression holds nothing counts: the source
+-- zeroes the whole field-condition value, so suppressed rain
+-- normalizes to none with no conditions, while Gravity alone
+-- keeps weather none with conditions present.
 local FIELD_CONDITION_KEYS = {
   raindance = true,
   sunnyday = true,
@@ -483,15 +485,17 @@ local function captureContext(state, scope)
     context.terrain = terrain
   end
   -- The source zeroes the whole field-condition value while a living
-  -- Cloud Nine or Air Lock holder suppresses weather, so suppressed
-  -- instances stop counting as conditions.
+  -- Cloud Nine or Air Lock holder suppresses weather, so nothing
+  -- counts as a condition while suppression holds.
   local conditions = 0
-  for _, key in ipairs(fieldConditionKeys(state)) do
-    if FIELD_CONDITION_KEYS[key] == true and not (suppressed and WEATHER_BY_FIELD_KEY[key] ~= nil) then
-      conditions = conditions + 1
+  if not suppressed then
+    for _, key in ipairs(fieldConditionKeys(state)) do
+      if FIELD_CONDITION_KEYS[key] == true then
+        conditions = conditions + 1
+      end
     end
   end
-  context.noFieldConditions = conditions == 0
+  local uproarActive = false
   local battlers = {} ---@type table<integer, table<string, unknown>>
   local combatants = state.combatants
   if type(combatants) == "table" then
@@ -542,13 +546,26 @@ local function captureContext(state, scope)
                 and (instanceScope --[[@as table<string, unknown>]]).combatant == id
               then
                 substitute = true
-                break
+              elseif
+                instance.key == "uproar"
+                and type(instanceScope) == "table"
+                and (instanceScope --[[@as table<string, unknown>]]).kind == "active"
+                and (instanceScope --[[@as table<string, unknown>]]).combatant == id
+                and type(active) == "table"
+              then
+                uproarActive = true
               end
             end
           end
         end
       end
       binding.substitute = substitute
+      if type(state.effectBag) == "table" then
+        local ok, semiInvulnerable = pcall(SequenceMoveState.semiInvulnerable, state, id)
+        if ok and semiInvulnerable ~= nil then
+          binding.hidden = true
+        end
+      end
       local mon = combatant.mon
       if type(mon) == "table" then
         local appearance = {} ---@type table<string, unknown>
@@ -581,6 +598,13 @@ local function captureContext(state, scope)
     end
   end
   context.battlers = battlers
+  -- Uproar rides an active scope in this engine while the source
+  -- carries it as a field-condition counter, so a standing active
+  -- Uproar keeps a condition counting beside the field instances.
+  if uproarActive and not suppressed then
+    conditions = conditions + 1
+  end
+  context.noFieldConditions = conditions == 0
   return context
 end
 

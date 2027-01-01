@@ -41,10 +41,13 @@ local TASK_STATES = { pending = true, running = true, complete = true, cancelled
 -- Task ownership groups echoing the native counters: general tasks feed
 -- the interpreter counter wait, sound actions feed the sound wait, enemy
 -- particle work feeds the battler-effects wait, and raw visual work runs
--- outside every counter exactly like the native direct sys tasks. A loaded
--- particle system is not a task in the source; its group is outside every
--- counter and its tasks retire when the occurrence ends. The stream end
--- drains every group including raw work, so uncounted tasks hold completion
+-- outside every counter exactly like the native direct sys tasks. Script-
+-- created configured-sprite tasks are native counted tasks, so they spawn
+-- in the general group. A loaded particle system is not a task in the
+-- source; its group is outside every counter and its tasks retire when the
+-- occurrence ends. The stream end drains every group except the particle
+-- bookkeeping record, whose live emitters the completion check sums
+-- directly, and including raw work, so uncounted tasks hold completion
 -- instead of leaking past it.
 local TASK_GROUPS = { general = true, sound = true, particle = true, raw = true, system = true }
 local VOICE_ESCAPE_TICKS = 90
@@ -64,6 +67,7 @@ local VOICE_ESCAPE_TICKS = 90
 ---@field owned table<integer, table<string, unknown>> factory tasks in construction order
 ---@field voices table<integer, table<string, unknown>> staged voices in play order
 ---@field leases table<integer, table<string, unknown>> staged resource leases in stage order
+---@field createdSprites table<integer, table<string, unknown>> script-created sprite resource keys by slot
 ---@field journal table<integer, table<string, unknown>> visual intents under ownership
 ---@field wait table<string, unknown>? parked wait under re-evaluation
 ---@field endPhase integer stream-end verify phase behind completion
@@ -246,6 +250,7 @@ function BattleAnimationPlayer:start(playback, program)
     owned = {},
     voices = {},
     leases = {},
+    createdSprites = {},
     journal = {},
     wait = nil,
     endPhase = 0,
@@ -412,7 +417,11 @@ local function settle(self, occurrence, phase, fault)
   else
     retireTasks(occurrence, occurrence.cancelReason or "animation occurrence ends", failures)
   end
-  stopVoices(self, occurrence, failures)
+  if phase ~= "complete" then
+    -- Native End and EndMove never stop a started sequence: a voice
+    -- still ringing at completion rings on past the occurrence.
+    stopVoices(self, occurrence, failures)
+  end
   releaseLeases(self, occurrence, failures)
   -- Native EndMove resets the effect BG layer, the BG priorities, and the
   -- BG scroll registers once the script ends; the occurrence's own
@@ -420,6 +429,15 @@ local function settle(self, occurrence, phase, fault)
   local resetBackgrounds = self._scene.restoreAnimationBackgrounds
   if type(resetBackgrounds) == "function" then
     noteTeardown(failures, "background reset", pcall(resetBackgrounds, self._scene, owner))
+  end
+  if phase ~= "complete" then
+    -- A cancelled or failed occurrence restores the saved battler
+    -- fields its script and persisting tasks journaled under it;
+    -- completion keeps those absolute writes.
+    local restoreBattlers = self._scene.restoreBattlerAnimations
+    if type(restoreBattlers) == "function" then
+      noteTeardown(failures, "battler restore", pcall(restoreBattlers, self._scene, owner))
+    end
   end
   occurrence.phase = phase
   -- Native EndMove restores the default blend once the move animation
@@ -616,6 +634,19 @@ function BattleAnimationPlayer:_exec(occurrence)
       end
     end
   end
+  -- One owned voice record per sound key: a replay of the same
+  -- sequence reopens the record instead of appending a duplicate, so
+  -- stopping the sequence and the completion poll each see it once.
+  local function recordVoice(key)
+    for _, voice in ipairs(occurrence.voices) do
+      if voice.key == key and voice.tag == "sound" then
+        voice.stopped = false
+        voice.finished = false
+        return
+      end
+    end
+    occurrence.voices[#occurrence.voices + 1] = { key = key, tag = "sound", stopped = false, finished = false }
+  end
   function exec.spawn(kind, group, args)
     if type(kind) ~= "string" or kind == "" then
       failOccurrence(player, occurrence, "task construction names no task kind")
@@ -625,9 +656,33 @@ function BattleAnimationPlayer:_exec(occurrence)
       failOccurrence(player, occurrence, "task construction carries no valid group and arguments")
       return nil
     end
+    -- Tasks play through this occurrence-bound audio port: plays join
+    -- the occurrence voice journal so task-started sequences hold the
+    -- stream end and answer a later stop exactly like script-played
+    -- ones, while every other operation forwards untouched.
+    local function playTaskAudio(name, pan)
+      local played = player._audio.play(name, pan)
+      recordVoice(name)
+      return played
+    end
+    local function stopTaskAudio(name)
+      return player._audio.stop(name)
+    end
+    local function taskAudioFinished(name)
+      return player._audio.isFinished(name)
+    end
+    local function setTaskAudioEffectPan(pan)
+      return player._audio.setEffectPan(pan)
+    end
+    local taskAudio = {
+      play = playTaskAudio,
+      stop = stopTaskAudio,
+      isFinished = taskAudioFinished,
+      setEffectPan = setTaskAudioEffectPan,
+    }
     local ok, task = pcall(player._tasks.create, kind, args, player:_taskContext(occurrence), {
       scene = player._scene,
-      audio = player._audio,
+      audio = taskAudio,
       resources = player._resources,
       splRandomState = player._splRandomState,
     })
@@ -652,6 +707,19 @@ function BattleAnimationPlayer:_exec(occurrence)
     local record = { kind = kind, task = task, group = group, args = args, retired = false, spawnTick = player._tick }
     occurrence.owned[#occurrence.owned + 1] = record
     return record
+  end
+  -- Records the resource keys one script-created sprite slot was
+  -- staged from, so a later sprite callback can draw that sprite.
+  function exec.recordCreatedSprite(slot, resourceKeys)
+    if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 0 or type(resourceKeys) ~= "table" then
+      failOccurrence(player, occurrence, "created sprites carry a slot and resource keys")
+      return false
+    end
+    occurrence.createdSprites[slot] = resourceKeys
+    return true
+  end
+  function exec.createdSpriteKeys()
+    return occurrence.createdSprites
   end
   function exec.lease(key)
     if type(key) ~= "string" or key == "" then
@@ -683,7 +751,7 @@ function BattleAnimationPlayer:_exec(occurrence)
       failOccurrence(player, occurrence, "voice playback failure: " .. tostring(err))
       return nil
     end
-    occurrence.voices[#occurrence.voices + 1] = { key = key, tag = "sound", stopped = false, finished = false }
+    recordVoice(key)
     return key
   end
   function exec.setEffectPan(pan)
@@ -891,6 +959,29 @@ function BattleAnimationPlayer:_exec(occurrence)
     end
     return kinds
   end
+  -- Reads the latest spawned background-switch task's native state
+  -- (1 switching, 2 loaded, 0 complete): the switch task owns the
+  -- value, a retired switch reads complete, and an occurrence that
+  -- never spawned one reads nil so phase waits pass immediately.
+  function exec.backgroundSwitchState()
+    for index = #occurrence.owned, 1, -1 do
+      local record = occurrence.owned[index]
+      if record.kind == "battle-background-resource-load" or record.kind == "battle-presentation-resource-cleanup" then
+        local task = record.task
+        if type(task.backgroundSwitchState) == "function" then
+          local state = task:backgroundSwitchState()
+          if type(state) == "number" then
+            return state
+          end
+        end
+        if record.retired or task:status() == "complete" or task:status() == "cancelled" then
+          return 0
+        end
+        return 1
+      end
+    end
+    return nil
+  end
   function exec.getParam(slot)
     return occurrence.scratch[slot + 1]
   end
@@ -1019,25 +1110,6 @@ function BattleAnimationPlayer:_exec(occurrence)
   function exec.contestMode()
     return occurrence.contestMode
   end
-  -- Reports the admitted occurrence move phase behind charge/strike
-  -- dispatch. Only the two kernel-emitted phases select a half; a
-  -- missing move record or any other phase value stays unresolved so
-  -- the caller fails closed instead of guessing a presentation path.
-  function exec.movePhase()
-    local packet = occurrence.packet
-    if type(packet) ~= "table" or type(packet.event) ~= "table" then
-      return nil
-    end
-    local move = packet.event.move --[[@as unknown]]
-    if type(move) ~= "table" then
-      return nil
-    end
-    local phase = (move --[[@as table<string, unknown>]]).phase
-    if phase ~= "charge" and phase ~= "direct" then
-      return nil
-    end
-    return phase --[[@as string]]
-  end
   function exec.activationFor(selector)
     if type(selector) ~= "number" or selector % 1 ~= 0 or selector < 0 then
       return nil
@@ -1138,16 +1210,18 @@ end
 ---@return boolean verified true once the source completion condition holds
 ---@return string? hold tasks or voices behind the remaining hold, when unverified
 local function verifyCompletion(self, occurrence)
-  -- The stream end drains every owned task group including uncounted
-  -- raw visual work: a still-running task holds completion instead of
-  -- being abandoned with its resources at the terminal branch.
+  -- The stream end drains every owned task group except the particle
+  -- bookkeeping record, including uncounted raw visual work: a
+  -- still-running task holds completion instead of being abandoned
+  -- with its resources at the terminal branch. Live emitters hold
+  -- completion through the sum just below, as in the source.
   local execCount = { general = 0, sound = 0, particle = 0, raw = 0 }
   for _, record in ipairs(occurrence.owned) do
     if not record.retired and execCount[record.group] ~= nil then
       execCount[record.group] = execCount[record.group] + 1
     end
   end
-  if execCount.general ~= 0 or execCount.sound ~= 0 or execCount.particle ~= 0 or execCount.raw ~= 0 then
+  if execCount.general ~= 0 or execCount.sound ~= 0 or execCount.raw ~= 0 then
     return false, "tasks"
   end
   -- Native End also sums the active emitter count across every loaded

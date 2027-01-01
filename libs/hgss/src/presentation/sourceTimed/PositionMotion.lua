@@ -7,7 +7,6 @@
 -- the lifecycle every body shares.
 
 local BattleSlotCenters = require("libs.hgss.src.presentation.BattleSlotCenters")
-local PresentationFxMath = require("libs.hgss.src.presentation.PresentationFxMath")
 local Support = require("libs.hgss.src.presentation.sourceTimed.Support")
 
 local PositionMotion = {}
@@ -29,34 +28,86 @@ local function ownedActivation(args, context, kind, role)
   return Support.requiredActivation({ battlerTarget = battlerTarget }, context, kind)
 end
 
+---@class SourceTimedTopologyBinding
+---@field combatant integer? presented combatant behind the binding
+---@field activation integer? presented activation behind the binding
+---@field slot string? battle slot behind the binding
+---@field sideType integer? native battler side type behind the binding
+---@field pictureY number? anchored picture row behind the binding
+---@field pictureHeight number? picture height behind the binding
+---@field shadowHeight number? shadow height behind the binding
+
+-- The occurrence topology binding behind one presented combatant.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param combatant number combatant whose binding is under reading
+---@return SourceTimedTopologyBinding? frozen topology binding
+local function topologyBinding(context, combatant)
+  local topology = type(context) == "table" and context.topology or nil
+  if type(topology) ~= "table" then
+    return nil
+  end
+  local candidates = { topology.attacker, topology.defender }
+  local targets = topology.targets
+  if type(targets) == "table" then
+    for _, target in ipairs(targets) do
+      candidates[#candidates + 1] = target
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == "table" and candidate.combatant == combatant then
+      return candidate --[[@as SourceTimedTopologyBinding]]
+    end
+  end
+  return nil
+end
+
+-- The occurrence identity behind the script-staged battler sprite copies:
+-- the same launch, packet, and occurrence words the slot staging reads.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param kind string task kind under diagnosis
+---@return string occurrence owner key behind the battler sprite slots
+local function slotOwnerKey(context, kind)
+  local occurrenceId = type(context) == "table" and (context.occurrenceId or context.programKey) or nil
+  if
+    type(context) ~= "table"
+    or type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  return context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+end
+
 -- BattleAnimFunc_ShakeDefenderWithOverlay (battle_anim_move_effects.c,
 -- selector 11 of gBattleAnimFuncTable): BattleAnimUtil_InitShake(2, 0, 1, 6)
--- displaces the defender picture two pixels horizontally while two
--- BattleAnimUtil_InitScaleMotionXY legs run — seven ticks stretching a
--- battler sprite from 10/10 to 12/15 and four ticks settling back — and the
--- settle leg's exhausted frame writes the authored X/Y before the following
--- frame destroys the task. Every frame writes POKEPIC_X = x + shake.x and
--- POKEPIC_Y = y + shake.y, which is the whole visible picture timeline.
+-- displaces the defender picture two pixels horizontally while a translucent
+-- script-created battler sprite copy in slot 0 pulses through two
+-- BattleAnimUtil_InitScaleMotionXY legs — seven ticks stretching from 10/10
+-- to 12/15 and four ticks settling back — with a tenth-of-width jitter that
+-- flips sign every frame, blended over the battlefield at 28/15. Every frame
+-- writes POKEPIC_X = x + shake.x and POKEPIC_Y = y + shake.y for the picture
+-- and the same shake onto the copy; the settle leg's exhausted frame writes
+-- the authored X/Y back, returns the copy to normal OAM mode at scale 1,
+-- and the following frame destroys the task.
 local SHAKE_OVERLAY_AMPLITUDE_X = 2
 local SHAKE_OVERLAY_AMPLITUDE_Y = 0
 local SHAKE_OVERLAY_INTERVAL_TICKS = 1
 local SHAKE_OVERLAY_ROUNDS = 6
 local SHAKE_OVERLAY_STRETCH = { startX = 10, endX = 12, startY = 10, endY = 15, divisor = 10, ticks = 7 }
 local SHAKE_OVERLAY_SETTLE = { startX = 12, endX = 10, startY = 15, endY = 10, divisor = 10, ticks = 4 }
+local SHAKE_OVERLAY_BLEND_A = 28
+local SHAKE_OVERLAY_BLEND_B = 15
+local SHAKE_OVERLAY_JITTER = 0.1 -- ManagedSprite affine width jitter, in scale units
 
 ---@class SourceTimedShakeDefenderOverlay
+---@field _ownerKey string occurrence identity behind the overlay copy
 ---@field _activation table<string, unknown> defender picture the shake owns
 ---@field _phase string current native state
 ---@field _shake SourceTimedShake horizontal source shake
 ---@field _scale SourceTimedScaleMotion scale leg under advancement
----@field _inset integer battler picture inset behind the scale alignment
+---@field _jitter integer current width jitter sign, +1 or -1
 
--- The source applies both scale legs to the script-created battler sprite in
--- slot 0 (BattleAnimSystem_GetBattlerSprite) and blends it over the
--- battlefield through reg_G2_BLDALPHA at 28/15; the scene presents the
--- battler picture, not that sprite copy, so the body publishes the picture
--- position the source writes and leaves the copy's scale and its blend
--- register unreproduced.
 ---@param own SourceTimedShakeDefenderOverlay run state behind the pose
 ---@return table<string, unknown> picture overlay behind the native position writes
 local function shakeOverlayPatch(own)
@@ -64,6 +115,30 @@ local function shakeOverlayPatch(own)
     pictureXOffset = Support.clampOffset(own._shake.x),
     pictureYOffset = Support.clampOffset(own._shake.y),
   }
+end
+
+-- The source apply: the copy takes the picture's shake offset and the
+-- jittered scale pair, and the jitter sign flips for the next frame.
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedShakeDefenderOverlay run state behind the pose
+local function publishShakeOverlayCopy(sourceTimedBody, own)
+  local motion = own._scale
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(
+    scene,
+    own._ownerKey,
+    0,
+    motion.curX / Support.FX32_ONE + own._jitter * SHAKE_OVERLAY_JITTER * 256,
+    motion.curY / Support.FX32_ONE
+  )
+  scene.applyBattlerSpriteOffset(
+    scene,
+    own._ownerKey,
+    0,
+    Support.clampOffset(own._shake.x),
+    Support.clampOffset(own._shake.y)
+  )
+  own._jitter = -own._jitter
 end
 
 ---@param step table<string, integer> one gBattleAnimStretchShake-style row
@@ -79,6 +154,7 @@ end
 ---@return SourceTimedBody runnable defender shake task
 local function newShakeDefenderOverlay(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "defender")
+  local ownerKey = slotOwnerKey(context, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -88,10 +164,18 @@ local function newShakeDefenderOverlay(kind, args, context, services)
       -- write of its own.
       return true
     end
+    self:drawBattlerSprites()
+    if self:ticks() == 1 then
+      -- A copy the script stages after the callback takes the callback's
+      -- XLU mode on this frame.
+      local scene = self:scene()
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "translucent")
+    end
     own._shake:step()
     local stepped = own._scale:step()
     if own._phase == "shake" then
       self:publishPicture(own._activation, shakeOverlayPatch(own))
+      publishShakeOverlayCopy(self, own)
       if not stepped then
         -- SHAKE_OVERLAY_STATE_SHAKE retired: the source re-initializes the
         -- scale motion from 12/15 back to 10/10 for the settle leg.
@@ -102,16 +186,36 @@ local function newShakeDefenderOverlay(kind, args, context, services)
     end
     if stepped then
       self:publishPicture(own._activation, shakeOverlayPatch(own))
+      publishShakeOverlayCopy(self, own)
       return false
     end
     -- SHAKE_OVERLAY_STATE_SETTLE retired: this frame's apply runs first and
-    -- then the source writes the authored X/Y back, so the picture lands on
-    -- its presented position before the next frame destroys the task.
+    -- then the source writes the authored X/Y back, returns the copy to
+    -- normal OAM mode at scale 1 on its authored position, so the picture
+    -- lands on its presented position before the next frame destroys the task.
+    publishShakeOverlayCopy(self, own)
     self:publishPicture(own._activation, { pictureXOffset = 0, pictureYOffset = 0 })
+    local scene = self:scene()
+    scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "normal")
+    scene.applyBattlerSpriteOffset(scene, own._ownerKey, 0, 0, 0)
+    scene.setBattlerSpriteScale(scene, own._ownerKey, 0, 256, 256)
     own._phase = "retire"
     return false
   end
-  return Support.newBody(kind, services, {
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "setBattlerSpriteOamMode",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "applyBattlerSpriteOffset",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  local body = Support.newBody(kind, services, {
+    _ownerKey = ownerKey,
     _activation = activation,
     _phase = "shake",
     _shake = Support.shake(
@@ -121,7 +225,15 @@ local function newShakeDefenderOverlay(kind, args, context, services)
       SHAKE_OVERLAY_ROUNDS
     ) --[[@as SourceTimedShake]],
     _scale = shakeOverlayScale(SHAKE_OVERLAY_STRETCH) --[[@as SourceTimedScaleMotion]],
+    _jitter = 1,
   }, advance)
+  -- The callback puts the copy in XLU mode at priority 1 and draw priority
+  -- 100 and opens the 28/15 battlefield blend before its task starts.
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 0, "translucent")
+  scene.setAnimationSpritePriority(scene, 0, 1)
+  scene.setAnimationSpriteDrawPriority(scene, 0, 100)
+  body:writeScalar({ blendCoefficientA = SHAKE_OVERLAY_BLEND_A, blendCoefficientB = SHAKE_OVERLAY_BLEND_B })
+  return body
 end
 
 PositionMotion["pokemon-picture-scale-position-transition"] = newShakeDefenderOverlay
@@ -162,14 +274,14 @@ end
 -- BattleAnimFunc_SkewSlideAttackerBg (battle_anim_effects.c, selector 12):
 -- the callback hides the attacker picture (POKEPIC_VANISHED), runs its own
 -- first frame, and then shears the script-staged effect plane for the
--- twenty-four ticks of BattleAnimUtil_InitLinearMotion(0, 80, 0, 40, 24),
--- blends that plane over the battlefield (31/0 to 0/31 over sixteen frames),
--- holds ten ticks, blends back, and restores VANISHED on the frame the
--- reverse blend finishes. The skew itself is per-scanline registration
--- (BattleAnimTask_SkewSlideAttackerBgUpdateScroll) of a plane the scene does
--- not draw, so the body publishes the picture vanish and the blend register
--- the native drives, and leaves the shear, the plane's BG2 position, and its
--- cleared tile data unreproduced.
+-- twenty-four ticks of BattleAnimUtil_InitLinearMotion(0, 80, 0, 40, 24)
+-- under a travelling scanline wave (step 910, amplitude 8.0 pixels in the
+-- attacker side direction, speed 80), blends that plane over the
+-- battlefield (31/0 to 0/31 over sixteen frames), holds with the wave
+-- freed, blends back, and restores VANISHED on the frame the reverse
+-- blend finishes. The effect plane's cleared tile data stays
+-- unreproduced; its BG2 position is the plain plane the freed wave
+-- leaves behind.
 local SKEW_SLIDE_START_X = 0
 local SKEW_SLIDE_END_X = 80
 local SKEW_SLIDE_START_Y = 0
@@ -186,17 +298,60 @@ local SKEW_SLIDE_PLANE_EVB = 0
 ---@field _slide SourceTimedLinearMotion source shear motion behind the scroll boundary
 ---@field _blend SourceTimedBlendRamp? coefficient pair under advancement
 ---@field _hold integer hold ticks spent
+---@field _top integer first buffer row the shear drives
+---@field _bottom integer last buffer row the shear drives
+---@field _direction integer attacker side sign behind the shear and wave
+---@field _waveTick integer shear passes published behind the wave phase
+
+---@param numerator integer product under division
+---@return integer quotient truncated toward zero over the native divisor 100
+local function shearQuotient(numerator)
+  if numerator >= 0 then
+    return math.floor(numerator / 100)
+  end
+  return -math.floor(-numerator / 100)
+end
+
+-- BattleAnimTask_SkewSlideAttackerBgUpdateScroll: each row's horizontal
+-- register moves by the shear from the forty-row anchor plus the wave
+-- value the wave task added to its buffer line, and its vertical
+-- register by the shear from the bottom row. The native writes row i's
+-- word at buffer line i - 1, so the published row is display row i.
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedSkewSlide run state behind the row write
+local function publishSkewRows(sourceTimedBody, own)
+  own._waveTick = own._waveTick + 1
+  local wave = Support.waveRows(own._top, own._bottom, 910, own._direction * 8 * Support.FX32_ONE, 80, own._waveTick)
+  local rows = {}
+  for index = 1, 192 do
+    rows[index] = { x = 0, y = 0 }
+  end
+  for i = own._top, own._bottom do
+    local hofs = -shearQuotient((own._top + 40 - i) * own._direction * own._slide.x)
+    local vofs = -shearQuotient((own._bottom - i) * own._slide.y)
+    rows[i + 1] = { x = -hofs + wave[i + 1].x, y = -vofs }
+  end
+  sourceTimedBody:writeScanlineRows(rows, "transition")
+end
 
 -- The coefficients are the native five-bit reg_G2_BLDALPHA field (0..31);
--- the scene blend register reads them clamped to its own 0..16 range.
+-- the scene blend reads them clamped to its own 0..16 range. The opening
+-- write stages the effect-over-battlefield plane masks; later walks
+-- write only the coefficient pair.
 ---@param sourceTimedBody SourceTimedBody body under publication
 ---@param own SourceTimedSkewSlide run state behind the register write
-local function publishSkewBlend(sourceTimedBody, own)
+---@param staged boolean whether this write stages the plane masks
+local function publishSkewBlend(sourceTimedBody, own, staged)
   local blend = own._blend --[[@as SourceTimedBlendRamp]]
-  sourceTimedBody:writeScalar({
-    blendCoefficientA = blend.motion.x,
-    blendCoefficientB = blend.motion.y,
-  })
+  local patch = {
+    blend = { mode = "alpha", eva = blend.motion.x, evb = blend.motion.y, evy = 0 },
+  }
+  if staged then
+    patch.firstTarget = { world3d = false, window = false, transition = true, battlefield = false }
+    patch.secondTarget = { world3d = true, window = false, transition = false, battlefield = true }
+    patch.objTargets = { first = false, second = true }
+  end
+  sourceTimedBody:writeCompositor(patch)
 end
 
 ---@param kind string task kind under construction
@@ -206,13 +361,24 @@ end
 ---@return SourceTimedBody runnable effect-plane slide task
 local function newSkewSlide(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "attacker")
+  local binding = topologyBinding(context, activation.combatant)
+  local pictureY = binding ~= nil and binding.pictureY or nil
+  local shadowHeight = binding ~= nil and binding.shadowHeight or nil
+  local sideType = binding ~= nil and binding.sideType or nil
+  if type(pictureY) ~= "number" or type(shadowHeight) ~= "number" or type(sideType) ~= "number" then
+    Support.malformed(kind, "places the effect plane from the attacker's pokepic anchor")
+  end
+  local center = math.floor(pictureY --[[@as number]]) - math.floor(shadowHeight --[[@as number]])
+  local direction = math.floor(sideType --[[@as number]]) % 2 == 0 and 1 or -1
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local own = self --[[@as SourceTimedSkewSlide]]
     local phase = own._phase
     if phase == "scroll" then
-      if own._slide:step() then
+      local active = own._slide:step()
+      publishSkewRows(self, own)
+      if active then
         return false
       end
       -- SKEW_SLIDE_STATE_SCROLL retired: BattleAnimUtil_SetBlendBgOverBattleBg
@@ -220,19 +386,21 @@ local function newSkewSlide(kind, args, context, services)
       -- starts on the following frame.
       own._blend = blendRamp(SKEW_SLIDE_PLANE_EVA, 0, SKEW_SLIDE_PLANE_EVB, 31, SKEW_SLIDE_BLEND_TICKS)
       own._phase = "blend-in"
-      self:writeScalar({ blendCoefficientA = SKEW_SLIDE_PLANE_EVA, blendCoefficientB = SKEW_SLIDE_PLANE_EVB })
+      publishSkewBlend(self, own, true)
       return false
     end
     if phase == "blend-in" then
+      publishSkewRows(self, own)
       if own._blend:step() then
         -- SKEW_SLIDE_STATE_BLEND_IN retired: the plane cross-fade finished and
-        -- the scanline wave is disabled; the hold then re-writes the plane's
-        -- BG2 position for ten frames while the register keeps 0/31.
+        -- the scanline wave is disabled; the hold then leaves the plane at
+        -- its plain BG2 position while the register keeps 0/31.
+        self:clearScanlineRows()
         own._phase = "hold"
         own._hold = 0
         return false
       end
-      publishSkewBlend(self, own)
+      publishSkewBlend(self, own, false)
       return false
     end
     if phase == "hold" then
@@ -254,7 +422,7 @@ local function newSkewSlide(kind, args, context, services)
         self:publishPicture(own._activation, { vanished = false, pictureVisible = true })
         return false
       end
-      publishSkewBlend(self, own)
+      publishSkewBlend(self, own, false)
       return false
     end
     -- SKEW_SLIDE_STATE_END: the source frees the scanline wave, restores the
@@ -264,6 +432,10 @@ local function newSkewSlide(kind, args, context, services)
   local body = Support.newBody(kind, services, {
     _activation = activation,
     _phase = "scroll",
+    _top = math.max(center - 48, 0),
+    _bottom = math.min(center + 48, 191),
+    _direction = direction,
+    _waveTick = 0,
     _slide = Support.linear(
       SKEW_SLIDE_START_X,
       SKEW_SLIDE_END_X,
@@ -275,6 +447,10 @@ local function newSkewSlide(kind, args, context, services)
     _hold = 0,
   }, advance)
   -- The callback itself hides the picture and runs its first machine frame.
+  -- Inner doubles attacker types raise the effect plane over the 3D layer.
+  if sideType == 3 or sideType == 4 then
+    body:writeCompositor({ priority = { transition = 1, world3d = 2 } })
+  end
   body:publishPicture(activation, { vanished = true, pictureVisible = false })
   advance(body)
   return body
@@ -379,75 +555,8 @@ local function sideSign(context, combatant, kind)
   error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resolves the side of the battler it moves", 0)
 end
 
--- BattleAnimUtil_InitSinMotion (battle_anim_emitter.c) plus
--- BattleAnimUtil_UpdateSinMotion (battle_anim_util.c): the native assigns the
--- frame count directly and derives the per-frame angle step as
--- (end - start) / duration, so the angle pair walks one authored range and
--- wraps to sixteen bits per frame. This is not
--- BattleAnimUtil_InitSinMotionFromStep (battle_anim_util.c), which instead
--- derives the frame count from a step count; the circle below is the former.
----@class SourceTimedSinMotion
----@field x integer current horizontal offset in pixels
----@field y integer current vertical offset in pixels
----@field angleX integer current horizontal angle index in 0..65535
----@field angleY integer current vertical angle index in 0..65535
----@field ampX integer horizontal amplitude in fx32
----@field ampY integer vertical amplitude in fx32
----@field stepX integer horizontal angle step per tick
----@field stepY integer vertical angle step per tick
----@field remaining integer ticks left behind the motion
-local SinMotion = {}
-SinMotion.__index = SinMotion
-
----@param startX integer horizontal angle index at the first tick
----@param endX integer horizontal angle index at the last tick
----@param startY integer vertical angle index at the first tick
----@param endY integer vertical angle index at the last tick
----@param ampX integer horizontal amplitude in fx32
----@param ampY integer vertical amplitude in fx32
----@param ticks integer positive frame count
----@return SourceTimedSinMotion motion record
-local function sinMotion(startX, endX, startY, endY, ampX, ampY, ticks)
-  assert(type(ticks) == "number" and ticks >= 1, "sinusoidal motions name a positive tick count")
-  return setmetatable({
-    x = 0,
-    y = 0,
-    angleX = math.floor(startX),
-    angleY = math.floor(startY),
-    ampX = math.floor(ampX),
-    ampY = math.floor(ampY),
-    stepX = PresentationFxMath.truncDiv(math.floor(endX) - math.floor(startX), ticks),
-    stepY = PresentationFxMath.truncDiv(PresentationFxMath.u16(endY) - math.floor(startY), ticks),
-    remaining = ticks,
-  }, SinMotion)
-end
-
--- BattleAnimUtil_UpdateSinMotion: one frame of the indexed sine and cosine
--- pair, narrowed to the native s16 picture offsets after the fixed-point
--- shift.
----@param self SourceTimedSinMotion motion under advancement
----@return boolean active true while the motion had a tick to spend
-function SinMotion:step()
-  if self.remaining == 0 then
-    return false
-  end
-  self.angleX = PresentationFxMath.u16(self.angleX + self.stepX)
-  self.angleY = PresentationFxMath.u16(self.angleY + self.stepY)
-  self.remaining = self.remaining - 1
-  self.x = PresentationFxMath.s16(
-    PresentationFxMath.arithmeticShift(
-      PresentationFxMath.fxMul(PresentationFxMath.sinIdx(self.angleX), self.ampX),
-      Support.FX32_SHIFT
-    )
-  )
-  self.y = PresentationFxMath.s16(
-    PresentationFxMath.arithmeticShift(
-      PresentationFxMath.fxMul(PresentationFxMath.cosIdx(self.angleY), self.ampY),
-      Support.FX32_SHIFT
-    )
-  )
-  return true
-end
+-- The shared sin motion lives in Support.lua.
+local sinMotion = Support.sinMotion
 
 -- BattleAnimFunc_AttackerLungeKnockback (battle_anim_effects.c, selector 30):
 -- LUNGE_KNOCKBACK_STATE_INIT starts a one-orbit
@@ -605,6 +714,7 @@ local STRETCH_UP_IDENTITY_SCALE = 256
 
 ---@class SourceTimedAttackerStretchUp
 ---@field _activation table<string, unknown> attacker picture the stretch owns
+---@field _inset integer battler picture height behind the scale alignment
 ---@field _phase string current native state
 ---@field _motion SourceTimedScaleMotion? uniform scale leg under advancement
 ---@field _hold integer hold frames spent
@@ -618,9 +728,7 @@ end
 
 -- BattleAnimUtil_SetPokepicScale writes POKEPIC_AFFINEW/H from the stepped
 -- scale and BattleAnimUtil_AlignPokepicToScale then rewrites POKEPIC_Y from
--- the authored row. That alignment reads an inset of
--- BattleAnimSystem_GetBattlerHeight for this callback, which the producer does
--- not lower, so the body aligns from the flat-picture inset zero.
+-- the authored row, aligned with the battler picture height as its inset.
 ---@param own SourceTimedAttackerStretchUp run state behind the pose
 ---@return table<string, unknown> picture overlay behind the native affine writes
 local function stretchUpPatch(own)
@@ -629,7 +737,7 @@ local function stretchUpPatch(own)
     affineMode = true,
     affineWidth = motion.x,
     affineHeight = motion.y,
-    pictureYOffset = Support.alignY(0, 0, motion.curY, 0),
+    pictureYOffset = Support.alignY(0, own._inset, motion.curY, 0),
   }
 end
 
@@ -640,6 +748,7 @@ end
 ---@return SourceTimedBody runnable stretch task
 local function newAttackerStretchUp(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "attacker")
+  local inset = Support.pictureInsetFor(Support.parameters(args, kind), activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -694,6 +803,7 @@ local function newAttackerStretchUp(kind, args, context, services)
   end
   return Support.newBody(kind, services, {
     _activation = activation,
+    _inset = inset,
     _phase = "stretch",
     _motion = stretchUpScale(STRETCH_UP_STRETCH) --[[@as SourceTimedScaleMotion]],
     _hold = 0,
@@ -1031,9 +1141,11 @@ PositionMotion["pokemon-picture-vertical-offset-visibility-transition"] = newRev
 -- gBattleAnimFuncTable): the callback dims the defender picture to alpha 8,
 -- opens an eighty-pixel-wide object window over it, and walks one two-pixel
 -- crop band up the picture, alternating the band between the left and right
--- edges, over thirty-nine rows. Each row spends one band tick, one window
--- grow tick, and one row-count tick; the following hide tick clears the crop
--- and the teardown tick restores the authored alpha.
+-- edges, over thirty-nine rows. Each row spends its band ticks, then the
+-- grow and row ticks each widen the window by one row above and below;
+-- the following hide tick clears the crop and the teardown tick restores
+-- the authored alpha. The script copies the defender onto the effect
+-- layer first, and the window reveals that copy from the feet upward.
 local WIPE_STRIP_HEIGHT = 2
 local WIPE_STRIP_STEP = 79
 local WIPE_STRIP_FULL = 80
@@ -1047,11 +1159,34 @@ local WIPE_POLYGON_ALPHA = 8
 ---@field _count integer wiped rows behind the current band
 ---@field _stripWidth integer current crop band width
 ---@field _fromRight boolean the current band starts at the right edge
+---@field _left integer native column of the window left edge
+---@field _feet integer native row of the picture feet behind the window
+---@field _grow integer window rows grown above and below the feet row
+
+-- Window 0 shows every plane inside (the copied picture among them)
+-- while the effect layer hides outside, so only the revealed strip of
+-- the copy shows over the full picture.
+local WIPE_INSIDE_MASK = { world3d = true, window = true, transition = true, battlefield = true, objects = true }
+local WIPE_OUTSIDE_MASK = { world3d = true, window = true, transition = false, battlefield = true, objects = true }
 
 -- The wipe dims the picture through POKEPIC_ALPHA for its whole run, so every
--- band keeps the five-bit polygon alpha the callback wrote. The object window
--- (G2_SetWnd0Position), the window plane masks, and the two BG priority
--- rewrites the callback also performs have no scene expression.
+-- band keeps the five-bit polygon alpha the callback wrote.
+---@param sourceTimedBody SourceTimedBody body under publication
+---@param own SourceTimedWipeOutDefender run state behind the window write
+local function publishWipeWindow(sourceTimedBody, own)
+  sourceTimedBody:writeCompositor({
+    windows = {
+      win0 = {
+        x = own._left,
+        y = own._feet - own._grow,
+        width = WIPE_STRIP_FULL,
+        height = 2 * own._grow,
+        mask = WIPE_INSIDE_MASK,
+      },
+      outside = { mask = WIPE_OUTSIDE_MASK },
+    },
+  })
+end
 ---@param own SourceTimedWipeOutDefender run state behind the pose
 ---@return table<string, unknown> picture overlay behind the native band write
 local function wipeStripPatch(own)
@@ -1069,6 +1204,16 @@ end
 ---@return SourceTimedBody runnable defender wipe task
 local function newWipeOutDefender(kind, args, context, services)
   local activation = ownedActivation(args, context, kind, "defender")
+  local binding = topologyBinding(context, activation.combatant)
+  local pictureY = binding ~= nil and binding.pictureY or nil
+  local shadowHeight = binding ~= nil and binding.shadowHeight or nil
+  local sideType = binding ~= nil and binding.sideType or nil
+  local centerX = binding ~= nil and BattleSlotCenters.get(binding.slot --[[@as string?]]) or nil
+  if type(pictureY) ~= "number" or type(shadowHeight) ~= "number" or type(sideType) ~= "number" or centerX == nil then
+    Support.malformed(kind, "opens its window from the defender's pokepic anchor")
+  end
+  local feet = math.floor(pictureY --[[@as number]]) - math.floor(shadowHeight --[[@as number]]) + 40
+  assert(centerX ~= nil, "defender wipe resolves its slot center")
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -1090,12 +1235,16 @@ local function newWipeOutDefender(kind, args, context, services)
     if state == "grow-window" then
       -- WIPE_OUT_STATE_GROW_WINDOW widens the object window by one row above
       -- and below the band; only the window registers move.
+      own._grow = own._grow + 1
+      publishWipeWindow(self, own)
       own._phase = "next-row"
       return false
     end
     if state == "next-row" then
       -- WIPE_OUT_STATE_NEXT_ROW widens the window again and counts the wiped
       -- row; the thirty-ninth row hands over to the hide state.
+      own._grow = own._grow + 1
+      publishWipeWindow(self, own)
       own._count = own._count + 1
       own._phase = own._count > WIPE_LAST_ROW and "hide" or "wipe"
       return false
@@ -1104,7 +1253,11 @@ local function newWipeOutDefender(kind, args, context, services)
       -- WIPE_OUT_STATE_HIDE clears the crop window, which draws the whole
       -- revealed picture again while the dimmed alpha stays in place.
       own._phase = "teardown"
-      self:publishPicture(own._activation, { pictureVisible = false, dontDraw = false })
+      self:publishPicture(own._activation, {
+        pictureVisible = false,
+        dontDraw = false,
+        polygonAlpha = WIPE_POLYGON_ALPHA,
+      })
       return false
     end
     -- The teardown frame disables the object window, restores the BG
@@ -1119,11 +1272,19 @@ local function newWipeOutDefender(kind, args, context, services)
     _count = 0,
     _stripWidth = 0,
     _fromRight = false,
+    _left = centerX.x - 40,
+    _feet = feet,
+    _grow = 0,
   }, advance)
-  -- The callback itself dims the picture before its first scheduled frame and
-  -- opens a zero-height object window at the picture row less its shadow
-  -- height, which the window seam does not express.
+  -- The callback itself dims the picture before its first scheduled frame
+  -- and opens a zero-height object window at the picture row less its
+  -- shadow height. Inner doubles defender types also raise the effect
+  -- layer to priority zero beside the priority the copy command set.
   body:publishPicture(activation, { polygonAlpha = WIPE_POLYGON_ALPHA })
+  publishWipeWindow(body, body --[[@as SourceTimedWipeOutDefender]])
+  if sideType == 3 or sideType == 4 then
+    body:writeCompositor({ priority = { transition = 0 } })
+  end
   return body
 end
 
@@ -1153,7 +1314,6 @@ local OFFSCREEN_SLOT_SIDES = {
 ---@class SourceTimedMoveOffscreen
 ---@field _activation table<string, unknown> picture the slide owns
 ---@field _motion SourceTimedLinearMotion column offset motion
----@field _toOffscreen boolean the slide exits rather than returns
 ---@field _exhausted boolean the exhausted frame has written
 
 -- The battler's slot names both its native screen column and its side.
@@ -1231,20 +1391,51 @@ local function newMoveOffscreen(kind, args, context, services)
     end
     if not own._motion:step() then
       own._exhausted = true
-      self._persist = own._toOffscreen
+      -- Both directions leave the final truncated column in place,
+      -- exactly like the native absolute position writes.
+      self._persist = true
     end
     self:publishPicture(own._activation, { pictureXOffset = Support.clampOffset(own._motion.x) })
     return false
   end
   return Support.newBody(kind, services, {
     _activation = activation,
+    _occurrenceKey = context.occurrenceKey,
     _motion = motion,
-    _toOffscreen = toOffscreen,
     _exhausted = false,
   }, advance)
 end
 
 PositionMotion["pokemon-picture-selected-position-transition"] = newMoveOffscreen
+
+-- BattleAnimFunc_MoveBattlerLinear (battle_anim_funcs.c): the same linear
+-- slide, always toward the offscreen edge of the battler's own side.
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable linear offscreen slide task
+local function newLinearOffscreen(kind, args, context, services)
+  local parameters = {}
+  if type(args) == "table" and type(args.parameters) == "table" then
+    for field, value in
+      pairs(args.parameters --[[@as table<string, unknown>]])
+    do
+      parameters[field] = value
+    end
+  end
+  parameters.direction = "offscreen"
+  local forwarded = {}
+  if type(args) == "table" then
+    for field, value in pairs(args) do
+      forwarded[field] = value
+    end
+  end
+  forwarded.parameters = parameters
+  return newMoveOffscreen(kind, forwarded, context, services)
+end
+
+PositionMotion["pokemon-picture-linear-offscreen-transition"] = newLinearOffscreen
 
 -- BattleAnimFunc_CircleBattler (battle_anim_funcs.c, selector 10):
 -- BattleAnimUtil_InitCircleMotion starts one 0..0xFFFF sine/cosine orbit of

@@ -78,6 +78,24 @@ local function sideSign(context, activation, kind)
   return sideType % 2 == 0 and 1 or -1
 end
 
+-- The occurrence identity behind the script-staged battler sprite copies:
+-- the same launch, packet, and occurrence words the slot staging reads.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param kind string task kind under diagnosis
+---@return string occurrence owner key behind the battler sprite slots
+local function slotOwnerKey(context, kind)
+  local occurrenceId = type(context) == "table" and (context.occurrenceId or context.programKey) or nil
+  if
+    type(context) ~= "table"
+    or type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  return context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+end
+
 -- Pokepic_StartPaletteFade and the PokepicManager palette step
 -- (src/pokepic.c, PokepicManager run of drawParam.fadeCur): a fade keeps its
 -- current and end coefficient plus a per-step delay, the manager blends one
@@ -90,42 +108,54 @@ end
 ---@field finish integer end coefficient
 ---@field targetColor integer native RGB555 blend target
 ---@field active boolean the manager still walks the fade
+---@field delayCounter integer draws left before the coefficient walks
+---@field delayLength integer draws the coefficient holds (frames per step)
+---@field shown integer coefficient the manager last blended
 local PaletteFade = {}
 PaletteFade.__index = PaletteFade
 
 ---@param start integer first coefficient
 ---@param finish integer end coefficient
 ---@param targetColor integer native RGB555 blend target
+---@param framesPer integer? draws each coefficient holds before walking
 ---@return SourceTimedPaletteFade fade record
-local function paletteFade(start, finish, targetColor)
+local function paletteFade(start, finish, targetColor, framesPer)
   return setmetatable({
     current = math.floor(start),
     finish = math.floor(finish),
     targetColor = targetColor,
     active = true,
+    delayCounter = 0,
+    delayLength = math.floor(framesPer or 0),
+    shown = math.floor(start),
   }, PaletteFade)
 end
 
 -- One manager frame: reports the coefficient this tick shows and walks the
--- fade toward its end.
+-- fade toward its end, holding each coefficient for framesPer+1 draws.
 ---@return integer shown coefficient applied on this tick
 function PaletteFade:step()
-  local shown = self.current
   if not self.active then
-    return shown
+    return self.shown
   end
-  if shown == self.finish then
+  if self.delayCounter > 0 then
+    self.delayCounter = self.delayCounter - 1
+    return self.shown
+  end
+  self.shown = self.current
+  self.delayCounter = self.delayLength
+  if self.shown == self.finish then
     self.active = false
-  elseif shown > self.finish then
-    self.current = shown - 1
+  elseif self.shown > self.finish then
+    self.current = self.shown - 1
   else
-    self.current = shown + 1
+    self.current = self.shown + 1
   end
-  return shown
+  return self.shown
 end
 
--- The scene palette-fade record for the presented picture. The native delay
--- is zero for every callback in this family, so the scene blends every frame.
+-- The scene palette-fade record for the presented picture. The body owns
+-- the coefficient walk, so the scene blends the shown coefficient every frame.
 ---@param shown integer coefficient applied on this tick
 ---@return table<string, unknown> palette fade overlay
 function PaletteFade:record(shown)
@@ -228,10 +258,9 @@ ShakeAndPalette["pokemon-picture-palette-pulse-position-transition"] = newPalett
 -- over eight ticks, and destroys itself one frame after the exhausted scale
 -- frame hides the copy. The shifted subject is a script-created battler
 -- sprite copy (BattleAnimSystem_GetBattlerSprite slot 0, made by the effect
--- script): its XLU OAM mode, its draw priority and the terminal
--- ManagedSprite_SetDrawFlag hide have no scene expression, and the scene
--- presents the battler picture instead, so the body drives that picture's
--- affine pair with the copy's scale timeline and keeps the picture drawn.
+-- script): the callback puts it in XLU OAM mode at priority 1 and draw
+-- priority 100, and the task draws the battler sprite manager every frame
+-- while the copy fades and shrinks over the untouched attacker picture.
 local FADE_SHRINK_BLEND_LEVEL = 16
 local FADE_SHRINK_BLEND_TICKS = 8
 local FADE_SHRINK_BLEND_BACKGROUND = 31 -- BattleAnimUtil_SetBlendWithBattleBg(0, 31)
@@ -242,7 +271,7 @@ local FADE_SHRINK_SCALE_DIVISOR = 10
 local FADE_SHRINK_SCALE_TICKS = 8
 
 ---@class SourceTimedFadeShrinkSprite
----@field _activation table<string, unknown> attacker picture the run owns
+---@field _ownerKey string occurrence identity behind the shrinking copy
 ---@field _phase string current native state
 ---@field _blendCurrent integer fixed-point current blend coefficient
 ---@field _blendValue integer whole current sprite alpha weight
@@ -266,11 +295,8 @@ end
 ---@param own SourceTimedFadeShrinkSprite run state behind the pose
 local function publishFadeShrinkScale(sourceTimedBody, own)
   local scale = own._scale --[[@as SourceTimedScaleMotion]]
-  sourceTimedBody:publishPicture(own._activation, {
-    affineMode = true,
-    affineWidth = scale.x,
-    affineHeight = scale.y,
-  })
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, 0, scale.x, scale.y)
 end
 
 ---@param kind string task kind under construction
@@ -280,12 +306,23 @@ end
 ---@return SourceTimedBody runnable fade-in and shrink task
 local function newFadeShrinkSprite(kind, args, context, services)
   Support.parameters(args, kind)
-  local activation = ownedActivation(args, context, kind, "attacker")
+  ownedActivation(args, context, kind, "attacker")
+  local ownerKey = slotOwnerKey(context, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local own = self --[[@as SourceTimedFadeShrinkSprite]]
     local phase = own._phase
+    if phase ~= "done" then
+      self:drawBattlerSprites()
+    end
+    if self:ticks() == 1 then
+      -- A copy the script stages after the callback takes the callback's
+      -- XLU mode and opening scale on the task's first frame.
+      local scene = self:scene()
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "translucent")
+      publishFadeShrinkScale(self, own)
+    end
     if phase == "fade-in" then
       -- FADE_SHRINK_STATE_FADE_IN: BattleAnimUtil_UpdateValueMotionFx then the
       -- untouched register pair on the frame the motion exhausts.
@@ -316,6 +353,8 @@ local function newFadeShrinkSprite(kind, args, context, services)
       -- shrink frame, including the exhausted frame that then hides it.
       publishFadeShrinkScale(self, own)
       if not stepped then
+        local scene = self:scene()
+        scene.setAnimationSpriteDrawFlag(scene, 0, false)
         own._phase = "done"
       end
       return false
@@ -324,7 +363,7 @@ local function newFadeShrinkSprite(kind, args, context, services)
     return true
   end
   local body = Support.newBody(kind, services, {
-    _activation = activation,
+    _ownerKey = ownerKey,
     _phase = "fade-in",
     _blendCurrent = 0,
     _blendValue = 0,
@@ -340,6 +379,21 @@ local function newFadeShrinkSprite(kind, args, context, services)
       FADE_SHRINK_SCALE_TICKS
     ) --[[@as SourceTimedScaleMotion]],
   }, advance)
+  local scene = body:scene()
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "setBattlerSpriteOamMode",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "setAnimationSpriteDrawFlag",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 0, "translucent")
+  scene.setAnimationSpritePriority(scene, 0, 1)
+  scene.setAnimationSpriteDrawPriority(scene, 0, 100)
   -- The callback writes the copy's opening 14/10 affine scale and its 0/31
   -- blend pair itself, before its task starts, and that pose is the one the
   -- shrink leg walks from.
@@ -358,8 +412,8 @@ ShakeAndPalette["sprite-affine-scale-and-blend-transition"] = newFadeShrinkSprit
 -- back to the authored palette, the frame after that one writes the authored
 -- X/Y, and the following frame destroys the task. In a same-side battler pair
 -- the native also fades and hides the script-created battler sprite copy in
--- slot 1 and un-hides it at the end; the scene does not present that copy, so
--- only the picture writes are reproduced.
+-- slot 1 and un-hides it at the end; the copy shakes and black-fades beside
+-- the hidden picture while that pair holds.
 local BLACK_FLASH_AMPLITUDE_X = 4
 local BLACK_FLASH_AMPLITUDE_Y = 0
 local BLACK_FLASH_INTERVAL_TICKS = 1
@@ -372,6 +426,9 @@ local BLACK_FLASH_TARGET_COLOR = 0 -- RGB_BLACK
 ---@field _phase string current native state
 ---@field _shake SourceTimedShake defender shake under advancement
 ---@field _fade SourceTimedPaletteFade? black palette fade under advancement
+---@field _withSprite boolean true while the same-side pair drives slot 1
+---@field _ownerKey string? occurrence identity behind the staged copy
+---@field _slotLevel integer palette coefficient the staged copy currently shows
 
 -- POKEPIC_X = x + shake.x and POKEPIC_Y = y + shake.y address an absolute
 -- picture center, which the scene carries as offsets from the presented
@@ -395,12 +452,45 @@ end
 local function newBlackFlash(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "defender")
+  local attacker = ownedActivation(args, context, kind, "attacker")
+  local attackerType = battlerType(context, attacker.combatant, kind, "resolves the attacker it flashes from")
+  local defenderType = battlerType(context, activation.combatant, kind, "resolves the defender it flashes")
+  -- The native drives the slot 1 copy only for the two same-side pairs:
+  -- player slot 1 onto slot 2, and enemy slot 2 onto slot 1.
+  local withSprite = (attackerType == 2 and defenderType == 4) or (attackerType == 5 and defenderType == 3)
+  local ownerKey = withSprite and slotOwnerKey(context, kind) or nil
+  if withSprite then
+    local scene = Support.checkScene(services, kind)
+    for _, name in ipairs({ "applyBattlerSpriteOffset", "setAnimationSpritePaletteBlend" }) do
+      if type(scene[name]) ~= "function" then
+        Support.malformed(kind, "shakes its staged copy through the scene " .. name .. " seam")
+      end
+    end
+  end
   local sign = sideSign(context, activation, kind)
   local shake =
     Support.shake(BLACK_FLASH_AMPLITUDE_X, BLACK_FLASH_AMPLITUDE_Y, BLACK_FLASH_INTERVAL_TICKS, BLACK_FLASH_ROUNDS)
   -- The callback's `shake.x += BattleAnimUtil_GetBattlerSideSignByMode` biases
   -- the first phase, which the native toggle then carries around the cycle.
   shake.x = sign
+  -- Drives the staged slot 1 copy beside the picture: the shake moves
+  -- it by the same offsets, and its palette walks two coefficients per
+  -- tick (PaletteData steps by two), reaching black before the picture
+  -- and walking back as the picture fade-in starts.
+  ---@param self SourceTimedBody body under advancement
+  ---@param level integer palette coefficient the copy shows this tick
+  local function driveCopy(self, level)
+    local scene = self:scene()
+    local own = self --[[@as SourceTimedBlackFlash]]
+    scene.setAnimationSpritePaletteBlend(scene, 1, level, BLACK_FLASH_TARGET_COLOR)
+    scene.applyBattlerSpriteOffset(
+      scene,
+      own._ownerKey, --[[@as string]]
+      1,
+      Support.clampOffset(own._shake.x),
+      Support.clampOffset(own._shake.y)
+    )
+  end
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -408,28 +498,50 @@ local function newBlackFlash(kind, args, context, services)
     own._shake:step()
     local phase = own._phase
     if phase == "fade-out" then
+      local swapped = false
       if not own._fade.active then
         -- BLACK_FLASH_STATE_FADE_OUT retired: the black reached picture starts
         -- its walk back to the authored palette.
         own._fade = paletteFade(BLACK_FLASH_FADE_LEVEL, 0, BLACK_FLASH_TARGET_COLOR)
         own._phase = "fade-in"
+        swapped = true
       end
       self:publishPicture(own._activation, blackFlashPatch(own, own._fade:step()))
+      if own._withSprite and not swapped then
+        own._slotLevel = math.min(BLACK_FLASH_FADE_LEVEL, own._slotLevel + 2)
+        driveCopy(self, own._slotLevel)
+      elseif own._withSprite then
+        driveCopy(self, own._slotLevel)
+      end
       return false
     end
     if phase == "fade-in" then
       if not own._fade.active then
         -- BLACK_FLASH_STATE_FADE_IN retired: the source writes the authored
-        -- X/Y back before the next frame destroys the task.
-        self:publishPicture(own._activation, {
+        -- X/Y back before the next frame destroys the task. The same-side
+        -- pair also un-hides the picture and reseats its copy.
+        local patch = {
           pictureXOffset = 0,
           pictureYOffset = 0,
           paletteFade = own._fade:record(own._fade:step()),
-        })
+        }
+        if own._withSprite then
+          patch.vanished = false
+        end
+        self:publishPicture(own._activation, patch)
+        if own._withSprite then
+          local scene = self:scene()
+          scene.setAnimationSpritePaletteBlend(scene, 1, own._slotLevel, BLACK_FLASH_TARGET_COLOR)
+          scene.applyBattlerSpriteOffset(scene, own._ownerKey, --[[@as string]] 1, 0, 0)
+        end
         own._phase = "done"
         return false
       end
       self:publishPicture(own._activation, blackFlashPatch(own, own._fade:step()))
+      if own._withSprite then
+        own._slotLevel = math.max(0, own._slotLevel - 2)
+        driveCopy(self, own._slotLevel)
+      end
       return false
     end
     -- BLACK_FLASH_STATE_END: the source destroys its task.
@@ -439,12 +551,23 @@ local function newBlackFlash(kind, args, context, services)
   -- frame's manager step shows its first coefficient.
   local fade = paletteFade(0, BLACK_FLASH_FADE_LEVEL, BLACK_FLASH_TARGET_COLOR)
   fade:step()
-  return Support.newBody(kind, services, {
+  local body = Support.newBody(kind, services, {
     _activation = activation,
     _phase = "fade-out",
     _shake = shake --[[@as SourceTimedShake]],
     _fade = fade,
+    _withSprite = withSprite,
+    _ownerKey = ownerKey,
+    _slotLevel = 0,
   }, advance)
+  if withSprite then
+    -- The callback hides the picture and opens the copy's palette fade
+    -- at level zero on the activation frame itself.
+    body:publishPicture(activation, { vanished = true })
+    local scene = body:scene()
+    scene.setAnimationSpritePaletteBlend(scene, 1, 0, BLACK_FLASH_TARGET_COLOR)
+  end
+  return body
 end
 
 ShakeAndPalette["pokemon-picture-palette-fade"] = newBlackFlash
@@ -591,6 +714,7 @@ local function newGrowFlash(kind, args, context, services)
   end
   return Support.newBody(kind, services, {
     _activation = activation,
+    _occurrenceKey = context.occurrenceKey,
     _inset = Support.pictureInsetFor(parameters, activation, kind),
     _phase = "grow",
     _motion = Support.scaleMotion(100, growEnd, 100, growEnd, 100, growTicks),
@@ -606,27 +730,166 @@ end
 
 ShakeAndPalette["pokemon-picture-palette-fade-position-transition"] = newGrowFlash
 
+-- BattleAnimTask_BattlerPaletteFade (battle_anim_funcs.c): the task fades
+-- the picture palette from zero to its strength, holds its delay, fades
+-- back to zero, and repeats the cycle its count times before destroying
+-- itself. The partner roles create no task outside a double battle, so a
+-- paired target without a partner retires on its first frame unwritten.
+local PARTNER_SIDE_TYPES = { [2] = 4, [4] = 2, [3] = 5, [5] = 3 }
+
+---@class SourceTimedRepeatedPaletteFade
+---@field _activation table<string, unknown> picture the fade owns
+---@field _skip boolean the paired role has no partner in this battle
+---@field _phase string current native state
+---@field _fade SourceTimedPaletteFade? palette walk under advancement
+---@field _strength integer peak coefficient of each cycle
+---@field _framesPer integer draws each coefficient holds
+---@field _targetColor integer native RGB555 blend target
+---@field _delay integer hold ticks left in the first cycle
+---@field _count integer cycles left behind the run
+
+-- Resolves the same-side partner record behind one base battler, or nil
+-- when the battle fields no partner for it.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param base table<string, unknown>? base battler record
+---@param partnerField string topology partner binding name
+---@return table<string, unknown>? partner topology record
+local function partnerRecord(context, base, partnerField)
+  if type(base) == "table" and type(base.sideType) == "number" then
+    local wanted = PARTNER_SIDE_TYPES[
+      base.sideType --[[@as integer]]
+    ]
+    local topology = type(context) == "table" and context.topology or nil
+    local sources = type(context.sourceBattlers) == "table" and context.sourceBattlers
+      or (type(topology) == "table" and topology.sourceBattlers or nil)
+    if wanted ~= nil and type(sources) == "table" then
+      for _, candidate in ipairs(sources) do
+        if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+          return candidate --[[@as table<string, unknown>]]
+        end
+      end
+    end
+  end
+  local topology = type(context) == "table" and context.topology or nil
+  local partner = type(topology) == "table" and topology[partnerField] or nil
+  if type(partner) == "table" and type(partner.combatant) == "number" then
+    return partner --[[@as table<string, unknown>]]
+  end
+  return nil
+end
+
+---@param kind string task kind under construction
+---@param args table<string, unknown> instruction-derived construction arguments
+---@param context table<string, unknown> occurrence-bound playback context
+---@param services table<string, unknown> factory services record
+---@return SourceTimedBody runnable repeated palette fade task
+local function newRepeatedPaletteFade(kind, args, context, services)
+  local parameters = Support.parameters(args, kind)
+  local framesPer = growFlashWord(parameters, "framesPerStep", 0, 0xFFFFFFFF, kind)
+  local strength = Support.clampLevel(growFlashWord(parameters, "fadeExtent", 0, 0xFFFFFFFF, kind))
+  local targetColor = growFlashWord(parameters, "targetColor", -0x80000000, 0x7FFFFFFF, kind) % 0x8000
+  local delay = growFlashWord(parameters, "pauseTicks", 0, 0xFFFFFFFF, kind)
+  local count = growFlashWord(parameters, "repeatCount", 1, 0x7FFFFFFF, kind)
+  local name = args.battlerTarget
+  if type(name) ~= "string" and type(parameters.pictureTarget) == "string" then
+    name = parameters.pictureTarget
+  end
+  local topology = type(context) == "table" and context.topology or nil
+  local skip = false
+  if name == "attacker-related-position-when-paired" then
+    local attacker = type(topology) == "table" and topology.attacker or nil
+    skip = type(attacker) == "table" and partnerRecord(context, attacker, "attackerPartner") == nil
+  elseif name == "target-related-position-when-paired" then
+    local defender = type(topology) == "table" and topology.defender or nil
+    if defender == nil and type(topology) == "table" and type(topology.targets) == "table" then
+      defender = topology.targets[1]
+    end
+    skip = type(defender) == "table" and partnerRecord(context, defender, "defenderPartner") == nil
+  end
+  local activation = Support.requiredActivation(args, context, kind)
+  ---@param self SourceTimedBody body under advancement
+  ---@return boolean? retired
+  local function advance(self)
+    local own = self --[[@as SourceTimedRepeatedPaletteFade]]
+    if own._skip then
+      return true
+    end
+    local phase = own._phase
+    if phase == "end" then
+      return true
+    end
+    if phase == "start-fade" then
+      own._fade = paletteFade(0, own._strength, own._targetColor, own._framesPer)
+      own._phase = "wait-fade"
+    elseif phase == "wait-fade" then
+      if
+        not (own._fade --[[@as SourceTimedPaletteFade]]).active
+      then
+        own._phase = "hold"
+      end
+    elseif phase == "hold" then
+      if own._delay > 0 then
+        own._delay = own._delay - 1
+        local shown = (own._fade --[[@as SourceTimedPaletteFade]]):step()
+        self:publishPicture(own._activation, { paletteFade = own._fade:record(shown) })
+        return false
+      end
+      own._fade = paletteFade(own._strength, 0, own._targetColor, own._framesPer)
+      own._phase = "wait-restore"
+    elseif phase == "wait-restore" then
+      if
+        not (own._fade --[[@as SourceTimedPaletteFade]]).active
+      then
+        own._count = own._count - 1
+        own._phase = own._count <= 0 and "end" or "start-fade"
+      end
+    end
+    local fade = own._fade --[[@as SourceTimedPaletteFade]]
+    self:publishPicture(own._activation, { paletteFade = fade:record(fade:step()) })
+    return false
+  end
+  return Support.newBody(kind, services, {
+    _activation = activation,
+    _skip = skip,
+    _phase = "start-fade",
+    _fade = nil,
+    _strength = strength,
+    _framesPer = framesPer,
+    _targetColor = targetColor,
+    _delay = delay,
+    _count = count,
+  }, advance)
+end
+
+ShakeAndPalette["pokemon-picture-repeated-palette-fade"] = newRepeatedPaletteFade
+
 -- BattleAnimFunc_AttackerCircleFade (battle_anim_effects.c, selector 23): the
 -- callback hides the attacker picture (POKEPIC_VANISHED), opens the
 -- battlefield blend at 16/0 (BattleAnimUtil_SetBlendWithBattleBg) and starts
 -- the 16/0 -> 0/16 coefficient walk plus BattleAnimUtil_InitCircleMotion(2,
 -- 16), a sixteen-step sine orbit played twice. The orbit spins a
 -- script-created battler sprite copy (BattleAnimSystem_GetBattlerSprite slot
--- 0) in XLU OAM mode around the picture center, which the scene does not
--- present, so only the picture vanish and the blend registers are
--- reproduced. After the orbit the machine waits seventeen frames, starts the
--- reverse walk, and restores the picture visibility on the frame that walk
--- reports finished; the frame after that one destroys the task.
+-- 0) in XLU OAM mode around the picture center while the picture itself
+-- stays vanished: the copy offset is the sin motion on the eight-pixel row
+-- baseline, drawn through the battler sprite manager every frame. After the
+-- orbit the machine waits seventeen frames, starts the reverse walk, and
+-- restores the picture visibility on the frame that walk reports finished;
+-- the frame after that one destroys the task.
 local VANISH_ORBIT_STEPS = 16
 local VANISH_ORBIT_MULTIPLIER = 2
 local VANISH_ORBIT_TICKS = VANISH_ORBIT_STEPS * VANISH_ORBIT_MULTIPLIER
+local VANISH_ORBIT_AMP_X = 0x20000 -- InitCircleMotion's 2 << 16, signed by the attacker side
+local VANISH_ORBIT_AMP_Y = -0x8000
+local VANISH_ORBIT_ROW = 8
 local VANISH_DELAY_TICKS = 16
 local VANISH_BLEND_LEVEL = 16
 local VANISH_BLEND_TICKS = 32
 
 ---@class SourceTimedVanishRestore
 ---@field _activation table<string, unknown> attacker picture the run owns
+---@field _ownerKey string occurrence identity behind the circling copy
 ---@field _phase string current native state
+---@field _motion SourceTimedSinMotion circling copy orbit under advancement
 ---@field _orbit integer orbit ticks left
 ---@field _timer integer delay frames left
 ---@field _ramp SourceTimedLinearMotion? queued coefficient walk under advancement
@@ -640,6 +903,8 @@ local VANISH_BLEND_TICKS = 32
 local function newVanishRestore(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
+  local ownerKey = slotOwnerKey(context, kind)
+  local sign = sideSign(context, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -656,8 +921,18 @@ local function newVanishRestore(kind, args, context, services)
       end
     end
     local phase = own._phase
+    if phase ~= "done" then
+      self:drawBattlerSprites()
+    end
+    if self:ticks() == 1 then
+      local scene = self:scene()
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "translucent")
+    end
     if phase == "orbit" then
       if own._orbit > 0 then
+        own._motion:step()
+        local scene = self:scene()
+        scene.applyBattlerSpriteOffset(scene, own._ownerKey, 0, own._motion.x, VANISH_ORBIT_ROW + own._motion.y)
         own._orbit = own._orbit - 1
         return false
       end
@@ -681,9 +956,10 @@ local function newVanishRestore(kind, args, context, services)
       if not own._rampDone then
         return false
       end
-      -- CIRCLE_FADE_STATE_FADE retired: POKEPIC_VANISHED goes back to FALSE.
-      -- The native also re-enables the sprite copy's draw flag, which the
-      -- scene does not present.
+      -- CIRCLE_FADE_STATE_FADE retired: POKEPIC_VANISHED goes back to FALSE
+      -- and the copy's draw flag is re-enabled.
+      local scene = self:scene()
+      scene.setAnimationSpriteDrawFlag(scene, 0, true)
       self:publishPicture(own._activation, { vanished = false, pictureVisible = true })
       own._phase = "done"
       return false
@@ -693,12 +969,37 @@ local function newVanishRestore(kind, args, context, services)
   end
   local body = Support.newBody(kind, services, {
     _activation = activation,
+    _ownerKey = ownerKey,
     _phase = "orbit",
+    -- InitCircleMotion derives the angle step from the sixteen-step orbit,
+    -- then doubles the duration: two full orbits at the sixteen-step pace.
+    _motion = Support.sinMotion(
+      0,
+      0xFFFF,
+      0,
+      0xFFFF,
+      VANISH_ORBIT_AMP_X * sign,
+      VANISH_ORBIT_AMP_Y,
+      VANISH_ORBIT_STEPS
+    ) --[[@as SourceTimedSinMotion]],
     _orbit = VANISH_ORBIT_TICKS,
     _timer = 0,
     _ramp = Support.linear(VANISH_BLEND_LEVEL, 0, 0, VANISH_BLEND_LEVEL, VANISH_BLEND_TICKS) --[[@as SourceTimedLinearMotion]],
     _rampDone = false,
   }, advance)
+  local scene = body:scene()
+  for _, name in ipairs({
+    "setBattlerSpriteOamMode",
+    "applyBattlerSpriteOffset",
+    "setAnimationSpriteDrawFlag",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  local own = body --[[@as SourceTimedVanishRestore]]
+  own._motion.remaining = VANISH_ORBIT_TICKS
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 0, "translucent")
   -- The callback hides the picture, writes the opening blend pair, and queues
   -- the first coefficient walk before its task starts.
   body:publishPicture(activation, { vanished = true, pictureVisible = false })
@@ -828,7 +1129,11 @@ local function newWaddlePic(kind, args, context, services)
       -- WADDLE_STEP_STATE_TILT: the tilt motion is spent without being read,
       -- and the frame then drops into the hop.
       own._tilt:step()
-      self:publishPicture(own._activation, { rotationZ = angleIndex(own._tilt.value) })
+      self:publishPicture(own._activation, {
+        rotationZ = angleIndex(own._tilt.value),
+        pivotX = own._flip and 16 or -16,
+        pivotY = 50,
+      })
       own._hop = waddleLeg(0, WADDLE_HOP_PIXELS, WADDLE_HOP_TICKS)
       own._stepState = "hop"
       return false
@@ -837,7 +1142,12 @@ local function newWaddlePic(kind, args, context, services)
       local tilting = own._tilt:step()
       local hop = own._hop --[[@as SourceTimedLinearMotion]]
       if hop:step() then
-        local pose = { pictureXOffset = Support.clampOffset(hop.x), pictureYOffset = Support.clampOffset(hop.y) }
+        local pose = {
+          pictureXOffset = Support.clampOffset(hop.x),
+          pictureYOffset = Support.clampOffset(hop.y),
+          pivotX = own._flip and 16 or -16,
+          pivotY = 50,
+        }
         if tilting then
           pose.rotationZ = angleIndex(own._tilt.value)
         end
@@ -856,7 +1166,7 @@ local function newWaddlePic(kind, args, context, services)
       local walked = hop:step()
       local tilting = own._tilt:step()
       if tilting then
-        local pose = { rotationZ = angleIndex(own._tilt.value) }
+        local pose = { rotationZ = angleIndex(own._tilt.value), pivotX = own._flip and 16 or -16, pivotY = 50 }
         if walked then
           pose.pictureXOffset = Support.clampOffset(hop.x)
           pose.pictureYOffset = Support.clampOffset(hop.y)
@@ -868,12 +1178,20 @@ local function newWaddlePic(kind, args, context, services)
         self:publishPicture(own._activation, {
           pictureXOffset = Support.clampOffset(hop.x),
           pictureYOffset = Support.clampOffset(hop.y),
+          pivotX = own._flip and 16 or -16,
+          pivotY = 50,
         })
         return false
       end
       -- WADDLE_STEP_STATE_LAND retired: the exhausted frame writes the
       -- authored X/Y back with a zero Z rotation before the step is reported.
-      self:publishPicture(own._activation, { pictureXOffset = 0, pictureYOffset = 0, rotationZ = 0 })
+      self:publishPicture(own._activation, {
+        pictureXOffset = 0,
+        pictureYOffset = 0,
+        rotationZ = 0,
+        pivotX = own._flip and 16 or -16,
+        pivotY = 50,
+      })
       own._stepState = "done"
       return false
     end
@@ -887,7 +1205,11 @@ local function newWaddlePic(kind, args, context, services)
     own._flip = not own._flip
     own._tilt = startWaddleStep(own._flip)
     own._tilt:step()
-    self:publishPicture(own._activation, { rotationZ = angleIndex(own._tilt.value) })
+    self:publishPicture(own._activation, {
+      rotationZ = angleIndex(own._tilt.value),
+      pivotX = own._flip and 16 or -16,
+      pivotY = 50,
+    })
     own._hop = waddleLeg(0, WADDLE_HOP_PIXELS, WADDLE_HOP_TICKS)
     own._stepState = "hop"
     return false
@@ -912,12 +1234,9 @@ ShakeAndPalette["pokemon-picture-entry-offset-transition"] = newWaddlePic
 -- the masked battlefield blend at the helper's 26/5 defaults, and walks
 -- reg_G2_BLDALPHA 31/0 -> 0/31 over fifteen frames on its own main-queue
 -- task. The animation task then holds the exhausted pose on one more frame
--- and destroys itself on the next. The copy is drawn in XLU OAM mode with its
--- own ticking frame and the callback's shake is never initialized nor
--- applied, so the scene presents neither; the body drives the presented
--- picture with the copy's drift timeline and the register pair instead, and
--- the copy's Y origin (the picture Y less its shadow height, which the
--- producer lowers no word for) reads as the flat picture row.
+-- and destroys itself on the next. The picked picture itself never moves;
+-- the copy's offset stays behind after the task ends for the script to
+-- hide later.
 local DRIFT_PIXELS = 20
 local DRIFT_TICKS = 20
 local DRIFT_BLEND_START = 31
@@ -928,7 +1247,7 @@ local DRIFT_OPEN_EVA = 26 -- BattleAnimUtil_SetBlendWithMask(..., -1, -1)
 local DRIFT_OPEN_EVB = 5
 
 ---@class SourceTimedSpriteDriftFade
----@field _activation table<string, unknown> picture the drift owns
+---@field _ownerKey string occurrence identity behind the drifting copy
 ---@field _phase string current native state
 ---@field _motion SourceTimedLinearMotion drift motion in picture offsets
 ---@field _blend SourceTimedLinearMotion? coefficient walk under advancement
@@ -942,6 +1261,7 @@ local function newSpriteDriftFade(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "defender")
   local sign = sideSign(context, activation, kind)
+  local ownerKey = slotOwnerKey(context, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -961,20 +1281,37 @@ local function newSpriteDriftFade(kind, args, context, services)
       -- The source destroys its task on the frame after the drift retired.
       return true
     end
+    if self:ticks() == 1 then
+      -- A copy the script stages after the callback takes the callback's
+      -- XLU mode on this frame, and the manager draw opens with the drift.
+      local scene = self:scene()
+      scene.setBattlerSpriteOamMode(scene, own._ownerKey, 0, "translucent")
+      self:drawBattlerSprites()
+    end
     local motion = own._motion
     if not motion:step() then
       -- SPRITE_DRIFT_STATE_MOVE retired: this frame still places the copy on
       -- the held pose before the next frame destroys the task.
       own._phase = "retire"
     end
-    self:publishPicture(own._activation, {
-      pictureXOffset = Support.clampOffset(motion.x),
-      pictureYOffset = Support.clampOffset(motion.y),
-    })
+    local scene = self:scene()
+    scene.applyBattlerSpriteOffset(
+      scene,
+      own._ownerKey,
+      0,
+      Support.clampOffset(motion.x),
+      Support.clampOffset(motion.y)
+    )
     return false
   end
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({ "setBattlerSpriteOamMode", "applyBattlerSpriteOffset" }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
   local body = Support.newBody(kind, services, {
-    _activation = activation,
+    _ownerKey = ownerKey,
     _phase = "drift",
     _motion = Support.linear(0, -DRIFT_PIXELS * sign, 0, DRIFT_PIXELS * sign, DRIFT_TICKS) --[[@as SourceTimedLinearMotion]],
     _blend = Support.linear(
@@ -985,6 +1322,7 @@ local function newSpriteDriftFade(kind, args, context, services)
       DRIFT_BLEND_TICKS
     ) --[[@as SourceTimedLinearMotion]],
   }, advance)
+  scene.setBattlerSpriteOamMode(scene, ownerKey, 0, "translucent")
   -- The callback opens the masked blend pair and queues both motions before
   -- its task starts, so the first tick already spends one step of each.
   body:writeScalar({ blendCoefficientA = DRIFT_OPEN_EVA, blendCoefficientB = DRIFT_OPEN_EVB })
@@ -1007,21 +1345,28 @@ local BATTLER_ROWS = { [0] = 112, [1] = 48, [2] = 112, [3] = 50, [4] = 120, [5] 
 -- facing unless both battlers share a side). Every leg frame writes the
 -- motion's X/Y, each leg start also writes the leg's picture depth and
 -- requests a shadow Y adjust, and the frame after the third leg clears that
--- request and destroys the task.
+-- request and destroys the task. The exhausted frame of the first two
+-- legs reloads the collected picture with the opposite facing (and back),
+-- and each later leg starts from the truncated column the last leg reached.
 --
 -- The scene carries picture offsets relative to each picture's authored
 -- column, so the absolute stops relativize against the collected picture's
 -- own type column: leg endpoints are edge minus authored column, and the
 -- return lands on the attacker type column minus the authored column. The
--- leg's depth pop (POKEPIC_Z 10 / -650 against the authored picture
--- depth), the opposite-facing picture reload, and the other collected
--- pictures have no scene expression.
+-- leg depth pops (POKEPIC_Z 10 / -650 against the authored picture depth)
+-- ride the picture zOffset; the other collected pictures have no scene
+-- expression.
 local SLIDE_LEG_TICKS = 15
 local SLIDE_LEG_COUNT = 3
 
 -- gBattleAnimBattlerTypePositions X per native battler type (0..5), the
 -- absolute picture columns the legs address.
 local BATTLER_COLUMNS = { [0] = 64, [1] = 192, [2] = 40, [3] = 216, [4] = 80, [5] = 176 }
+
+-- Authored picture depth (POKEPIC_Z) per native battler type, from the
+-- same slot geometry: the legs' absolute depths relativize against the
+-- collected picture's own depth.
+local BATTLER_DEPTHS = { [0] = -512, [1] = -640, [2] = -512, [3] = -100, [4] = 0, [5] = -640 }
 
 -- The picture the collected set names: the first selected set when the
 -- producer lowered one, otherwise the attacker picture the collection falls
@@ -1055,6 +1400,10 @@ end
 ---@field _leg integer legs behind the run
 ---@field _legStart boolean the next frame starts a leg
 ---@field _legY integer vertical offset of the current leg
+---@field _zOffset integer depth offset of the current leg
+---@field _lastX integer? truncated column the last leg reached
+---@field _sameSide boolean the attacker and defender share a side
+---@field _selector string? portrait selector currently published for the picture
 ---@field _shadowAdjustY boolean the run's shadow Y adjust request
 ---@field _motion SourceTimedLinearMotion? horizontal leg under advancement
 ---@field _phase string current native state
@@ -1072,23 +1421,55 @@ local function newSlideOutAndTransform(kind, args, context, services)
   -- opposite picture column, so a player-side attacker keeps the positive
   -- direction value of SLIDE_TRANSFORM's leg table.
   local direction = sideSign(context, attacker, kind)
-  local rowShift = BATTLER_ROWS[battlerType(
-    context,
-    defender.combatant,
-    kind,
-    "resolves the row of the battler it crosses"
-  )] - BATTLER_ROWS[battlerType(context, attacker.combatant, kind, "resolves the row of the battler it slides")]
-  local attackerColumn =
-    BATTLER_COLUMNS[battlerType(context, attacker.combatant, kind, "resolves the column it returns to")]
-  local authoredColumn =
-    BATTLER_COLUMNS[battlerType(context, activation.combatant, kind, "resolves the column of the picture it slides")]
+  local attackerType = battlerType(context, attacker.combatant, kind, "resolves the row of the battler it slides")
+  local defenderType = battlerType(context, defender.combatant, kind, "resolves the row of the battler it crosses")
+  local rowShift = BATTLER_ROWS[defenderType] - BATTLER_ROWS[attackerType]
+  local attackerColumn = BATTLER_COLUMNS[attackerType]
+  local activationType =
+    battlerType(context, activation.combatant, kind, "resolves the column of the picture it slides")
+  local authoredColumn = BATTLER_COLUMNS[activationType]
+  -- Player-side battler types are even, enemy-side odd: the facing
+  -- reload only runs across sides.
+  local sameSide = attackerType % 2 == defenderType % 2
+  local authoredDepth = BATTLER_DEPTHS[activationType]
+  local legDepths = direction > 0 and { 10, -650, authoredDepth } or { -650, 10, authoredDepth }
   local nearEdge = direction > 0 and 335 or -80
   local farEdge = direction > 0 and -80 or 335
   local legs = {
-    { fromX = 0, toX = nearEdge - authoredColumn, y = 0 },
-    { fromX = nearEdge - authoredColumn, toX = farEdge - authoredColumn, y = rowShift },
-    { fromX = farEdge - authoredColumn, toX = attackerColumn - authoredColumn, y = 0 },
+    { fromX = 0, toX = nearEdge - authoredColumn, y = 0, z = legDepths[1] - authoredDepth },
+    {
+      fromX = nearEdge - authoredColumn,
+      toX = farEdge - authoredColumn,
+      y = rowShift,
+      z = legDepths[2] - authoredDepth,
+    },
+    {
+      fromX = farEdge - authoredColumn,
+      toX = attackerColumn - authoredColumn,
+      y = 0,
+      z = legDepths[3] - authoredDepth,
+    },
   }
+  -- The currently displayed portrait selector: the resolved activation
+  -- may carry it, otherwise the scene's displayed selector answers.
+  ---@param self SourceTimedBody body under advancement
+  ---@return string? selector the picture currently displays
+  local function displayedSelector(self)
+    local own = self --[[@as SourceTimedSlideOutTransform]]
+    -- The scene's merged picture state reflects any facing this run
+    -- already published, so it answers before the activation record.
+    local scene = self:scene()
+    if type(scene.displayedPortraitSelector) == "function" then
+      local shown = scene.displayedPortraitSelector(scene, own._activation)
+      if type(shown) == "string" then
+        return shown
+      end
+    end
+    if type(own._activation.portraitSelector) == "string" then
+      return own._activation.portraitSelector --[[@as string]]
+    end
+    return nil
+  end
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -1099,39 +1480,66 @@ local function newSlideOutAndTransform(kind, args, context, services)
       self:publishPicture(own._activation, { shadowAdjustY = false })
       return true
     end
+    if own._selector == nil and not own._sameSide then
+      own._selector = displayedSelector(self)
+    end
     if own._legStart then
-      -- SLIDE_TRANSFORM_STATE_START_LEG writes the leg's picture depth (no
-      -- scene expression), requests the shadow Y adjust that stays on for the
-      -- rest of the run, and falls through to the move on this same frame.
+      -- SLIDE_TRANSFORM_STATE_START_LEG writes the leg's picture depth,
+      -- requests the shadow Y adjust that stays on for the rest of the
+      -- run, and falls through to the move on this same frame. Later
+      -- legs start from the truncated column the last leg reached.
       local leg = own._legs[own._leg + 1]
       own._legStart = false
       own._legY = math.floor(leg.y)
+      own._zOffset = math.floor(leg.z)
       own._shadowAdjustY = true
-      own._motion = Support.linear(math.floor(leg.fromX), math.floor(leg.toX), 0, 0, SLIDE_LEG_TICKS)
+      local fromX = own._lastX ~= nil and own._lastX or math.floor(leg.fromX)
+      own._motion = Support.linear(fromX, math.floor(leg.toX), 0, 0, SLIDE_LEG_TICKS)
     end
     local motion = own._motion --[[@as SourceTimedLinearMotion]]
     if motion:step() then
-      self:publishPicture(own._activation, {
+      local patch = {
         pictureXOffset = Support.clampOffset(motion.x),
         pictureYOffset = Support.clampOffset(own._legY),
+        zOffset = own._zOffset,
         shadowAdjustY = own._shadowAdjustY,
-      })
+      }
+      if own._selector ~= nil then
+        patch.portraitSelector = own._selector
+      end
+      self:publishPicture(own._activation, patch)
       return false
     end
     -- MOVE retired: the source counts the leg, reloads the collected
     -- picture with its opposite facing for the crossing leg (and back for the
     -- return), and still writes the held pose on this frame.
     own._leg = own._leg + 1
+    own._lastX = motion.x
     if own._leg >= SLIDE_LEG_COUNT then
       own._phase = "end"
     else
       own._legStart = true
     end
-    self:publishPicture(own._activation, {
+    local patch = {
       pictureXOffset = Support.clampOffset(motion.x),
       pictureYOffset = Support.clampOffset(own._legY),
+      zOffset = own._zOffset,
       shadowAdjustY = own._shadowAdjustY,
-    })
+    }
+    if not own._sameSide and own._leg < SLIDE_LEG_COUNT then
+      local selector = own._selector or displayedSelector(self)
+      if type(selector) == "string" then
+        if selector:sub(-5) == "/back" then
+          own._selector = selector:sub(1, -6) .. "/front"
+        elseif selector:sub(-6) == "/front" then
+          own._selector = selector:sub(1, -7) .. "/back"
+        end
+      end
+    end
+    if own._selector ~= nil then
+      patch.portraitSelector = own._selector
+    end
+    self:publishPicture(own._activation, patch)
     return false
   end
   return Support.newBody(kind, services, {
@@ -1140,6 +1548,10 @@ local function newSlideOutAndTransform(kind, args, context, services)
     _leg = 0,
     _legStart = true,
     _legY = 0,
+    _zOffset = 0,
+    _lastX = nil,
+    _sameSide = sameSide,
+    _selector = nil,
     _shadowAdjustY = false,
     _motion = nil,
     _phase = "legs",

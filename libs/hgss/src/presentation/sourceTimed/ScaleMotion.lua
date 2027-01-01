@@ -43,6 +43,53 @@ local function sideSign(context, activation, kind)
   error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resolves the side of the battler it moves", 0)
 end
 
+-- The occurrence identity behind the script-staged battler sprite copies:
+-- the same launch, packet, and occurrence words the slot staging reads.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param kind string task kind under diagnosis
+---@return string occurrence owner key behind the battler sprite slots
+local function slotOwnerKey(context, kind)
+  local occurrenceId = type(context) == "table" and (context.occurrenceId or context.programKey) or nil
+  if
+    type(context) ~= "table"
+    or type(context.launchId) ~= "string"
+    or type(context.packetId) ~= "number"
+    or (type(occurrenceId) ~= "number" and type(occurrenceId) ~= "string")
+  then
+    Support.malformed(kind, "retains source occurrence identity")
+  end
+  return context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(occurrenceId)
+end
+
+-- BattleAnimUtil_GetBattlerType: the native battler type of one presented
+-- combatant, read from the occurrence topology.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param combatant number combatant whose battler type is under reading
+---@param kind string task kind under diagnosis
+---@return integer native battler type in 0..5
+local function battlerType(context, combatant, kind)
+  local topology = type(context) == "table" and context.topology or nil
+  local candidates = {}
+  if type(topology) == "table" then
+    candidates[#candidates + 1] = topology.attacker
+    local targets = topology.targets
+    if type(targets) == "table" then
+      for _, target in ipairs(targets) do
+        candidates[#candidates + 1] = target
+      end
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == "table" and candidate.combatant == combatant then
+      local sideType = candidate.sideType
+      if type(sideType) == "number" and sideType % 1 == 0 and sideType >= 0 and sideType <= 5 then
+        return math.floor(sideType)
+      end
+    end
+  end
+  error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " resolves the battler type it draws", 0)
+end
+
 -- The natives in this family address their own battler
 -- (BattleAnimSystem_GetAttacker or GetDefender), so the occurrence's picture
 -- on that side is the one the body owns. A produced battlerTarget keeps its
@@ -65,7 +112,12 @@ local function ownedActivation(args, context, kind, role)
       end
     end
     if type(battler) == "table" and type(battler.combatant) == "number" then
-      return { combatant = battler.combatant, activation = battler.activation, pictureHeight = battler.pictureHeight }
+      return {
+        combatant = battler.combatant,
+        activation = battler.activation,
+        pictureHeight = battler.pictureHeight,
+        shadowHeight = battler.shadowHeight,
+      }
     end
     Support.malformed(kind, "addresses a battler picture the occurrence presents")
   end
@@ -127,10 +179,9 @@ end
 -- gBattleAnimFuncTable): the attacker recoils 32 pixels away from the defender
 -- over three ticks, tilts 0xE38 into its own side over eight ticks, waits two,
 -- returns over two, holds for 32, untilts over four, and restores the authored
--- X/Y/ZROT on the retirement tick. The native also moves the picture's OAM
--- pivot (POKEPIC_XPIVOT/YPIVOT at 40 pixels, signed by the two battlers'
--- sides); the scene carries no rotation pivot, so the tilt turns around the
--- picture centre instead.
+-- X/Y/ZROT on the retirement tick. The native also sets the picture's OAM
+-- pivot: YPIVOT 40 and XPIVOT signed by the two battlers' sides, both riding
+-- the live picture position, so the tilt turns about that offset pivot.
 local RECOIL_PIXELS = -32
 local RECOIL_TICKS = 3
 local RECOIL_RETURN_TICKS = 2
@@ -142,6 +193,7 @@ local UNTILT_TICKS = 4
 
 ---@class SourceTimedRecoilTilt
 ---@field _activation table<string, unknown> attacker picture the tilt owns
+---@field _pivotX integer native X pivot behind the live recoil offset
 ---@field _phase string current native state
 ---@field _offset SourceTimedLinearMotion horizontal recoil motion
 ---@field _rotation SourceTimedScaleValueRamp Z-rotation ramp
@@ -157,6 +209,8 @@ local function publishRecoilTilt(sourceTimedBody, own)
     pictureXOffset = Support.clampOffset(own._offset.x),
     pictureYOffset = Support.clampOffset(own._offset.y),
     rotationZ = angleIndex(own._rotation.value),
+    pivotX = own._offset.x + own._pivotX,
+    pivotY = 40,
   })
 end
 
@@ -169,6 +223,16 @@ local function newRecoilTilt(kind, args, context, services)
   Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
   local sign = sideSign(context, activation, kind)
+  local defender = ownedActivation(args, context, kind, "defender")
+  local defenderSign = sideSign(context, defender, kind)
+  local pivotX
+  if sign == 1 and defenderSign == 1 then
+    pivotX = -40
+  elseif sign == -1 and defenderSign == -1 then
+    pivotX = 40
+  else
+    pivotX = 40 * defenderSign
+  end
   -- The source recoils to -32 pixels and multiplies that step and the rotation
   -- step by BattleAnimUtil_GetBattlerSideSignByMode, so an enemy-side attacker
   -- recoils and tilts the other way.
@@ -242,6 +306,7 @@ local function newRecoilTilt(kind, args, context, services)
   end
   return Support.newBody(kind, services, {
     _activation = activation,
+    _pivotX = pivotX,
     _phase = "recoil",
     _offset = Support.linear(0, RECOIL_PIXELS * sign, 0, 0, RECOIL_TICKS) --[[@as SourceTimedLinearMotion]],
     _rotation = rotation --[[@as SourceTimedScaleValueRamp]],
@@ -545,172 +610,21 @@ end
 
 ScaleMotion["pokemon-picture-reciprocal-position-palette-transition"] = newStretchShake
 
--- BattleAnimFunc_StretchFadeSprite (battle_anim_move_effects.c, selector 49)
--- runs an entry tick inside its own callback (the picture flattens to 5/100),
--- then twelve stretch ticks that raise the alpha pair, a four-tick hold,
--- twelve shrink ticks, and the free frame one tick after the last scale step.
--- The native animates a raw effect sprite (BattleAnimSystem_GetSprite) at an
--- absolute screen row (76/120 on the player side, 144/64 on the enemy side,
--- 179/120 in a contest) and blends it against the battlefield through
--- reg_G2_BLDALPHA; the sprite frames, its XLU OAM mode, and that absolute
--- placement have no scene expression, so the body drives the presented
--- attacker picture with the same scale and alpha timeline. The native reads
--- script arg 0 and discards it.
-local STRETCH_FADE_INSET = 16
-local STRETCH_FADE_ENTRY_START_Y = 5
-local STRETCH_FADE_ENTRY_TICKS = 1
-local STRETCH_FADE_START_X = 100
-local STRETCH_FADE_TURN_X = 60
-local STRETCH_FADE_START_Y = 5
-local STRETCH_FADE_TALL_Y = 150
-local STRETCH_FADE_SHORT_Y = 10
-local STRETCH_FADE_TICKS = 12
-local STRETCH_FADE_HOLD_TICKS = 4
-local STRETCH_FADE_PEAK_EVA = 31
-local STRETCH_FADE_PEAK_EVB = 4
-local STRETCH_FADE_START_EVB = 31
-local STRETCH_FADE_END_EVA = 0
-local STRETCH_FADE_END_EVB = 31
-
----@class SourceTimedStretchFade
----@field _activation table<string, unknown> attacker picture the run owns
----@field _phase string current native state
----@field _motion SourceTimedScaleMotion? leg scale motion under advancement
----@field _hold integer source hold ticks spent
----@field _eva integer current source sprite alpha weight
----@field _evb integer current source background alpha weight
-
--- Publishes the affine pair, the scale-aligned row, and the source alpha pair
--- the run owns. The coefficients are the native five-bit field (0..31); the
--- scene blend register reads them clamped to its 0..16 register range.
----@param sourceTimedBody SourceTimedBody body under publication
----@param own SourceTimedStretchFade run state behind the pose
-local function publishStretchFade(sourceTimedBody, own)
-  local motion = own._motion --[[@as SourceTimedScaleMotion]]
-  sourceTimedBody:publishPicture(own._activation --[[@as table<string, unknown>]], {
-    affineMode = true,
-    affineWidth = motion.x,
-    affineHeight = motion.y,
-    pictureYOffset = Support.alignY(0, STRETCH_FADE_INSET, motion.curY, 0),
-  })
-  sourceTimedBody:writeScalar({ blendCoefficientA = own._eva, blendCoefficientB = own._evb })
-end
-
----@param kind string task kind under construction
----@param args table<string, unknown> instruction-derived construction arguments
----@param context table<string, unknown> occurrence-bound playback context
----@param services table<string, unknown> factory services record
----@return SourceTimedBody runnable stretch and fade task
-local function newStretchFade(kind, args, context, services)
-  Support.parameters(args, kind)
-  local activation = ownedActivation(args, context, kind, "attacker")
-  ---@param self SourceTimedBody body under advancement
-  ---@return boolean? retired
-  local function advance(self)
-    local own = self --[[@as SourceTimedStretchFade]]
-    local phase = own._phase
-    if phase == "init" then
-      -- STRETCH_FADE_STATE_INIT: the source initializes the stretch leg and
-      -- writes nothing on this tick.
-      own._motion = Support.scaleMotion(
-        STRETCH_FADE_START_X,
-        STRETCH_FADE_TURN_X,
-        STRETCH_FADE_START_Y,
-        STRETCH_FADE_TALL_Y,
-        100,
-        STRETCH_FADE_TICKS
-      )
-      own._phase = "stretch"
-      return false
-    end
-    if phase == "hold" then
-      -- STRETCH_FADE_STATE_HOLD: four ticks with no write.
-      own._hold = own._hold + 1
-      if own._hold >= STRETCH_FADE_HOLD_TICKS then
-        own._phase = "shrink"
-      end
-      return false
-    end
-    if phase == "done" then
-      return true
-    end
-    local motion = own._motion --[[@as SourceTimedScaleMotion]]
-    if not motion:step() then
-      if phase == "stretch" then
-        own._motion = Support.scaleMotion(
-          STRETCH_FADE_TURN_X,
-          STRETCH_FADE_TALL_Y,
-          STRETCH_FADE_TALL_Y,
-          STRETCH_FADE_SHORT_Y,
-          100,
-          STRETCH_FADE_TICKS
-        )
-        own._hold = 0
-        own._phase = "hold"
-      else
-        own._phase = "done"
-      end
-      return false
-    end
-    if phase == "stretch" then
-      own._eva = math.min(STRETCH_FADE_PEAK_EVA, own._eva + 1)
-      own._evb = math.max(STRETCH_FADE_PEAK_EVB, own._evb - 1)
-    else
-      own._eva = math.max(STRETCH_FADE_END_EVA, own._eva - 1)
-      own._evb = math.min(STRETCH_FADE_END_EVB, own._evb + 1)
-    end
-    publishStretchFade(self, own)
-    return false
-  end
-  local body = Support.newBody(kind, services, {
-    _activation = activation,
-    _phase = "init",
-    _motion = nil,
-    _hold = 0,
-    _eva = 0,
-    _evb = STRETCH_FADE_START_EVB,
-  }, advance)
-  -- The callback itself writes the flattened entry pose before its task starts
-  -- (InitScaleMotionXYS16 with a one-tick step and the aligned row write).
-  local entry = Support.scaleMotion(
-    STRETCH_FADE_START_X,
-    STRETCH_FADE_START_X,
-    STRETCH_FADE_START_X,
-    STRETCH_FADE_ENTRY_START_Y,
-    100,
-    STRETCH_FADE_ENTRY_TICKS
-  )
-  entry:step()
-  body:publishPicture(activation, {
-    affineMode = true,
-    affineWidth = entry.x,
-    affineHeight = entry.y,
-    pictureYOffset = Support.alignY(0, STRETCH_FADE_INSET, entry.curY, 0),
-  })
-  -- The callback writes SetBlendWithBattleBg(-1, -1) (26/5) before its
-  -- task starts, so the entry pose already rides that blend pair.
-  body:writeScalar({ blendCoefficientA = 26, blendCoefficientB = 5 })
-  return body
-end
-
-ScaleMotion["pokemon-picture-affine-sprite-entry-transition"] = newStretchFade
-
 -- BattleAnimFunc_ShrinkSpriteOnDefender (battle_anim_move_effects.c, selector
--- 58): ten ticks shrinking the defender's battler sprites from 100/100 to
--- 20/100, each aligned to the defender picture row, then a tick that hides two
--- of the three copies and destroys the task (the source repeats its second
--- hide and leaves the third copy drawn). Those copies are script-created
--- battler sprites, which the scene does not present, so the body drives the
--- presented defender picture and restores it when the task retires instead of
--- publishing the copy hide as a terminal pose.
+-- 58): ten ticks shrinking slot 0 of the defender's script-created battler
+-- sprites from 100/100 to 20/100, aligned to the defender picture row, then
+-- a tick that hides slots 0 and 1 and destroys the task (the source repeats
+-- its second hide and leaves the third copy drawn). The defender picture
+-- itself stays at full size throughout.
 local SHRINK_START_SCALE = 100
 local SHRINK_END_SCALE = 20
 local SHRINK_SCALE_DIVISOR = 100
 local SHRINK_TICKS = 10
 
 ---@class SourceTimedShrinkSprite
----@field _activation table<string, unknown> defender picture the shrink owns
+---@field _ownerKey string occurrence identity behind the shrinking copies
 ---@field _inset integer battler picture inset behind the row alignment
+---@field _shadowHeight integer defender shadow lift behind the copy row
 ---@field _motion SourceTimedScaleMotion shrink motion under advancement
 
 ---@param kind string task kind under construction
@@ -722,24 +636,56 @@ local function newShrinkSprite(kind, args, context, services)
   local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "defender")
   local inset = pictureInset(parameters, activation, kind)
+  local shadowHeight = activation.shadowHeight
+  if shadowHeight == nil then
+    shadowHeight = 0
+  end
+  if type(shadowHeight) ~= "number" or shadowHeight % 1 ~= 0 or shadowHeight < 0 then
+    Support.malformed(kind, "carries its battler shadow height as a non-negative whole word")
+  end
+  local ownerKey = slotOwnerKey(context, kind)
+  local defenderType = battlerType(context, activation.combatant --[[@as number]], kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
     local own = self --[[@as SourceTimedShrinkSprite]]
+    local scene = self:scene()
     if not own._motion:step() then
+      -- The exhausted frame hides slots 0 and 1 and destroys the task; the
+      -- source repeats the second hide and never hides slot 2.
+      scene.setAnimationSpriteDrawFlag(scene, 0, false)
+      scene.setAnimationSpriteDrawFlag(scene, 1, false)
       return true
     end
-    self:publishPicture(own._activation, {
-      affineMode = true,
-      affineWidth = own._motion.x,
-      affineHeight = own._motion.y,
-      pictureYOffset = Support.alignY(0, own._inset, own._motion.curY, 0),
-    })
+    self:drawBattlerSprites()
+    scene.setBattlerSpriteScale(scene, own._ownerKey, 0, own._motion.x, own._motion.y)
+    -- The copy's base row sits a shadow height above the picture row the
+    -- source aligns from, so the offset gains that lift.
+    scene.applyBattlerSpriteOffset(
+      scene,
+      own._ownerKey,
+      0,
+      0,
+      Support.clampOffset(own._shadowHeight + Support.alignY(0, own._inset, own._motion.curY, 0))
+    )
     return false
   end
-  return Support.newBody(kind, services, {
-    _activation = activation,
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "applyBattlerSpriteOffset",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "setAnimationSpriteDrawFlag",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
+  local body = Support.newBody(kind, services, {
+    _ownerKey = ownerKey,
     _inset = inset,
+    _shadowHeight = shadowHeight,
     _motion = Support.scaleMotion(
       SHRINK_START_SCALE,
       SHRINK_END_SCALE,
@@ -749,62 +695,63 @@ local function newShrinkSprite(kind, args, context, services)
       SHRINK_TICKS
     ) --[[@as SourceTimedScaleMotion]],
   }, advance)
+  -- Every copy sits at the base OAM priority; the draw list order follows
+  -- the defender's battler type.
+  local drawPriorities = (defenderType == 1 or defenderType == 2) and { 30, 50, 70 } or { 60, 70, 50 }
+  for slot = 0, 2 do
+    scene.setAnimationSpritePriority(scene, slot, 1)
+    scene.setAnimationSpriteDrawPriority(scene, slot, drawPriorities[slot + 1])
+  end
+  return body
 end
 
 ScaleMotion["pokemon-picture-three-sprite-position-wave-transition"] = newShrinkSprite
 
 -- BattleAnimFunc_SquashSprite (battle_anim_move_effects.c, selector 70) runs
 -- its first machine frame inside the callback (BattleAnim_CreateTaskAndRun):
--- fifteen frames raise reg_G2_BLDALPHA from 0/15 to 15/0 while the copy's
--- palette blends toward white, three frames squash it to 1.6 by 0.4, the
--- fourth frame reaches 0.2 height and hides it, then the source frees both
--- palette blends, starts the reverse blend on its second copy, and destroys
--- the task on the frame after that blend finishes. The native squashes a copy
--- of the attacker's battler sprite placed 32 pixels beside the original, whose
--- flip mode owns the copy's horizontal scale sign, and its palette blends
--- target the copies; the scene presents the mon itself, so the body squashes
--- the attacker picture in place (no copy offset, no mirrored scale sign) and
--- drives the white palette blend on it as the only presentable flash.
+-- fifteen frames raise reg_G2_BLDALPHA from 0/15 to 15/0 while slots 0 and 2
+-- palette-blend toward white, five frames squash slot 0 to 1.8 by 0.2 before
+-- the fifth hides it (the float32 height step lands just above the 0.2 hide
+-- threshold on the fourth frame), then the source frees both palette blends
+-- and slot 2 blends back from white before the task destroys itself. Slot 0
+-- stands 32 pixels beside the attacker on the defender-height row; its OAM
+-- mode is never touched here.
 local SQUASH_BLEND_TICKS = 15
-local SQUASH_SQUASH_TICKS = 4
+local SQUASH_SQUASH_TICKS = 5
 local SQUASH_SCALE_STEP = 0.2
 local SQUASH_START_EVA = 0
 local SQUASH_START_EVB = 15
 local SQUASH_PALETTE_LEVELS = 15
 local SQUASH_PALETTE_TICKS = 16
 local SQUASH_PALETTE_COLOR = 0x7FFF -- RGB_WHITE as a native RGB555 word
+local SQUASH_SIDE_OFFSET = 32
 local SQUASH_START_BLEND_FRAME = SQUASH_BLEND_TICKS + SQUASH_SQUASH_TICKS + 1
 local SQUASH_RETIRE_FRAME = SQUASH_START_BLEND_FRAME + SQUASH_PALETTE_TICKS + 1
 
 ---@class SourceTimedSquashSprite
----@field _activation table<string, unknown> attacker picture the squash owns
+---@field _ownerKey string occurrence identity behind the squashing copies
+---@field _offsetX integer slot 0 column offset beside the attacker
+---@field _offsetY integer slot 0 row offset from the copy base row
 ---@field _frame integer native machine frame reached
 ---@field _eva integer current source sprite alpha weight
 ---@field _evb integer current source background alpha weight
----@field _palette integer current source white blend level
+---@field _palette integer current source white blend level of slot 0
+---@field _palette2 integer current source white blend level of slot 2
 ---@field _affineWidth integer last stepped horizontal scale
 ---@field _affineHeight integer last stepped vertical scale
 
--- Publishes the affine pair, the source white palette blend level, and the
--- copy visibility the source store applies. The blend keeps its register pair
--- while the squash frames run, exactly like the untouched hardware register.
+-- Writes slot 0's authored copy pose (scale beside the attacker) and both
+-- copies' white palette levels for this frame. The blend keeps its register
+-- pair while the squash frames run, exactly like the untouched hardware
+-- register.
 ---@param sourceTimedBody SourceTimedBody body under publication
 ---@param own SourceTimedSquashSprite run state behind the pose
----@param visible boolean whether the squashed element is still drawn
-local function publishSquash(sourceTimedBody, own, visible)
-  sourceTimedBody:publishPicture(own._activation --[[@as table<string, unknown>]], {
-    affineMode = true,
-    affineWidth = own._affineWidth,
-    affineHeight = own._affineHeight,
-    vanished = not visible,
-    pictureVisible = visible,
-    paletteFade = {
-      start = Support.clampLevel(own._palette),
-      finish = Support.clampLevel(own._palette),
-      framesPer = 0,
-      targetColor = SQUASH_PALETTE_COLOR,
-    },
-  })
+local function publishSquash(sourceTimedBody, own)
+  local scene = sourceTimedBody:scene()
+  scene.setBattlerSpriteScale(scene, own._ownerKey, 0, own._affineWidth, own._affineHeight)
+  scene.applyBattlerSpriteOffset(scene, own._ownerKey, 0, own._offsetX, own._offsetY)
+  scene.setAnimationSpritePaletteBlend(scene, 0, Support.clampLevel(own._palette), SQUASH_PALETTE_COLOR)
+  scene.setAnimationSpritePaletteBlend(scene, 2, Support.clampLevel(own._palette2), SQUASH_PALETTE_COLOR)
 end
 
 ---@param kind string task kind under construction
@@ -813,8 +760,23 @@ end
 ---@param services table<string, unknown> factory services record
 ---@return SourceTimedBody runnable squash task
 local function newSquashSprite(kind, args, context, services)
-  Support.parameters(args, kind)
+  local parameters = Support.parameters(args, kind)
   local activation = ownedActivation(args, context, kind, "attacker")
+  local defender = Support.requiredActivation({ battlerTarget = "target" }, context, kind)
+  local defenderHeight = Support.pictureInsetFor(parameters, defender, kind)
+  local shadowHeight = activation.shadowHeight
+  if shadowHeight == nil then
+    shadowHeight = 0
+  end
+  if type(shadowHeight) ~= "number" or shadowHeight % 1 ~= 0 or shadowHeight < 0 then
+    Support.malformed(kind, "carries its battler shadow height as a non-negative whole word")
+  end
+  local ownerKey = slotOwnerKey(context, kind)
+  -- The side sign is +1 on the player side and -1 on the enemy side, so the
+  -- -32 pixel source offset lands beside the attacker on its far side. The
+  -- copy row is the attacker type row plus the defender height, which is
+  -- the defender height plus the attacker shadow lift over the copy base.
+  local sign = sideSign(context, activation, kind)
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -825,44 +787,67 @@ local function newSquashSprite(kind, args, context, services)
       own._eva = own._eva + 1
       own._evb = own._evb - 1
       own._palette = math.min(SQUASH_PALETTE_LEVELS, frame - 1)
+      own._palette2 = own._palette
       self:writeScalar({ blendCoefficientA = own._eva, blendCoefficientB = own._evb })
-      publishSquash(self, own, true)
+      self:drawBattlerSprites()
+      publishSquash(self, own)
       return false
     end
     local squashFrame = frame - SQUASH_BLEND_TICKS
     if squashFrame <= SQUASH_SQUASH_TICKS then
       own._palette = SQUASH_PALETTE_LEVELS
+      own._palette2 = SQUASH_PALETTE_LEVELS
+      self:drawBattlerSprites()
       if squashFrame == SQUASH_SQUASH_TICKS then
-        publishSquash(self, own, false)
+        publishSquash(self, own)
+        local scene = self:scene()
+        scene.setAnimationSpriteDrawFlag(scene, 0, false)
         return false
       end
       own._affineWidth = math.floor((1 + SQUASH_SCALE_STEP * squashFrame) * 256)
       own._affineHeight = math.floor((1 - SQUASH_SCALE_STEP * squashFrame) * 256)
-      publishSquash(self, own, true)
-      return false
-    end
-    if frame == SQUASH_START_BLEND_FRAME then
-      -- SQUASH_SPRITE_STATE_START_BLEND: the source frees both copy palette
-      -- blends and starts the reverse blend on its second copy, which the
-      -- scene does not present.
+      publishSquash(self, own)
       return false
     end
     if frame < SQUASH_RETIRE_FRAME then
-      -- SQUASH_SPRITE_STATE_WAIT_BLEND: the source waits out that reverse
-      -- blend one frame at a time.
+      -- SQUASH_SPRITE_STATE_START_BLEND frees both blends and starts the
+      -- reverse blend on slot 2; WAIT_BLEND then walks it back to authored.
+      self:drawBattlerSprites()
+      own._palette2 = math.max(0, SQUASH_PALETTE_LEVELS - (frame - SQUASH_START_BLEND_FRAME))
+      publishSquash(self, own)
       return false
     end
     return true
   end
+  local scene = Support.checkScene(services, kind)
+  for _, name in ipairs({
+    "setBattlerSpriteScale",
+    "applyBattlerSpriteOffset",
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "setAnimationSpriteDrawFlag",
+    "setAnimationSpritePaletteBlend",
+  }) do
+    if type(scene[name]) ~= "function" then
+      Support.malformed(kind, "needs its scene " .. name .. " seam")
+    end
+  end
   local body = Support.newBody(kind, services, {
-    _activation = activation,
+    _ownerKey = ownerKey,
+    _offsetX = -SQUASH_SIDE_OFFSET * sign,
+    _offsetY = defenderHeight + shadowHeight,
     _frame = 0,
     _eva = SQUASH_START_EVA,
     _evb = SQUASH_START_EVB,
     _palette = 0,
+    _palette2 = 0,
     _affineWidth = AFFINE_ONE,
     _affineHeight = AFFINE_ONE,
   }, advance)
+  -- Slot 0 heads the draw list at the attacker-side OAM priority, drawn.
+  scene.setAnimationSpritePriority(scene, 0, sign > 0 and 1 or 2)
+  scene.setAnimationSpriteDrawPriority(scene, 0, 0)
+  scene.setAnimationSpriteDrawFlag(scene, 0, true)
   advance(body)
   return body
 end
@@ -1000,6 +985,7 @@ local function newShakeAndScale(kind, args, context, services)
   end
   return Support.newBody(kind, services, {
     _activation = activation,
+    _occurrenceKey = context.occurrenceKey,
     _inset = inset,
     _phase = "shake",
     _motion = Support.scaleMotion(100, firstScale, 100, firstScale, SHAKE_SCALE_DIVISOR, firstTicks),
@@ -1022,7 +1008,8 @@ end
 -- repeats stretch/restore before the terminal affine reset.
 ---@class SourceTimedStretchBattler
 ---@field _activation table<string, unknown> picture activation the stretch owns
----@field _inset integer battler picture inset behind the row alignment
+---@field _inset integer shadow inset behind the row alignment
+---@field _baseY integer picture Y offset captured at construction
 ---@field _phase string current native state
 ---@field _startX integer start horizontal scale word
 ---@field _endX integer end horizontal scale word
@@ -1068,7 +1055,14 @@ local function newStretchBattler(kind, args, context, services)
   local stretchTicks = boundedWord(parameters, "stretchTicks", 0, 0xFFFF, kind)
   local restoreTicks = boundedWord(parameters, "restoreTicks", 0, 0xFFFF, kind)
   local activation = Support.requiredActivation(args, context, kind)
-  local inset = pictureInset(parameters, activation, kind)
+  local shadowHeight = activation.shadowHeight
+  if shadowHeight == nil then
+    shadowHeight = 0
+  end
+  if type(shadowHeight) ~= "number" or shadowHeight % 1 ~= 0 or shadowHeight < 0 then
+    Support.malformed(kind, "carries its battler shadow height as a non-negative whole word")
+  end
+  local inset = shadowHeight + 16
   ---@param self SourceTimedBody body under advancement
   ---@return boolean? retired
   local function advance(self)
@@ -1079,6 +1073,11 @@ local function newStretchBattler(kind, args, context, services)
           and Support.scaleMotion(own._startX, own._endX, own._startY, own._endY, own._divisor, own._stretchTicks)
         or nil
       if own._motion ~= nil and own._motion:step() then
+        -- The native first step runs the uniform updater, which advances
+        -- the Y scale by the X step; every later stretch step is exact.
+        local motion = own._motion --[[@as SourceTimedScaleMotion]]
+        motion.curY = motion.curY - motion.stepY + motion.stepX
+        motion.y = math.floor(motion.curY / Support.FX32_ONE)
         publishStretchBattler(self, own)
       end
       own._phase = "stretch"
@@ -1086,7 +1085,7 @@ local function newStretchBattler(kind, args, context, services)
     end
     if phase == "stretch" then
       if own._motion ~= nil and own._motion:step() then
-        own._alignedY = Support.alignY(0, own._inset, own._motion.curY, 0)
+        own._alignedY = Support.alignY(own._baseY, own._inset, own._motion.curY, 0)
         publishStretchBattler(self, own)
       else
         own._phase = "hold"
@@ -1112,7 +1111,7 @@ local function newStretchBattler(kind, args, context, services)
     end
     if own._phase == "restore" then
       if own._motion ~= nil and own._motion:step() then
-        own._alignedY = Support.alignY(0, own._inset, own._motion.curY, 0)
+        own._alignedY = Support.alignY(own._baseY, own._inset, own._motion.curY, 0)
         publishStretchBattler(self, own)
         return false
       end
@@ -1138,8 +1137,15 @@ local function newStretchBattler(kind, args, context, services)
     _stretchTicks = stretchTicks,
     _restoreTicks = restoreTicks,
     _motion = nil,
+    _baseY = 0,
     _alignedY = 0,
   }, advance)
+  local present = body:scene():pictureState(activation)
+  if type(present) == "table" and type(present.pictureYOffset) == "number" then
+    local own = body --[[@as SourceTimedStretchBattler]]
+    own._baseY = math.floor(present.pictureYOffset)
+    own._alignedY = own._baseY
+  end
   -- BattleAnim_CreateTaskAndRun executes the initial START_STRETCH frame
   -- inside the callback rather than on the first scheduled tick.
   advance(body)
