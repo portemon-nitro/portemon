@@ -1222,4 +1222,5 @@ function T.focus_change_reports_whether_focus_actually_moved()
   Assert.equal(stuck.id, "b")
 end
 
+
 return { tests = T }

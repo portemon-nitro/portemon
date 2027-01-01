@@ -13,6 +13,7 @@ local AudioCache = require("libs.assets.src.audio.AudioCache")
 local BattleAudio = require("libs.hgss.src.audio.BattleAudio")
 local CryPlayer = require("libs.hgss.src.audio.CryPlayer")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
+local MenuVisual = require("libs.assets.src.MenuVisual")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentationModel")
 local BattleScreenState = require("game.hgss.src.battle.BattleScreenState")
@@ -3759,11 +3760,20 @@ function FieldBattlePresentation:_preparationServices()
       if markerHandle == nil then
         return nil, markerFailure
       end
+      local markerVisual = MenuVisual.manifestVisual({
+        image = frame.image,
+        width = frame.width,
+        height = frame.height,
+        offsetX = frame.offsetX,
+        offsetY = frame.offsetY,
+        offset = frame.offset,
+        region = frame.region,
+      }, "staged party held marker")
       local markerDrawable = {
         lease = markerHandle,
-        width = assert(frame.width, "staged party held marker carries its width"),
-        height = assert(frame.height, "staged party held marker carries its height"),
-        offset = frame.offset,
+        width = markerVisual.width,
+        height = markerVisual.height,
+        offset = { x = markerVisual.offsetX, y = markerVisual.offsetY },
       }
       function markerDrawable:getDimensions()
         return self.width, self.height

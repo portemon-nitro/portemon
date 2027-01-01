@@ -807,25 +807,34 @@ local function checkSequences(manifest)
     if type(sequence) ~= "table" then
       return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " is not a record", {})
     end
-    -- The closed decoded playback enum (G2dDecoder PLAY_MODE table): no
-    -- other mode string survives compilation, so silent fallthrough
-    -- through an unknown mode is a schema failure, never a draw guess.
-    if
-      sequence.playMode ~= "forward"
-      and sequence.playMode ~= "forward_loop"
-      and sequence.playMode ~= "reverse"
-      and sequence.playMode ~= "reverse_loop"
-    then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " names no playback mode", {})
+    if sequence.direction ~= "forward" and sequence.direction ~= "reverse" then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " names no direction", {})
+    end
+    if sequence.playback ~= "once" and sequence.playback ~= "loop" and sequence.playback ~= "static" then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " names no playback", {})
     end
     if not isDenseList(sequence.frames) or #sequence.frames == 0 then
       return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " carries no frames", {})
     end
-    if
-      not isInteger(sequence.loopStartFrameIdx)
-      or sequence.loopStartFrameIdx < 0
-      or sequence.loopStartFrameIdx >= #sequence.frames
-    then
+    -- The canonical clip rules the runtime parser enforces: static
+    -- is a single forward frame.
+    if sequence.playback == "static" then
+      if sequence.direction ~= "forward" then
+        return fail(
+          EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+          "sequence " .. role .. " is static but carries the reverse direction",
+          {}
+        )
+      end
+      if #sequence.frames ~= 1 then
+        return fail(
+          EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+          "sequence " .. role .. " is static but carries " .. #sequence.frames .. " frames",
+          {}
+        )
+      end
+    end
+    if not isInteger(sequence.loopFrom) or sequence.loopFrom < 1 or sequence.loopFrom > #sequence.frames then
       return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " carries no valid loop index", {})
     end
     for _, frame in ipairs(sequence.frames) do
@@ -843,7 +852,7 @@ local function checkSequences(manifest)
           {}
         )
       end
-      if not isInteger(frame.duration) or frame.duration <= 0 then
+      if not isInteger(frame.durationTicks) or frame.durationTicks <= 0 then
         return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " frame carries invalid timing", {})
       end
       if not isInteger(frame.offsetX) or not isInteger(frame.offsetY) then

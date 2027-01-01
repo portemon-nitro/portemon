@@ -72,8 +72,7 @@ local function manifestDouble()
   local sequences = {}
   for _, role in ipairs(BLINK_ROLES) do
     sequences[role] = {
-      playMode = "forward_loop",
-      loopStartFrameIdx = 0,
+      direction = "forward", playback = "loop", loopFrom = 1,
       frames = {
         {
           image = "assets/generated/easy-chat/test-" .. role .. "-on.g4im",
@@ -81,7 +80,7 @@ local function manifestDouble()
           height = 8,
           offsetX = 0,
           offsetY = 0,
-          duration = 16,
+          durationTicks = 16,
         },
         {
           image = "assets/generated/easy-chat/test-empty.g4im",
@@ -89,15 +88,14 @@ local function manifestDouble()
           height = 1,
           offsetX = 0,
           offsetY = 0,
-          duration = 16,
+          durationTicks = 16,
         },
       },
     }
   end
   for _, role in ipairs(STATIC_ROLES) do
     sequences[role] = {
-      playMode = "forward",
-      loopStartFrameIdx = 0,
+      direction = "forward", playback = "once", loopFrom = 1,
       frames = {
         {
           image = "assets/generated/easy-chat/test-" .. role .. ".g4im",
@@ -105,7 +103,7 @@ local function manifestDouble()
           height = 8,
           offsetX = 0,
           offsetY = 0,
-          duration = 4,
+          durationTicks = 4,
         },
       },
     }
@@ -136,7 +134,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v4", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double
@@ -466,8 +464,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
   local graphics = FakeGraphics.new()
   local manifest = manifestDouble()
   manifest.sequences.backCursor = {
-    playMode = "reverse_loop",
-    loopStartFrameIdx = 1,
+    direction = "reverse", playback = "loop", loopFrom = 2,
     frames = {
       {
         image = "assets/generated/easy-chat/test-loop-1.g4im",
@@ -475,7 +472,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 2,
+        durationTicks = 2,
       },
       {
         image = "assets/generated/easy-chat/test-loop-2.g4im",
@@ -483,7 +480,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 3,
+        durationTicks = 3,
       },
       {
         image = "assets/generated/easy-chat/test-loop-3.g4im",
@@ -491,13 +488,12 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 5,
+        durationTicks = 5,
       },
     },
   }
   manifest.sequences.sliderThumb = {
-    playMode = "forward_loop",
-    loopStartFrameIdx = 1,
+    direction = "forward", playback = "loop", loopFrom = 2,
     frames = {
       {
         image = "assets/generated/easy-chat/test-loop-1.g4im",
@@ -505,7 +501,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 2,
+        durationTicks = 2,
       },
       {
         image = "assets/generated/easy-chat/test-loop-2.g4im",
@@ -513,7 +509,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 3,
+        durationTicks = 3,
       },
       {
         image = "assets/generated/easy-chat/test-loop-3.g4im",
@@ -521,7 +517,7 @@ function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
         height = 8,
         offsetX = 0,
         offsetY = 0,
-        duration = 5,
+        durationTicks = 5,
       },
     },
   }

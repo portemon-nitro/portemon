@@ -1,21 +1,22 @@
 -- The lazy field-owned Berry Pots preparation leaf: one finite
 -- declared visual selection (both panes, the common clips, the
 -- selected species' plant clips, and the list-menu tiles) plus text
--- preparation over borrowed owners, staged through one bundle scope.
--- At most one active per-open lease exists; preparation advances the
--- shared semantic demand and the scoped image candidate the caller
--- funds, without blocking, and release returns every borrowed image
--- exactly once. A later projection needing a new species or message
--- combo re-prepares the composed selection the same way, keeping the
--- previously committed plant groups warm inside the open. Borrowed
--- fonts, image pool, filesystem, window renderer, item icons, and
--- derived request service are never released here.
+-- preparation over borrowed owners, staged through one generic menu
+-- lease. At most one active per-open lease exists; preparation
+-- advances the shared semantic demand and the scoped image candidate
+-- the caller funds, without blocking, and release returns every
+-- borrowed image exactly once. A later projection needing a new
+-- species or message combo re-prepares the composed selection the
+-- same way, keeping the previously committed plant groups warm
+-- inside the open. Borrowed fonts, image pool, filesystem, window
+-- renderer, item icons, and derived request service are never
+-- released here.
 
 local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
 local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
+local MenuLease = require("libs.hgss.src.ui.MenuLease")
 local MenuVisualBundle = require("libs.hgss.src.ui.MenuVisualBundle")
-local PreparedMenuText = require("libs.hgss.src.ui.PreparedMenuText")
 
 ---@class BerryPotsPresentationResources
 ---@field _cacheFs table<string, unknown> borrowed version cache reader
@@ -27,8 +28,8 @@ local PreparedMenuText = require("libs.hgss.src.ui.PreparedMenuText")
 ---@field _window table<string, unknown> borrowed window renderer
 ---@field _frameIndex integer? selected player frame
 ---@field _itemIcons table<string, unknown> borrowed shared item icon provider
----@field _lease table<string, unknown>? the one active per-open lease
----@field _committedAssets table<string, unknown>? last adopted assets record, reused when equivalent
+---@field _menuLease MenuLease generic per-open lease owner
+---@field _lease table<string, unknown>? the one active per-open wrapper lease
 ---@field _released boolean
 local BerryPotsPresentationResources = {}
 BerryPotsPresentationResources.__index = BerryPotsPresentationResources
@@ -116,74 +117,10 @@ function BerryPotsPresentationResources.new(opts)
     _window = opts.window,
     _frameIndex = opts.frameIndex,
     _itemIcons = opts.itemIcons,
+    _menuLease = MenuLease.new({ pool = opts.imagePool, graphics = opts.graphics }),
     _lease = nil,
     _released = false,
   }, BerryPotsPresentationResources)
-end
-
----@param lease table<string, unknown>
----@return string? first cleanup failure
-local function releaseLeaseInterests(lease)
-  local firstFailure = nil
-  local renderer = lease._renderer
-  lease._renderer = nil
-  if renderer ~= nil then
-    local ok, failure = pcall(renderer.release, renderer)
-    if not ok then
-      firstFailure = tostring(failure)
-    elseif failure ~= nil and firstFailure == nil then
-      firstFailure = tostring(failure)
-    end
-  end
-  local scope = lease._scope
-  lease._scope = nil
-  if scope ~= nil then
-    local ok, failure = pcall(scope.release, scope)
-    if not ok and firstFailure == nil then
-      firstFailure = tostring(failure)
-    elseif failure ~= nil and firstFailure == nil then
-      firstFailure = tostring(failure)
-    end
-  end
-  lease._stage = nil
-  lease._manifest = nil
-  lease._base = nil
-  lease._plantDecls = nil
-  lease._committedPlants = nil
-  lease._committedAssets = nil
-  lease._textOwner = nil
-  return firstFailure
-end
-
--- Drops only the staged candidate: committed visuals, the stable
--- renderer, and the text cache stay exactly as published.
----@param lease table<string, unknown>
----@return string? first cleanup failure
-local function discardStage(lease)
-  lease._stage = nil
-  local scope = lease._scope
-  if scope == nil then
-    return nil
-  end
-  local ok, failure = pcall(scope.discard, scope)
-  if not ok then
-    return tostring(failure)
-  end
-  if failure ~= nil then
-    return tostring(failure)
-  end
-  return nil
-end
-
----@param lease table<string, unknown>
----@param primary string preparation failure that triggered cleanup
----@return table<string, unknown> failed outcome carrying both causes
-local function failStage(lease, primary)
-  local cleanup = discardStage(lease)
-  if cleanup ~= nil then
-    return { kind = "failed", error = primary .. "; discard: " .. tostring(cleanup) }
-  end
-  return { kind = "failed", error = primary }
 end
 
 -- The fixed base declarations, compiled once from the manifest:
@@ -202,7 +139,7 @@ local function buildBase(manifest)
   }
   local common = assert(manifest.common, "the manifest publishes its common clips")
   for _, role in ipairs(BerryPotsCache.COMMON_CLIP_ROLES) do
-    base.common[role] = MenuVisualBundle.clipDeclaration(common[role], "common clip " .. role)
+    base.common[role] = MenuVisualBundle.clipDeclaration(common[role], "common clip " .. role, { elapsedScale = 2 })
   end
   local listMenu = assert(manifest.listMenu, "the manifest publishes its list menu")
   local tiles = assert(listMenu.tiles, "the list menu publishes its tiles")
@@ -215,14 +152,21 @@ local function buildBase(manifest)
   return base
 end
 
+---@class BerryPotsLeaseState
+---@field base table<string, unknown>?
+---@field plantDecls table<string, table<string, unknown>>
+---@field lastPlants table<string, unknown>?
+---@field staticSpecs PreparedMenuText.Spec[]?
+---@field comboSpecs table<string, PreparedMenuText.Spec>
+
 -- One species' three stage declarations, compiled lazily on first
 -- selection and reused for the rest of the open.
----@param lease table<string, unknown>
+---@param state BerryPotsLeaseState
 ---@param manifest table<string, unknown>
 ---@param berryKey string
 ---@return table<string, unknown> plant declaration group
-local function plantDeclaration(lease, manifest, berryKey)
-  local cached = lease._plantDecls[berryKey]
+local function plantDeclaration(state, manifest, berryKey)
+  local cached = state.plantDecls[berryKey]
   if cached ~= nil then
     return cached
   end
@@ -231,70 +175,92 @@ local function plantDeclaration(lease, manifest, berryKey)
   assert(type(entry) == "table", "plant group for berry " .. tostring(berryKey) .. " publishes")
   local group = {}
   for _, stage in ipairs(BerryPotsCache.PLANT_STAGE_ROLES) do
-    group[stage] =
-      MenuVisualBundle.clipDeclaration(entry[stage], "plant clip " .. tostring(berryKey) .. " stage " .. stage)
+    group[stage] = MenuVisualBundle.clipDeclaration(
+      entry[stage],
+      "plant clip " .. tostring(berryKey) .. " stage " .. stage,
+      { elapsedScale = 2 }
+    )
   end
-  lease._plantDecls[berryKey] = group
+  state.plantDecls[berryKey] = group
   return group
 end
 
--- Builds the declarative line specs for every message line one
--- projection needs (plain status roles, the Font4 row and close
--- labels, and the substitution combos for every named pot) and
--- prepares them through the lease's one PreparedMenuText owner.
--- Cached lines are reused before any measuring or formatting; an
--- unchanged projection returns the committed view itself and a
--- failure leaves it untouched.
+-- The declarative line specs for one projection. Spec records
+-- are immutable declarations compiled once per open: the static
+-- plain/row/close set builds on first use, and each combo spec
+-- builds once per combo key and is reused thereafter, so a warm
+-- preparation re-supplies the identical tables and the text
+-- owner skips snapshot comparison for them. The lease prepares
+-- these specs synchronously through its own text owner.
 ---@param owner BerryPotsPresentationResources
----@param lease table<string, unknown>
+---@param state BerryPotsLeaseState
 ---@param manifest table<string, unknown>
 ---@param projection table<string, unknown>
----@return PreparedMenuText.View candidate text view (the committed one when nothing changed)
-local function prepareTexts(owner, lease, manifest, projection)
+---@return PreparedMenuText.Spec[] dense declarative line specs
+local function textSpecsFor(owner, state, manifest, projection)
   local messages = assert(manifest.messages, "the manifest publishes its messages")
-  local specs = {}
-  local function addSpec(spec)
-    specs[#specs + 1] = spec
-  end
+  ---@param role string
+  ---@param label string
+  ---@return MessageToken[]
   local function messageFor(role, label)
     return assert(messages[role], label .. " publishes: " .. role)
   end
-  -- Plain status roles print through the wide window with no slots,
-  -- except idle: retail prints TOUCH_POT through the narrow 152px
-  -- window and every other message through the wide 216px one.
-  for _, role in ipairs(BerryPotsTextContract.PLAIN_STATUS_ROLES) do
-    addSpec({
-      bucket = BerryPotsTextContract.STATUS_BUCKET,
-      key = role,
-      role = "status message " .. role,
-      font = owner._text1,
-      width = role == "idle" and 152 or 216,
-      tokens = messageFor(role, "status message"),
-    })
-  end
-  -- Context row labels print centered in Font4 over their 112px
-  -- rows; the close label centers in its 48px window the same way.
-  for _, role in ipairs(BerryPotsTextContract.ROW_ROLES) do
-    addSpec({
+  if state.staticSpecs == nil then
+    local statics = {}
+    -- Plain status roles print through the wide window with no
+    -- slots, except idle: retail prints TOUCH_POT through the
+    -- narrow 152px window and every other message through the
+    -- wide 216px one.
+    for _, role in ipairs(BerryPotsTextContract.PLAIN_STATUS_ROLES) do
+      statics[#statics + 1] = {
+        bucket = BerryPotsTextContract.STATUS_BUCKET,
+        key = role,
+        role = "status message " .. role,
+        font = owner._text1,
+        width = role == "idle" and 152 or 216,
+        tokens = messageFor(role, "status message"),
+      }
+    end
+    -- Context row labels print centered in Font4 over their 112px
+    -- rows; the close label centers in its 48px window the same way.
+    for _, role in ipairs(BerryPotsTextContract.ROW_ROLES) do
+      statics[#statics + 1] = {
+        bucket = BerryPotsTextContract.ROW_BUCKET,
+        key = role,
+        role = "row label " .. role,
+        font = owner._text4,
+        width = 112,
+        align = "center",
+        tokens = messageFor(role, "row label"),
+      }
+    end
+    local closeRole = BerryPotsTextContract.CLOSE_ROLE
+    statics[#statics + 1] = {
       bucket = BerryPotsTextContract.ROW_BUCKET,
-      key = role,
-      role = "row label " .. role,
+      key = closeRole,
+      role = "close label",
       font = owner._text4,
-      width = 112,
+      width = 48,
       align = "center",
-      tokens = messageFor(role, "row label"),
-    })
+      tokens = messageFor(closeRole, "close label"),
+    }
+    state.staticSpecs = statics
   end
-  local closeRole = BerryPotsTextContract.CLOSE_ROLE
-  addSpec({
-    bucket = BerryPotsTextContract.ROW_BUCKET,
-    key = closeRole,
-    role = "close label",
-    font = owner._text4,
-    width = 48,
-    align = "center",
-    tokens = messageFor(closeRole, "close label"),
-  })
+  ---@type PreparedMenuText.Spec[]
+  local specs = {}
+  for _, spec in
+    ipairs(state.staticSpecs --[[@as PreparedMenuText.Spec[] ]])
+  do
+    specs[#specs + 1] = spec
+  end
+  local function comboSpec(key, build)
+    local cached = state.comboSpecs[key]
+    if cached == nil then
+      cached = build()
+      state.comboSpecs[key] = cached
+    end
+    specs[#specs + 1] = cached
+  end
   -- Substitution combos for every pot the projection names. Keys
   -- come only from the shared text contract, so the standing
   -- message key the screen computes matches these specs exactly.
@@ -303,87 +269,89 @@ local function prepareTexts(owner, lease, manifest, projection)
       local berryName = assert(entry.berryName, "projections name their berries")
       local berryKey = assert(entry.berryKey, "projections name their berry keys")
       for _, role in ipairs(BerryPotsTextContract.BERRY_NAME_ROLES) do
-        addSpec({
-          bucket = BerryPotsTextContract.COMBO_BUCKET,
-          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
-          role = "combo " .. role .. " for berry " .. tostring(berryKey),
-          font = owner._text1,
-          width = 216,
-          template = messageFor(role, "combo message"),
-          values = { [0] = berryName },
-        })
+        local key = assert(BerryPotsTextContract.comboKeyFor(role, entry))
+        comboSpec(key, function()
+          return {
+            bucket = BerryPotsTextContract.COMBO_BUCKET,
+            key = key,
+            role = "combo " .. role .. " for berry " .. tostring(berryKey),
+            font = owner._text1,
+            width = 216,
+            template = messageFor(role, "combo message"),
+            values = { [0] = berryName },
+          }
+        end)
       end
       local quantity = assert(entry.yield, "projections carry their yields")
       for _, role in ipairs(BerryPotsTextContract.BERRY_YIELD_ROLES) do
-        addSpec({
-          bucket = BerryPotsTextContract.COMBO_BUCKET,
-          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
-          role = "combo " .. role .. " for berry " .. tostring(berryKey) .. " yield " .. tostring(quantity),
-          font = owner._text1,
-          width = 216,
-          template = messageFor(role, "combo message"),
-          values = { [0] = berryName, [1] = quantity },
-        })
+        local key = assert(BerryPotsTextContract.comboKeyFor(role, entry))
+        comboSpec(key, function()
+          return {
+            bucket = BerryPotsTextContract.COMBO_BUCKET,
+            key = key,
+            role = "combo " .. role .. " for berry " .. tostring(berryKey) .. " yield " .. tostring(quantity),
+            font = owner._text1,
+            width = 216,
+            template = messageFor(role, "combo message"),
+            values = { [0] = berryName, [1] = quantity },
+          }
+        end)
       end
     end
     if entry.mulchKey ~= false and entry.mulchKey ~= nil then
       local mulchName = assert(entry.mulchName, "projections name their mulches")
       local mulchKey = assert(entry.mulchKey, "projections name their mulch keys")
       for _, role in ipairs(BerryPotsTextContract.MULCH_ROLES) do
-        addSpec({
-          bucket = BerryPotsTextContract.COMBO_BUCKET,
-          key = assert(BerryPotsTextContract.comboKeyFor(role, entry)),
-          role = "combo " .. role .. " for mulch " .. tostring(mulchKey),
-          font = owner._text1,
-          width = 216,
-          template = messageFor(role, "combo message"),
-          values = { [2] = mulchName },
-        })
+        local key = assert(BerryPotsTextContract.comboKeyFor(role, entry))
+        comboSpec(key, function()
+          return {
+            bucket = BerryPotsTextContract.COMBO_BUCKET,
+            key = key,
+            role = "combo " .. role .. " for mulch " .. tostring(mulchKey),
+            font = owner._text1,
+            width = 216,
+            template = messageFor(role, "combo message"),
+            values = { [2] = mulchName },
+          }
+        end)
       end
     end
   end
-  local textOwner = assert(lease._textOwner, "a live planter lease owns its text owner")
-  return textOwner:prepareCandidate(specs)
+  return specs
 end
 
----@param owner BerryPotsPresentationResources
----@param lease table<string, unknown>
----@param projection table<string, unknown>
----@param allowance { remaining: integer }
----@return table<string, unknown> preparation outcome
-local function prepareLease(owner, lease, projection, allowance)
-  assert(type(projection.pots) == "table", "planter projections carry their pots")
-  -- A new preparation supersedes any staged candidate before the
-  -- semantic gate: even a pending return must not leave the previous
-  -- adoption closure looking current.
-  lease._stage = nil
-  local derived = owner._derivedAssets
-  local request = assert(derived.requestBerryPots, "planter preparation requests through the semantic cache host")
-  local ready, failure = request("required")
-  if failure ~= nil then
-    return failStage(lease, tostring(failure))
+-- Acquires the one active per-open lease: preparation resolves the
+-- semantic demand, admits the pots art through one bundle scope,
+-- builds the stable renderer over those borrows, and commits one
+-- whole asset bundle.
+---@param _ table<string, unknown> detached snapshot the lease will draw
+---@return table<string, unknown> lease with prepare/discard/release
+function BerryPotsPresentationResources:acquire(_)
+  assert(not self._released, "planter preparation is released")
+  assert(self._lease == nil, "one planter lease owns the presented lifetime")
+  assert(type(_) == "table", "planter leases snapshot their projection")
+  local owner = self
+  ---@type BerryPotsLeaseState
+  local state = { base = nil, plantDecls = {}, lastPlants = nil, staticSpecs = nil, comboSpecs = {} }
+  local function demandHook(_)
+    local request =
+      assert(owner._derivedAssets.requestBerryPots, "planter preparation requests through the semantic cache host") --[[@as fun(urgency: string): (boolean?, string?)]]
+    local ready, failure = request("required")
+    if failure ~= nil then
+      return false, tostring(failure)
+    end
+    return ready == true
   end
-  if ready ~= true then
-    return { kind = "pending" }
-  end
-  if lease._manifest == nil then
+  local function loadManifestHook()
     local ok, manifest = pcall(BerryPotsCache.loadManifest, owner._cacheFs)
     if not ok or type(manifest) ~= "table" then
-      return failStage(lease, "berry pots manifest is unavailable: " .. tostring(manifest))
+      error("berry pots manifest is unavailable: " .. tostring(manifest), 0)
     end
-    lease._manifest = manifest
+    return manifest --[[@as table<string, unknown>]]
   end
-  local manifest = assert(lease._manifest, "prepared leases resolve their manifest before commit")
-
-  if lease._base == nil then
-    local okBase, base = pcall(buildBase, manifest)
-    if not okBase then
-      return failStage(lease, tostring(base))
-    end
-    lease._base = base
-  end
-  if lease._renderer == nil then
-    local okRenderer, renderer = pcall(BerryPotsSurface.newRenderer, {
+  local function buildRendererHook(ctx)
+    local manifest = assert(ctx.manifest, "berry pots renderer failed: the manifest publishes its text colors")
+    local ok, renderer = pcall(BerryPotsSurface.newRenderer, {
       textColors = manifest.textColors,
       text1 = owner._text1,
       text4 = owner._text4,
@@ -391,135 +359,108 @@ local function prepareLease(owner, lease, projection, allowance)
       frameIndex = owner._frameIndex,
       itemIcons = owner._itemIcons,
     })
-    if not okRenderer then
-      return failStage(lease, "berry pots renderer failed: " .. tostring(renderer))
+    if not ok then
+      error("berry pots renderer failed: " .. tostring(renderer), 0)
     end
-    lease._renderer = renderer
+    return renderer --[[@as table<string, unknown>]]
   end
-
-  -- The selection: stable base groups overlaid with the warm
-  -- committed plant subtree and this projection's species. The
-  -- committed map itself is reused until a new species needs adding,
-  -- so a steady projection rebuilds no species map.
-  local plants = lease._committedPlants
-  local needsPlantCopy = false
-  for _, entry in ipairs(projection.pots) do
-    if type(entry.berryKey) == "string" and plants[entry.berryKey] == nil then
-      needsPlantCopy = true
-      break
+  local function selectionHook(manifest, projection, committedAssets)
+    local manifestRecord = assert(manifest, "prepared leases resolve their manifest before commit")
+    --[[@as table<string, unknown>]]
+    local projectionRecord = projection --[[@as table<string, unknown>]]
+    if state.base == nil then
+      state.base = buildBase(manifestRecord)
     end
-  end
-  if needsPlantCopy then
-    local copiedPlants = {}
-    for berryKey, group in pairs(plants) do
-      copiedPlants[berryKey] = group
-    end
-    plants = copiedPlants
-  end
-  for _, entry in ipairs(projection.pots) do
-    assert(type(entry) == "table", "planter projection entries are records")
-    if entry.berryKey ~= false and entry.berryKey ~= nil then
-      assert(type(entry.berryKey) == "string", "planter projections name their berry keys")
-      local okPlant, group = pcall(plantDeclaration, lease, manifest, entry.berryKey)
-      if not okPlant then
-        return failStage(lease, tostring(group))
+    local base = state.base --[[@as table<string, unknown>]]
+    -- The selection: stable base groups overlaid with the warm
+    -- committed plant subtree and this projection's species. The
+    -- committed map itself is reused until a new species needs
+    -- adding, so a steady projection rebuilds no species map.
+    local plants = {}
+    if committedAssets ~= nil then
+      local committedPlants = committedAssets.plants
+      if type(committedPlants) == "table" then
+        plants = committedPlants --[[@as table<string, unknown>]]
       end
-      plants[entry.berryKey] = group
     end
-  end
-  local base = lease._base
-  local selection = {
-    backgrounds = base.backgrounds,
-    common = base.common,
-    listMenu = base.listMenu,
-    plants = plants,
-  }
-
-  local scope = assert(lease._scope, "a live planter lease owns its bundle scope")
-  local result = scope:prepare(selection, allowance)
-  if result.kind == "pending" then
-    return { kind = "pending" }
-  end
-  if result.kind == "failed" then
-    return { kind = "failed", error = assert(result.error, "a failed preparation names its cause") }
-  end
-  local candidate = assert(result.candidate, "a ready preparation carries its candidate")
-  local visuals = assert(result.assets, "a ready preparation carries its prepared tree")
-
-  local okTexts, candidateTexts = pcall(prepareTexts, owner, lease, manifest, projection)
-  if not okTexts then
-    return failStage(lease, tostring(candidateTexts))
-  end
-  assert(type(candidateTexts) == "table", "text preparation publishes its candidate view")
-
-  -- Equivalent preparations retain the committed assets record
-  -- itself: only a changed visual tree or text view allocates one.
-  local assets = lease._committedAssets
-  if assets == nil or assets.visuals ~= visuals or assets.texts ~= candidateTexts then
-    assets = {
-      growth = manifest.growth,
-      renderer = lease._renderer,
-      visuals = visuals,
-      texts = candidateTexts,
+    local needsPlantCopy = false
+    for _, entry in ipairs(projectionRecord.pots) do
+      if type(entry.berryKey) == "string" and plants[entry.berryKey] == nil then
+        needsPlantCopy = true
+        break
+      end
+    end
+    if needsPlantCopy then
+      local copiedPlants = {}
+      for berryKey, group in pairs(plants) do
+        copiedPlants[berryKey] = group
+      end
+      plants = copiedPlants
+    end
+    for _, entry in ipairs(projectionRecord.pots) do
+      assert(type(entry) == "table", "planter projection entries are records")
+      if entry.berryKey ~= false and entry.berryKey ~= nil then
+        assert(type(entry.berryKey) == "string", "planter projections name their berry keys")
+        plants[entry.berryKey] = plantDeclaration(state, manifestRecord, entry.berryKey)
+      end
+    end
+    state.lastPlants = plants
+    -- Draw-time resources warm at preparation, never during paint:
+    -- the status frame's tile quads and this projection's berry
+    -- flight icons (one per distinct planted species) materialize
+    -- through their shared owners before anything publishes.
+    if owner._frameIndex ~= nil then
+      owner._window:prepareFrames({ owner._frameIndex })
+    end
+    local iconKeys, seenIconKeys = {}, {}
+    for _, entry in ipairs(projectionRecord.pots) do
+      if type(entry.berryKey) == "string" and seenIconKeys[entry.berryKey] ~= true then
+        seenIconKeys[entry.berryKey] = true
+        iconKeys[#iconKeys + 1] = entry.berryKey
+      end
+    end
+    if #iconKeys > 0 then
+      owner._itemIcons:prepareIcons(iconKeys)
+    end
+    return {
+      backgrounds = base.backgrounds,
+      common = base.common,
+      listMenu = base.listMenu,
+      plants = plants,
     }
   end
-  assert(type(assets.growth) == "table", "the manifest publishes its growth facts")
-  local adoptedStage = false
-  local stage = {
-    candidate = candidate,
-    assets = assets,
-    plants = plants,
-    texts = candidateTexts,
-  }
-  lease._stage = stage
-  ---@return fun(): string?
-  local function adopt()
-    assert(not adoptedStage, "a planter candidate adopts exactly once")
-    assert(lease._stage == stage, "a superseded or discarded planter candidate cannot be adopted")
-    adoptedStage = true
-    -- Visuals and text commit as one transaction: nothing fallible
-    -- runs between the scope adoption and the text adoption, so a
-    -- failure cannot publish one half without the other.
-    local textOwner = assert(lease._textOwner, "a live planter lease owns its text owner")
-    local retire = scope:adopt(stage.candidate)
-    textOwner:adopt(stage.texts)
-    lease._stage = nil
-    lease._committedPlants = stage.plants
-    lease._committedAssets = stage.assets
-    return retire
+  local function textSpecsHook(manifest, projection)
+    local manifestRecord = manifest --[[@as table<string, unknown>]]
+    local projectionRecord = projection --[[@as table<string, unknown>]]
+    return textSpecsFor(owner, state, manifestRecord, projectionRecord)
   end
-  return { kind = "ready", assets = assets, adopt = adopt }
-end
-
--- Acquires the one active per-open lease: preparation resolves the
--- semantic demand, admits the pots art through one bundle scope,
--- builds the stable renderer over those borrows, and commits one
--- whole asset bundle.
----@param projection table<string, unknown> detached snapshot the lease will draw
----@return table<string, unknown> lease with prepare/discard/release
-function BerryPotsPresentationResources:acquire(projection)
-  assert(not self._released, "planter preparation is released")
-  assert(self._lease == nil, "one planter lease owns the presented lifetime")
-  assert(type(projection) == "table", "planter leases snapshot their projection")
-  local owner = self
-  local lease = {
-    _owner = owner,
-    _released = false,
-    _scope = MenuVisualBundle.new(self._imagePool, self._graphics),
-    _manifest = nil,
-    _base = nil,
-    _plantDecls = {},
-    _committedPlants = {},
-    _renderer = nil,
-    _stage = nil,
-    _textOwner = PreparedMenuText.new(),
-    _committedAssets = nil,
+  local function buildAssetsHook(ctx)
+    local manifestRecord = assert(ctx.manifest, "prepared leases resolve their manifest before commit")
+    --[[@as table<string, unknown>]]
+    local growth = assert(manifestRecord.growth, "the manifest publishes its growth facts")
+    assert(type(growth) == "table", "the manifest publishes its growth facts")
+    return {
+      growth = growth,
+      renderer = ctx.renderer,
+      plants = state.lastPlants,
+    }
+  end
+  ---@type MenuLeaseHooks
+  local hooks = {
+    demand = demandHook,
+    loadManifest = loadManifestHook,
+    buildRenderer = buildRendererHook,
+    selection = selectionHook,
+    textSpecs = textSpecsHook,
+    buildAssets = buildAssetsHook,
   }
+  local inner = self._menuLease:acquire(hooks)
+  local lease = { _released = false }
   ---@param nextProjection table<string, unknown>
   ---@param allowance { remaining: integer }
   ---@return table<string, unknown>
   function lease:prepare(nextProjection, allowance)
-    if self._released then
+    if self._released or owner._released then
       return { kind = "failed", error = "planter lease is released" }
     end
     assert(
@@ -530,11 +471,7 @@ function BerryPotsPresentationResources:acquire(projection)
       "planter preparation requires the caller's shared allowance"
     )
     validateProjection(nextProjection)
-    local ok, outcome = pcall(prepareLease, owner, self, nextProjection, allowance)
-    if not ok then
-      return failStage(self, tostring(outcome))
-    end
-    return outcome
+    return inner:prepare(nextProjection, allowance)
   end
   --- Drops only the staged candidate, keeping the committed
   -- generation and the stable renderer.
@@ -543,7 +480,7 @@ function BerryPotsPresentationResources:acquire(projection)
     if self._released then
       return nil
     end
-    return discardStage(self)
+    return inner:discard()
   end
   --- Releases the per-open lease, returning every acquired image
   -- lease exactly once after the owned renderer releases.
@@ -553,10 +490,7 @@ function BerryPotsPresentationResources:acquire(projection)
       return nil
     end
     self._released = true
-    local failure = nil
-    if not owner._released then
-      failure = releaseLeaseInterests(self)
-    end
+    local failure = inner:release()
     if owner._lease == self then
       owner._lease = nil
     end
@@ -577,13 +511,7 @@ function BerryPotsPresentationResources:release()
     return nil
   end
   self._released = true
-  local lease = self._lease
-  self._lease = nil
-  if lease ~= nil then
-    lease._released = true
-    return releaseLeaseInterests(lease)
-  end
-  return nil
+  return self._menuLease:release()
 end
 
 return BerryPotsPresentationResources

@@ -23,6 +23,64 @@ local function windowRenderer()
   return module
 end
 
+local function countingGraphics()
+  local lg = fakeGraphics({ imageSizes = { { 144, 24 } } })
+  local quadCalls = 0
+  local innerNewQuad = lg.newQuad
+  lg.newQuad = function(x, y, w, h, imgW, imgH)
+    quadCalls = quadCalls + 1
+    return innerNewQuad(x, y, w, h, imgW, imgH)
+  end
+  return lg, function()
+    return quadCalls
+  end
+end
+
+local function windowOps(lg)
+  local ops = {}
+  for _, rectangle in ipairs(lg.rectangles) do
+    local color = rectangle.color
+    ops[#ops + 1] = table.concat({
+      "rectangle",
+      tostring(rectangle.mode),
+      tostring(rectangle.x),
+      tostring(rectangle.y),
+      tostring(rectangle.w),
+      tostring(rectangle.h),
+      tostring(color[1]),
+      tostring(color[2]),
+      tostring(color[3]),
+      tostring(color[4]),
+    }, ":")
+  end
+  for _, call in ipairs(lg.draws) do
+    local color = call.color
+    ops[#ops + 1] = table.concat({
+      "draw",
+      tostring(call.quad.x),
+      tostring(call.quad.y),
+      tostring(call.quad.w),
+      tostring(call.quad.h),
+      tostring(call.x),
+      tostring(call.y),
+      tostring(color[1]),
+      tostring(color[2]),
+      tostring(color[3]),
+      tostring(color[4]),
+    }, ":")
+  end
+  return ops
+end
+
+local function clearWindowOps(lg)
+  for index = #lg.draws, 1, -1 do
+    lg.draws[index] = nil
+  end
+  for index = #lg.rectangles, 1, -1 do
+    lg.rectangles[index] = nil
+  end
+end
+
 local function openWindow(lg, manifest, cache)
   local FieldWindowRenderer = windowRenderer()
   return FieldWindowRenderer.new({
@@ -525,6 +583,81 @@ function T.application_frame_builds_from_the_dialogue_atlas_alone()
     Assert.isTrue(call.quad.y == 8 or call.quad.y == 9, "frame 1 samples the second strip row")
   end
   window:release()
+end
+
+function T.prepare_frames_warms_every_published_frame_once()
+  local lg, quadCalls = countingGraphics()
+  local window = openWindow(lg)
+  Assert.equal(window:prepareFrames(), 2, "nil warms every published dialogue frame")
+  Assert.equal(quadCalls(), 36, "each published frame builds its 18 tile quads once")
+  Assert.equal(window:prepareFrames(), 2)
+  Assert.equal(quadCalls(), 36, "a second preparation builds no new quads")
+  window:release()
+end
+
+function T.prepare_frames_warms_only_the_given_indices_and_validates_input()
+  local lg, quadCalls = countingGraphics()
+  local window = openWindow(lg)
+  Assert.equal(window:prepareFrames({ 1 }), 1)
+  Assert.equal(quadCalls(), 18, "only the given frame builds quads")
+  Assert.throws(function()
+    window:prepareFrames({})
+  end, "an empty index array fails")
+  Assert.throws(function()
+    window:prepareFrames({ [1] = 0, [3] = 1 })
+  end, "a sparse index array fails")
+  Assert.throws(function()
+    window:prepareFrames({ -1 })
+  end, "a negative frame index fails")
+  Assert.throws(function()
+    window:prepareFrames({ 0.5 })
+  end, "a fractional frame index fails")
+  Assert.throws(function()
+    window:prepareFrames({ 9 })
+  end, "an unpublished frame index fails")
+  window:release()
+  local err = Assert.throws(function()
+    window:prepareFrames()
+  end, "preparation after release fails")
+  Assert.isTrue(tostring(err):find("released", 1, true) ~= nil, "the release failure names the released renderer")
+end
+
+function T.prepared_window_warms_its_frame_before_painting()
+  local lg, quadCalls = countingGraphics()
+  local window = openWindow(lg)
+  local draw = window:preparedWindow({ x = 16, y = 152, width = 216, height = 32 }, 0, { 0, 0, 0, 1 })
+  Assert.equal(quadCalls(), 18, "preparing the window builds its frame quads")
+  Assert.equal(#lg.draws, 0, "preparation paints nothing")
+  Assert.equal(#lg.rectangles, 0, "preparation fills nothing")
+  draw()
+  Assert.equal(quadCalls(), 18, "painting a prepared window builds no quads")
+  Assert.isTrue(#lg.draws > 0, "the prepared window paints its tiles")
+  window:release()
+end
+
+function T.prepared_window_paints_exactly_like_draw_window()
+  local lg, quadCalls = countingGraphics()
+  local window = openWindow(lg)
+  local box = { x = 16, y = 152, width = 216, height = 32 }
+  local color = { 0.25, 0.5, 0.75, 1 }
+  window:drawWindow(box, 1, color)
+  local expected = windowOps(lg)
+  clearWindowOps(lg)
+  local quadsBefore = quadCalls()
+  local draw = window:preparedWindow(box, 1, color)
+  color[1] = 0.99
+  draw()
+  Assert.deepEqual(windowOps(lg), expected, "the prepared window replays the drawWindow operations with the captured color")
+  Assert.equal(quadCalls(), quadsBefore, "painting the prepared window builds no quads")
+  window:release()
+  local err = Assert.throws(function()
+    draw()
+  end, "painting a prepared window after release fails")
+  Assert.isTrue(tostring(err):find("released", 1, true) ~= nil, "the released draw fails loudly")
+  local err2 = Assert.throws(function()
+    window:preparedWindow(box, 1, { 0, 0, 0, 1 })
+  end, "preparing a window after release fails")
+  Assert.isTrue(tostring(err2):find("released", 1, true) ~= nil, "the released preparation fails loudly")
 end
 
 return { tests = T }

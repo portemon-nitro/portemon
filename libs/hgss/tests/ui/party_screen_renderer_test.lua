@@ -28,7 +28,7 @@ local function imageRef(path, width, height)
 end
 
 local function frameRef(path, width, height)
-  return { image = path, width = width or 32, height = height or 32, offset = { x = 0, y = 0 }, durationTicks = 1 }
+  return { image = path, width = width or 32, height = height or 32, offsetX = 0, offsetY = 0, durationTicks = 1 }
 end
 
 local function sequence(path, width, height)
@@ -510,7 +510,7 @@ function T.numeric_cursor_and_normal_cancel_use_their_manifest_anchors()
   local panelAnchor = manifest.navigation.dpad.default[1]
   panelAnchor.left, panelAnchor.top = 64, 25
   local cursorFrame = manifest.visuals.cursor.sequences[1].frames[1]
-  cursorFrame.offset = { x = 3, y = -2 }
+  cursorFrame.offsetX, cursorFrame.offsetY = 3, -2
   local cursorImage = manifest.visuals.cursor.sequences[1].frames[1].image
   local buttonFrame = manifest.visuals.buttons.sequences[1].frames[1]
   local buttonImage = buttonFrame.image
@@ -534,13 +534,13 @@ function T.numeric_cursor_and_normal_cancel_use_their_manifest_anchors()
   Assert.notNil(cursorDraw, "numeric focus draws the slot cursor")
   Assert.deepEqual(
     { cursorDraw.x, cursorDraw.y },
-    { panelAnchor.left + cursorFrame.offset.x, panelAnchor.top + cursorFrame.offset.y },
+    { panelAnchor.left + cursorFrame.offsetX, panelAnchor.top + cursorFrame.offsetY },
     "slot cursor uses the generated dpad position plus frame offset"
   )
   Assert.notNil(buttonDraw, "ordinary numeric focus keeps the normal Cancel button visible")
   Assert.deepEqual(
     { buttonDraw.x, buttonDraw.y },
-    { cancelAnchor.x + buttonFrame.offset.x, cancelAnchor.y + buttonFrame.offset.y },
+    { cancelAnchor.x + buttonFrame.offsetX, cancelAnchor.y + buttonFrame.offsetY },
     "normal Cancel button uses its generated anchor plus frame offset"
   )
 end
@@ -548,7 +548,8 @@ end
 function T.source_frames_without_offsets_draw_at_their_anchor()
   local graphics = fakeGraphics()
   local manifest = v5Manifest()
-  manifest.visuals.balls.sequences[1].frames[1].offset = nil
+  manifest.visuals.balls.sequences[1].frames[1].offsetX = nil
+  manifest.visuals.balls.sequences[1].frames[1].offsetY = nil
   local ballImage = manifest.visuals.balls.sequences[1].frames[1].image
   local renderer = newRenderer(graphics, stubText({}), manifest)
   local status = presentation({ cursorNode = 5 })
@@ -578,7 +579,7 @@ function T.cursor_loop_repeats_only_its_suffix_after_the_first_pass()
     for index, duration in ipairs({ 2, 3, 5 }) do
       local frame = frameRef("assets/generated/party/cursor-loop-" .. index .. ".g4im", 128, 48)
       frame.durationTicks = duration
-      frame.offset = { x = index, y = 0 }
+      frame.offsetX, frame.offsetY = index, 0
       frames[index] = frame
     end
     current.visuals.cursor.sequences[1] = { frames = frames, loopFrom = 2, playback = playback }
@@ -766,9 +767,9 @@ function T.held_mail_and_capsule_use_semantic_kind_and_generated_anchors()
   local graphics = fakeGraphics()
   local manifest = v5Manifest()
   local heldFrame = manifest.visuals.held.sequences[2].frames[1]
-  heldFrame.offset = { x = 2, y = -1 }
+  heldFrame.offsetX, heldFrame.offsetY = 2, -1
   local capsuleFrame = manifest.visuals.held.sequences[3].frames[1]
-  capsuleFrame.offset = { x = -2, y = 3 }
+  capsuleFrame.offsetX, capsuleFrame.offsetY = -2, 3
   local renderer = newRenderer(graphics, stubText({}), manifest)
   local status = presentation()
   status.view.slots[1] = occupiedSlot(0, {
@@ -789,8 +790,8 @@ function T.held_mail_and_capsule_use_semantic_kind_and_generated_anchors()
     for _, draw in ipairs(graphics.draws) do
       if
         draw.image == image
-        and draw.x == expected.anchor.x + expected.frame.offset.x
-        and draw.y == expected.anchor.y + expected.frame.offset.y
+        and draw.x == expected.anchor.x + expected.frame.offsetX
+        and draw.y == expected.anchor.y + expected.frame.offsetY
       then
         found = true
         break

@@ -110,7 +110,6 @@ local function setColor(graphics, color)
 end
 
 local WHITE = { 1, 1, 1, 1 }
-local ZERO_OFFSET = { x = 0, y = 0 }
 
 local STATUS_KEYS = { "paralysis", "freeze", "sleep", "poison", "burn", "faint" }
 
@@ -146,41 +145,18 @@ local function leaseDimensions(lease)
   return nil, nil
 end
 
--- Converts one normalized party sequence into a prepared canonical
--- clip once, at preparation: static playback is a one-frame once clip,
--- loop and once keep the manifest's one-based loop start, and a frame
--- without an authored offset rides the zero origin. Direction stays
--- forward, preserving the renderer's established normalized playback.
+-- Converts one party sequence into a prepared canonical clip once, at
+-- preparation, through the shared manifest conversion: manifests
+-- publish the canonical flat offsetX/offsetY and
+-- direction/playback/loopFrom shape (schema v10), static playback
+-- normalizes to a one-frame once clip, and loop/once keep the
+-- manifest's one-based loop start. A frame without an authored
+-- offset rides the zero origin.
 ---@param sequence table<string, unknown>
+---@param context string caller label carried by every rejection
 ---@return MenuVisualPreparedClip
-local function preparePartyClip(sequence)
-  local frames = assert(sequence.frames, "party sequences carry frames")
-  local playback = assert(sequence.playback, "party sequences carry playback")
-  local prepared = {}
-  for index, frame in ipairs(frames) do
-    local offset = frame.offset or ZERO_OFFSET
-    prepared[index] = {
-      visual = MenuVisual.visual({
-        image = assert(frame.image, "party frames carry image paths"),
-        width = frame.width,
-        height = frame.height,
-        offsetX = offset.x,
-        offsetY = offset.y,
-      }),
-      durationTicks = frame.durationTicks,
-    }
-  end
-  if playback == "static" then
-    assert(#frames == 1, "static party sequences carry one frame")
-    return MenuVisual.prepareClip({ frames = prepared, direction = "forward", playback = "once", loopFrom = 1 })
-  end
-  assert(playback == "loop" or playback == "once", "party sequences play static, loop, or once")
-  return MenuVisual.prepareClip({
-    frames = prepared,
-    direction = "forward",
-    playback = playback,
-    loopFrom = assert(sequence.loopFrom, "party sequences carry a loop frame"),
-  })
+local function preparePartyClip(sequence, context)
+  return MenuVisual.manifestClip(sequence, context)
 end
 
 ---@param opts { cacheFs: CacheFs, manifest: table<string, unknown>, uiManifest: table<string, unknown>?, text: table<string, unknown>, window: table<string, unknown>?, frameIndex: integer?, graphics?: love.graphics, imagePool?: table<string, unknown> }
@@ -295,13 +271,13 @@ function PartyScreenRenderer:_acquire(cacheFs, manifest, uiManifest)
     local visual = assert(visuals[name], "the party manifest carries " .. name)
     local sequences = assert(visual.sequences, "party visual " .. name .. " carries sequences")
     assert(type(sequences) == "table" and #sequences >= 1, "party visual " .. name .. " carries sequences")
-    for _, sequence in ipairs(sequences) do
+    for sequenceIndex, sequence in ipairs(sequences) do
       local frames = assert(sequence.frames, "party visual sequences carry frames")
       assert(type(frames) == "table" and #frames >= 1, "party visual sequences carry frames")
       for _, frame in ipairs(frames) do
         acquire(assert(frame.image, "party frames carry image paths"))
       end
-      self._clips[sequence] = preparePartyClip(sequence)
+      self._clips[sequence] = preparePartyClip(sequence, "party visual " .. name .. " sequence " .. sequenceIndex)
     end
   end
   acquireSequence("balls")

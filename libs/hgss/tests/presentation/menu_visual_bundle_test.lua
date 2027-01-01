@@ -1764,4 +1764,168 @@ function T.manifest_declarations_prepare_draw_and_expose_clip_timing()
   Assert.equal(state.inner:stats().outstandingLeases, 0, "manifest declarations leak no borrow")
 end
 
+function T.clip_elapsed_scale_and_leaf_draw_options_are_exact()
+  local bundle, _pool, state, graphics, _graphicsState, _events, scope = newHarness()
+
+  local function manifestRecord(elapsedScale)
+    local frames = {
+      regionRecord(B_PATH, 0, 0, 16, 8, 1, 2),
+      regionRecord(B_PATH, 16, 0, 16, 8, 10, -3),
+      regionRecord(B_PATH, 32, 0, 16, 8, -5, 7),
+    }
+    local durations = { 2, 3, 5 }
+    for index, frame in ipairs(frames) do
+      frame.durationTicks = durations[index]
+    end
+    local record = { frames = frames, playback = "loop", loopFrom = 2 }
+    if elapsedScale ~= nil then
+      record.elapsedScale = elapsedScale
+    end
+    return record
+  end
+
+  -- Declaration-scale conflicts fail with the caller context before any
+  -- demand exists; agreement and either source alone are accepted.
+  local function rejectedDeclaration(record, opts, why)
+    local ok, failure = pcall(bundle.clipDeclaration, record, "common clip soil", opts)
+    Assert.isFalse(ok, why)
+    Assert.isTrue(
+      tostring(failure):find("common clip soil", 1, true) ~= nil,
+      why .. " names its context: " .. tostring(failure)
+    )
+  end
+  rejectedDeclaration(manifestRecord(2), { elapsedScale = 3 }, "a record/option elapsed scale conflict is rejected")
+  rejectedDeclaration(manifestRecord(nil), { elapsedScale = 0 }, "a zero option elapsed scale is rejected")
+  rejectedDeclaration(manifestRecord(nil), { bogus = 2 }, "an unknown clip declaration option is rejected")
+  Assert.notNil(bundle.clipDeclaration(manifestRecord(2), "common clip soil", { elapsedScale = 2 }), "an agreeing record/option scale declares")
+  Assert.notNil(bundle.clipDeclaration(manifestRecord(nil), "common clip soil", { elapsedScale = 2 }), "an option-only scale declares")
+  Assert.equal(countOf(state.requests, B_PATH), 0, "scale declarations enroll no demand")
+
+  local assets = commitSelection(
+    scope,
+    { animation = bundle.clipDeclaration(manifestRecord(2), "common clip soil", { elapsedScale = 2 }) },
+    64
+  )
+  local animation = assets.animation
+  Assert.equal(animation:elapsedScale(), 2, "the prepared clip reports its canonical elapsed scale")
+  Assert.equal(animation:totalTicks(), 10, "total ticks stay canonical beside the scale")
+  Assert.equal(animation:loopTicks(), 8, "loop ticks stay canonical beside the scale")
+  local offsets = { { 1, 2 }, { 10, -3 }, { -5, 7 } }
+  local samples = { { 0, 1 }, { 1, 2 }, { 2, 2 }, { 3, 3 }, { 5, 2 }, { 7, 3 } }
+  for _, sample in ipairs(samples) do
+    local draw = drawLeaf(animation:sample(sample[1]), graphics, 100, 50)
+    Assert.deepEqual(
+      { draw.x, draw.y },
+      { 100 + offsets[sample[2]][1], 50 + offsets[sample[2]][2] },
+      "caller elapsed frame " .. sample[1] .. " samples scaled frame " .. sample[2]
+    )
+  end
+
+  -- Leaf draw options forward rotation, signed scale, and center to the
+  -- host draw on frame leaves, plain leaves, and the bundle entry point.
+  local leaf = animation:frame(1)
+  local function drawWithOpts(opts)
+    local before = #graphics.draws
+    leaf:draw(graphics, 100, 50, opts)
+    Assert.equal(#graphics.draws, before + 1, "an optioned leaf draw paints exactly once")
+    return graphics.draws[#graphics.draws]
+  end
+  local placed = drawWithOpts({ rotation = 0.25, scaleX = 2, scaleY = 3, centerX = 4, centerY = 5 })
+  Assert.deepEqual(
+    { placed.rotation, placed.sx, placed.sy, placed.ox, placed.oy },
+    { 0.25, 2, 3, 4, 5 },
+    "rotation, scale, and center pass through to the draw"
+  )
+  Assert.deepEqual({ placed.x, placed.y }, { 101, 52 }, "the signed offset still applies beside draw options")
+  local flippedX = drawWithOpts({ flipX = true })
+  Assert.equal(flippedX.sx, -1, "flipX negates the default scale")
+  Assert.equal(flippedX.sy, 1, "flipX leaves the y scale positive")
+  local flippedScaled = drawWithOpts({ flipY = true, scaleY = 3, scaleX = 2 })
+  Assert.deepEqual({ flippedScaled.sx, flippedScaled.sy }, { 2, -3 }, "flips negate their scaled axis only")
+  local beforeBundleDraw = #graphics.draws
+  bundle.drawPrepared(graphics, leaf, 100, 50, { flipX = true, scaleX = 2 })
+  Assert.equal(#graphics.draws, beforeBundleDraw + 1, "the bundle draw entry paints once with options")
+  Assert.equal(graphics.draws[#graphics.draws].sx, -2, "the bundle draw entry forwards flipped scale")
+
+  -- Invalid options paint nothing.
+  local invalidOpts = {
+    { rotation = 0 / 0 },
+    { rotation = math.huge },
+    { scaleX = "2" },
+    { scaleY = -math.huge },
+    { flipX = 1 },
+    { flipY = "yes" },
+    { centerX = math.huge },
+    { centerY = 0 / 0 },
+    { bogus = 1 },
+    { tint = { r = 1 } },
+    { tint = { 1, 0 } },
+    { tint = { 1, 0, 0, math.huge } },
+    { tint = "red" },
+    "options",
+  }
+  local drawsBeforeInvalid = #graphics.draws
+  for index, opts in ipairs(invalidOpts) do
+    Assert.throws(function()
+      leaf:draw(graphics, 100, 50, opts)
+    end, "invalid draw option " .. index .. " is rejected")
+  end
+  Assert.equal(#graphics.draws, drawsBeforeInvalid, "invalid draw options paint nothing")
+
+  -- A tint spans one draw: the host sees it during the draw and the
+  -- captured caller color is restored afterwards, including on error.
+  graphics.setColor(0.1, 0.2, 0.3, 0.4)
+  local tinted = drawWithOpts({ tint = { 1, 0, 0, 0.5 } })
+  Assert.deepEqual(tinted.color, { 1, 0, 0, 0.5 }, "a positional tint reaches the host draw")
+  Assert.deepEqual({ graphics.getColor() }, { 0.1, 0.2, 0.3, 0.4 }, "the caller color is restored after a tinted draw")
+  local namedTint = drawWithOpts({ tint = { r = 0, g = 1, b = 0, a = 1 } })
+  Assert.deepEqual(namedTint.color, { 0, 1, 0, 1 }, "a named tint reaches the host draw")
+  Assert.deepEqual({ graphics.getColor() }, { 0.1, 0.2, 0.3, 0.4 }, "the caller color is restored after a named tint")
+
+  local originalDraw = graphics.draw
+  graphics.draw = function()
+    error("injected optioned draw failure", 0)
+  end
+  local tintError = Assert.throws(function()
+    leaf:draw(graphics, 100, 50, { tint = { 1, 1, 0, 1 } })
+  end, "a failing tinted draw propagates its error")
+  graphics.draw = originalDraw
+  Assert.isTrue(
+    tostring(tintError):find("injected optioned draw failure", 1, true) ~= nil,
+    "the tinted draw error is the host failure: " .. tostring(tintError)
+  )
+  Assert.deepEqual({ graphics.getColor() }, { 0.1, 0.2, 0.3, 0.4 }, "the caller color is restored even when a tinted draw fails")
+
+  -- Without a host getColor the tint restore falls back to opaque white.
+  local originalGetColor = graphics.getColor
+  graphics.getColor = nil
+  local fallbackTint = drawWithOpts({ tint = { 0, 0, 1, 1 } })
+  graphics.getColor = originalGetColor
+  Assert.deepEqual(fallbackTint.color, { 0, 0, 1, 1 }, "a tint still reaches the draw without getColor")
+  Assert.deepEqual({ graphics.getColor() }, { 1, 1, 1, 1 }, "without getColor the restore falls back to opaque white")
+
+  -- An option-only scale reaches the next prepared generation, and the
+  -- replaced clip's scale metadata dies with its generation.
+  local rescaled = commitSelection(
+    scope,
+    { animation = bundle.clipDeclaration(manifestRecord(nil), "common clip soil", { elapsedScale = 3 }) },
+    64
+  )
+  Assert.equal(rescaled.animation:elapsedScale(), 3, "an option-only scale reaches the prepared clip")
+  Assert.throws(function()
+    return animation:elapsedScale()
+  end, "a replaced clip can no longer report its elapsed scale")
+  Assert.throws(function()
+    leaf:draw(graphics, 0, 0)
+  end, "a replaced generation leaf can no longer draw")
+
+  local empty = commitSelection(scope, {}, 64)
+  Assert.isNil(next(empty), "the empty generation prepares empty")
+  Assert.throws(function()
+    return rescaled.animation:elapsedScale()
+  end, "a released clip can no longer report its elapsed scale")
+  Assert.isNil(scope:release())
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "elapsed-scale and draw-option leaves leak no borrow")
+end
+
 return { tests = T }

@@ -1062,4 +1062,31 @@ function T.emit_trusted_reuses_plan_owned_ops_while_emit_detaches()
   Assert.isFalse(pcall(MenuSurface.emit, plan, "rows", nil), "public emit still requires a sink")
 end
 
+-- Focus links come only from explicit neighbors or the build's
+-- focus graph: there is no spatial derivation option, and passing
+-- one fails admission as an unknown build option.
+function T.focus_links_are_explicit_only()
+  local MenuSurface = menuSurfaceModule()
+  local function cell(id, x, y)
+    return MenuSurface.control({
+      id = id,
+      layer = "rows",
+      rect = rect(x, y, 20, 20),
+      focusable = true,
+      action = { kind = "cell", id = id },
+    })
+  end
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = { cell("tl", 0, 0), cell("tr", 20, 0) },
+  }))
+  local graph = MenuSurface.focusGraph(plan)
+  Assert.deepEqual(graph.tl.right, {}, "no explicit neighbors means no links")
+  Assert.deepEqual(graph.tr.left, {})
+  Assert.isFalse(pcall(function()
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = { cell("tl", 0, 0) },
+    }), { spatialFocus = true })
+  end), "the removed spatialFocus option fails admission")
+end
+
 return { tests = T }

@@ -32,6 +32,7 @@ local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 ---@field _frameClipCache table<integer, love.Quad[]>|nil per-frame keyed application quads, built lazily
 ---@field _placementCache table<string, table<string, table[]>> application border placements by content-box geometry
 ---@field _placementCount integer geometries held by the placement cache
+---@field _released boolean
 local FieldWindowRenderer = {}
 FieldWindowRenderer.__index = FieldWindowRenderer
 
@@ -216,6 +217,7 @@ function FieldWindowRenderer.new(opts)
     _frameClipCache = nil,
     _placementCache = {},
     _placementCount = 0,
+    _released = false,
   }, FieldWindowRenderer)
   local frameData = opts.cacheFs:read(frameImagePath)
   if not frameData then
@@ -342,6 +344,51 @@ function FieldWindowRenderer:frameQuads(frameIndex)
   end
   self._frameQuadCache = cache
   return quads
+end
+
+-- Warms the lazily built tile quads at preparation time so painting a
+-- window never constructs quads. With no indices, every frame index the
+-- manifest publishes (0 through `count - 1`) warms; otherwise each given
+-- index warms through the same per-frame cache painting uses.
+---@param frameIndices integer[]? dense frame indices to warm; nil warms every published frame
+---@return integer warmed number of frame entries warmed
+function FieldWindowRenderer:prepareFrames(frameIndices)
+  assert(not self._released, "the window renderer is released")
+  local frames = assert(self._manifest.dialogueFrames, "the field-UI manifest must carry dialogue frames")
+  local indices = frameIndices
+  if indices == nil then
+    local count = frames.count
+    assert(
+      type(count) == "number" and count % 1 == 0 and count >= 1,
+      "the field-UI manifest dialogue frames carry a published count"
+    )
+    indices = {}
+    for frameIndex = 0, count - 1 do
+      indices[#indices + 1] = frameIndex
+    end
+  else
+    assert(type(indices) == "table", "frame preparation requires a dense frame index array")
+    local seen = 0
+    for key in pairs(indices) do
+      seen = seen + 1
+      assert(
+        type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #indices,
+        "frame preparation indices are dense"
+      )
+    end
+    assert(seen == #indices and seen > 0, "frame preparation indices are nonempty and dense")
+    for position = 1, #indices do
+      local frameIndex = indices[position]
+      assert(
+        type(frameIndex) == "number" and frameIndex % 1 == 0 and frameIndex >= 0,
+        "frame preparation indices are nonnegative integers"
+      )
+    end
+  end
+  for _, frameIndex in ipairs(indices) do
+    self:frameQuads(frameIndex)
+  end
+  return #indices
 end
 
 -- Returns the immutable generated palette for the selected dialogue frame.
@@ -526,6 +573,37 @@ function FieldWindowRenderer:drawWindow(box, frameIndex, backgroundColor)
   drawWindowWithQuads(self, box, backgroundColor, quads, FieldDialogueTheme.frameTilePlacements(box))
 end
 
+-- Captures one window's draw at preparation time: the color copy, the
+-- tile placements for the box, and the frame's tile quads all resolve
+-- now, so the returned draw only paints (and fails loudly once the
+-- renderer is released instead of painting through freed art).
+---@param box { x: number, y: number, width: number, height: number } content box in the caller's reference space
+---@param frameIndex integer generated frame index
+---@param backgroundColor number[] { r, g, b, a } content fill color
+---@return fun() draw the prepared window paint
+function FieldWindowRenderer:preparedWindow(box, frameIndex, backgroundColor)
+  assert(not self._released, "the window renderer is released")
+  assert(
+    type(box) == "table" and box.x and box.y and box.width and box.height,
+    "preparedWindow requires the content box"
+  )
+  ---@cast box FieldDialogueTheme.Rect
+  assert(
+    type(backgroundColor) == "table" and backgroundColor[1] and backgroundColor[2] and backgroundColor[3],
+    "preparedWindow requires the background color"
+  )
+  assert(type(frameIndex) == "number", "preparedWindow requires a frame index")
+  local copiedBox = { x = box.x, y = box.y, width = box.width, height = box.height }
+  local copiedColor = { backgroundColor[1], backgroundColor[2], backgroundColor[3], backgroundColor[4] }
+  local quads = self:frameQuads(frameIndex)
+  local placements = FieldDialogueTheme.frameTilePlacements(copiedBox)
+  local function drawPreparedWindow()
+    assert(not self._released, "the window renderer is released")
+    drawWindowWithQuads(self, copiedBox, copiedColor, quads, placements)
+  end
+  return drawPreparedWindow
+end
+
 function FieldWindowRenderer:release()
   local pool = self._pool
   self._pool = nil
@@ -545,6 +623,7 @@ function FieldWindowRenderer:release()
   self._frameQuadCache = nil
   self._standardFrameQuads = nil
   self._frameClipCache = nil
+  self._released = true
 end
 
 return FieldWindowRenderer

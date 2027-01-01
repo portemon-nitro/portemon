@@ -743,4 +743,212 @@ function T.tests.fractional_pair_returns_nil_without_usable_space()
   )
 end
 
+local function assertFrameNear(placement, x, y, width, height, what)
+  local frame = assert(placement.frame, what .. " carries its frame")
+  Assert.near(frame.x, x, 1e-9, what .. " frame x")
+  Assert.near(frame.y, y, 1e-9, what .. " frame y")
+  Assert.near(frame.width, width, 1e-9, what .. " frame width")
+  Assert.near(frame.height, height, 1e-9, what .. " frame height")
+end
+
+-- Unequal panes derive the envelope from the native sizes (496x192
+-- side by side, 256x352 stacked here) and center each pane along the
+-- cross axis inside it, while main-axis offsets stay edge-adjacent.
+function T.tests.fractional_pair_scales_the_derived_envelope_for_unequal_panes()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 240, height = 160 }
+  local wide = layoutContext(measure(singleSurface(1000, 300), 1000, 300), "wide")
+  local side = assert(policy.fractionalPair(wide, upperNative, lowerNative, true), "a wide host fits the pair")
+  local sideUpper = assert(side.placements["upper"], "the upper pane places")
+  local sideLower = assert(side.placements["lower"], "the lower pane places")
+  -- Envelope 496x192 in 1000x300: scale 300/192, origin x (1000-775)/2.
+  Assert.near(sideUpper.scale, 300 / 192, 1e-9, "the derived envelope height limits the shared scale")
+  Assert.near(sideLower.scale, sideUpper.scale, 1e-9, "both panes share one scale")
+  assertFrameNear(sideUpper, 112.5, 0, 400, 300, "the upper pane")
+  assertFrameNear(sideLower, 512.5, 25, 375, 250, "the lower pane centered in the envelope height")
+  Assert.near(sideLower.frame.x, sideUpper.frame.x + sideUpper.frame.width, 1e-9, "horizontal panes touch")
+  local tallLowerNative = { id = "lower", width = 200, height = 160 }
+  local tall = layoutContext(measure(singleSurface(300, 1000), 300, 1000), "tall")
+  local stacked = assert(policy.fractionalPair(tall, upperNative, tallLowerNative, false), "a tall host fits")
+  local stackUpper = assert(stacked.placements["upper"], "the upper pane places")
+  local stackLower = assert(stacked.placements["lower"], "the lower pane places")
+  -- Envelope 256x352 in 300x1000: scale 300/256, origin y (1000-412.5)/2.
+  Assert.near(stackUpper.scale, 300 / 256, 1e-9, "the derived envelope width limits the shared scale")
+  assertFrameNear(stackUpper, 0, 293.75, 300, 225, "the upper pane")
+  assertFrameNear(stackLower, 32.8125, 518.75, 234.375, 187.5, "the lower pane centered in the envelope width")
+  Assert.near(stackLower.frame.y, stackUpper.frame.y + stackUpper.frame.height, 1e-9, "vertical panes touch")
+  -- An odd cross-axis difference still centers exactly: (192-161)/2 logical
+  -- pixels at the shared scale, never snapped to a whole logical pixel.
+  local oddSide = assert(
+    policy.fractionalPair(wide, upperNative, { id = "lower", width = 240, height = 161 }, true),
+    "a wide host fits the odd pair"
+  )
+  local oddLower = assert(oddSide.placements["lower"], "the odd lower pane places")
+  assertFrameNear(oddLower, 512.5, 15.5 * (300 / 192), 375, 161 * (300 / 192), "the exactly centered lower pane")
+end
+
+local function recordingBuildPlan(calls)
+  return function(context, geometry, view)
+    calls[#calls + 1] = { context = context, geometry = geometry, view = view }
+    local plan = { recordedGeometry = geometry }
+    return plan --[[@as ApplicationPlan]]
+  end
+end
+
+function T.tests.pair_defaults_routes_each_case_geometry_to_the_builder()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local calls = {}
+  local defaults = policy.pairDefaults(upperNative, lowerNative, recordingBuildPlan(calls))
+  Assert.keySet(defaults, "dualDisplay,nativeLike,tall,wide", "pair defaults carry exactly the four cases")
+  for _, key in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
+    Assert.equal(type(defaults[key]), "function", key .. " is a resolver")
+  end
+  local view = { marker = "view" }
+  local wideContext = layoutContext(measure(singleSurface(1280, 720), 1280, 720), "wide")
+  defaults.wide(wideContext, view)
+  local wideCall = calls[#calls]
+  Assert.isTrue(wideCall.context == wideContext, "the builder receives the context")
+  Assert.isTrue(wideCall.view == view, "the builder receives the view")
+  local wideGeometry = assert(wideCall.geometry, "a wide display routes its pair geometry")
+  Assert.notNil(wideGeometry.placements["upper"], "side-by-side places the upper pane")
+  Assert.notNil(wideGeometry.placements["lower"], "side-by-side places the lower pane")
+  Assert.notNil(wideGeometry.envelope, "side-by-side geometry, not the fractional fallback, reaches the builder")
+  local tallContext = layoutContext(measure(singleSurface(390, 844), 390, 844), "tall")
+  defaults.tall(tallContext, view)
+  local tallGeometry = assert(calls[#calls].geometry, "a tall display routes its pair geometry")
+  Assert.notNil(tallGeometry.envelope, "stacked geometry reaches the builder on a tall display")
+  local dualContext = layoutContext(measure(worldAuxiliaryPair(), 256, 384), "dualDisplay")
+  defaults.dualDisplay(dualContext, view)
+  local dualGeometry = assert(calls[#calls].geometry, "a dual display routes its pair geometry")
+  Assert.notNil(dualGeometry.placements["upper"], "native dual places the upper pane")
+  Assert.notNil(dualGeometry.placements["lower"], "native dual places the lower pane")
+end
+
+function T.tests.pair_defaults_falls_back_to_the_fractional_pair_when_the_integer_pair_cannot_fit()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local calls = {}
+  local defaults = policy.pairDefaults(upperNative, lowerNative, recordingBuildPlan(calls))
+  local view = {}
+  -- 600x200 fits the bare 512x192 envelope at 1x but no complete integer
+  -- frame around it, so the wide case falls back to the fractional pair.
+  local wideContext = layoutContext(measure(singleSurface(600, 200), 600, 200), "wide")
+  defaults.wide(wideContext, view)
+  local wideGeometry = assert(calls[#calls].geometry, "the fractional fallback still routes geometry")
+  local upper = assert(wideGeometry.placements["upper"], "the fractional upper pane places")
+  Assert.notNil(wideGeometry.placements["lower"], "the fractional lower pane places")
+  Assert.isNil(wideGeometry.envelope, "the fractional fallback carries no composed envelope")
+  Assert.isNil(upper.pixelScale, "the fractional fallback is not an integer placement")
+  Assert.near(upper.scale, 200 / 192, 1e-9, "the tiny height limits the fractional scale")
+  local direct = assert(policy.pairGeometry(wideContext, upperNative, lowerNative, "wide"), "pair geometry resolves")
+  Assert.isNil(direct.envelope, "pair geometry returns the same fractional fallback")
+  local narrowTall = layoutContext(measure(singleSurface(200, 600), 200, 600), "tall")
+  local tallGeometry = assert(policy.pairGeometry(narrowTall, upperNative, lowerNative, "tall"), "tall resolves")
+  Assert.isNil(tallGeometry.envelope, "the tall fallback is fractional on a narrow host")
+  Assert.notNil(tallGeometry.placements["lower"], "the tall fractional pair places both panes")
+end
+
+function T.tests.pair_defaults_passes_nil_geometry_when_no_space_remains()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local calls = {}
+  local defaults = policy.pairDefaults(upperNative, lowerNative, recordingBuildPlan(calls))
+  local view = {}
+  local topology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 100, height = 100 },
+    role = "world",
+    touch = false,
+    occupiedRegions = { { x = 0, y = 0, width = 100, height = 100 } },
+  })
+  local context = layoutContext(measure(topology, 100, 100), "wide")
+  defaults.wide(context, view)
+  Assert.isNil(calls[#calls].geometry, "no usable space reaches the builder as nil geometry")
+  defaults.tall(context, view)
+  Assert.isNil(calls[#calls].geometry, "the tall case also reaches the builder as nil geometry")
+  Assert.isNil(policy.pairGeometry(context, upperNative, lowerNative, "wide"), "pair geometry is nil without space")
+  Assert.isNil(policy.pairGeometry(context, upperNative, lowerNative, "tall"), "pair geometry is nil without space")
+  local zeroDual = ScreenTopology.dualDisplay({
+    id = "upper",
+    rect = { x = 0, y = 0, width = 256, height = 192 },
+    role = "world",
+    touch = false,
+    occupiedRegions = { { x = 0, y = 0, width = 256, height = 192 } },
+  }, {
+    id = "lower",
+    rect = { x = 0, y = 192, width = 256, height = 192 },
+    role = "auxiliary",
+    touch = true,
+    occupiedRegions = { { x = 0, y = 192, width = 256, height = 192 } },
+  })
+  local dualContext = layoutContext(measure(zeroDual, 256, 384), "dualDisplay")
+  defaults.dualDisplay(dualContext, view)
+  Assert.isNil(calls[#calls].geometry, "an occluded dual display reaches the builder as nil geometry")
+end
+
+function T.tests.pair_defaults_native_like_case_defaults_to_tall_and_accepts_an_override()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local calls = {}
+  local defaults = policy.pairDefaults(upperNative, lowerNative, recordingBuildPlan(calls))
+  Assert.equal(defaults.nativeLike, defaults.tall, "nativeLike reuses the tall resolver by default")
+  local customPlan = { custom = true }
+  local custom = function(_, _)
+    return customPlan --[[@as ApplicationPlan]]
+  end
+  local overridden = policy.pairDefaults(upperNative, lowerNative, recordingBuildPlan(calls), { nativeLikeCase = custom })
+  Assert.equal(overridden.nativeLike, custom, "the override replaces the nativeLike resolver")
+  local context = layoutContext(measure(singleSurface(640, 480), 640, 480), "nativeLike")
+  local plan = overridden.nativeLike(context, {})
+  Assert.isTrue(plan == customPlan, "the override resolver serves the nativeLike case")
+  Assert.equal(#calls, 0, "the override never reaches the pair builder")
+end
+
+function T.tests.pair_defaults_and_pair_geometry_reject_invalid_inputs()
+  local policy = sharedPolicy()
+  local upperNative = { id = "upper", width = 256, height = 192 }
+  local lowerNative = { id = "lower", width = 256, height = 192 }
+  local buildPlan = recordingBuildPlan({})
+  local context = layoutContext(measure(singleSurface(1280, 720), 1280, 720), "wide")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, { id = "upper", width = 256, height = 192 }, buildPlan)
+  end, "a pair needs distinct pane ids")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, nil)
+  end, "the plan builder is required")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, "builder")
+  end, "the plan builder must be a function")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, buildPlan, { bogus = true })
+  end, "unknown pair options fail")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, buildPlan, { nativeLikeCase = "tall" })
+  end, "nativeLikeCase must be a resolver")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, buildPlan, { pairOptions = 1 })
+  end, "pairOptions must be a record")
+  Assert.throws(function()
+    return policy.pairDefaults(upperNative, lowerNative, buildPlan, "options")
+  end, "pair options must be a record")
+  Assert.throws(function()
+    return policy.pairGeometry(context, upperNative, lowerNative, "nativeLike")
+  end, "pair geometry has no nativeLike case")
+  Assert.throws(function()
+    return policy.pairGeometry(context, upperNative, lowerNative, "bogus")
+  end, "pair geometry rejects unknown cases")
+  Assert.throws(function()
+    return policy.pairGeometry(context, upperNative, upperNative, "wide")
+  end, "pair geometry needs distinct pane ids")
+  Assert.throws(function()
+    return policy.pairGeometry(context, upperNative, lowerNative, "wide", { bogus = true })
+  end, "pair geometry rejects unknown options")
+end
+
 return T

@@ -15,12 +15,26 @@
 -- borrowed renderer. Substitution failures are strict and
 -- context-labeled: an unknown slot or a character/glyph the font
 -- cannot print fails instead of falling back to glyph 0.
+--
+-- Every committed/candidate bucket/key also carries a structural
+-- snapshot of its spec (the borrowed font reference, resolved
+-- alignment, width, x, y, and a detached copy of the tokens or
+-- template+values). A cache hit whose snapshot differs fails
+-- loudly naming the bucket/key instead of silently reusing stale
+-- lines; the committed view stays untouched. Spec records are
+-- immutable declarations: re-supplying the identical spec table
+-- skips the snapshot comparison entirely, so a retained per-open
+-- declaration set costs nothing on the warm path. Preparation is
+-- synchronous and unbudgeted — budgets govern image admission in
+-- the bundle scope, never text lines.
 
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 
 ---@class PreparedMenuText.View
 ---@field _buckets table<string, table<string, WindowTextLayout.Line[]>>
+---@field _snapshots table<string, table<string, table<string, unknown>>>
+---@field _specs table<string, table<string, table<string, unknown>>>
 local View = {}
 View.__index = View
 
@@ -62,26 +76,127 @@ end
 local PreparedMenuText = {}
 PreparedMenuText.__index = PreparedMenuText
 
--- The one key rule for dynamic lines: string or integer parts joined
--- with "|". Parts carrying the separator (or empty parts) fail, so a
--- key can never silently collide with a differently structured one.
+-- Structural spec snapshots: a detached plain-data copy of one
+-- spec's identity-bearing fields, compared field by field on a
+-- cache hit. Comparison is exact (typed values, actual font
+-- reference), so no encoding collision can pass a changed spec
+-- off as the cached one; copies are made only when a line is
+-- first built, never on the warm path.
+local SNAPSHOT_MAX_DEPTH = 32
+
+---@param value unknown
+---@param depth integer
+---@param active table<table, boolean>
+---@param context string
+---@return unknown
+local function copyPlainValue(value, depth, active, context)
+  assert(depth <= SNAPSHOT_MAX_DEPTH, context .. ": spec snapshot exceeds the maximum depth")
+  if type(value) ~= "table" then
+    return value
+  end
+  local record = value --[[@as table]]
+  assert(active[record] == nil, context .. ": spec snapshot contains a cycle")
+  active[record] = true
+  local copy = {}
+  for key, entry in
+    pairs(value --[[@as table<unknown, unknown>]])
+  do
+    local copiedKey = copyPlainValue(key, depth + 1, active, context) --[[@as string|integer]]
+    copy[copiedKey] = copyPlainValue(entry, depth + 1, active, context)
+  end
+  active[record] = nil
+  return copy
+end
+
+---@param left unknown
+---@param right unknown
+---@return boolean
+local function plainValuesEqual(left, right)
+  if left == right then
+    return true
+  end
+  if type(left) ~= "table" or type(right) ~= "table" then
+    return false
+  end
+  local leftTable = left --[[@as table<unknown, unknown>]]
+  local rightTable = right --[[@as table<unknown, unknown>]]
+  for key, entry in pairs(leftTable) do
+    if not plainValuesEqual(entry, rightTable[key]) then
+      return false
+    end
+  end
+  for key in pairs(rightTable) do
+    if leftTable[key] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+-- Snapshot of one spec: the borrowed font reference itself,
+-- resolved alignment, width, and x/y origins (with the same
+-- defaults layout uses), plus a detached copy of whichever
+-- content the spec carries -- plain tokens, or a template with
+-- its positional values. Role is a failure label only and never
+-- part of the snapshot.
+---@param spec PreparedMenuText.Spec
+---@param context string
+---@return table<string, unknown>
+local function specSnapshot(spec, context)
+  return {
+    font = spec.font,
+    align = spec.align or "left",
+    width = spec.width,
+    x = spec.x or 0,
+    y = spec.y or 0,
+    tokens = spec.tokens ~= nil and copyPlainValue(spec.tokens, 1, {}, context) or nil,
+    template = spec.template ~= nil and copyPlainValue(spec.template, 1, {}, context) or nil,
+    values = spec.values ~= nil and copyPlainValue(spec.values, 1, {}, context) or nil,
+  }
+end
+
+---@param snapshot table<string, unknown>
+---@param spec PreparedMenuText.Spec
+---@return boolean
+local function snapshotMatches(snapshot, spec)
+  return snapshot.font == spec.font
+    and snapshot.align == (spec.align or "left")
+    and snapshot.width == spec.width
+    and snapshot.x == (spec.x or 0)
+    and snapshot.y == (spec.y or 0)
+    and plainValuesEqual(spec.tokens, snapshot.tokens)
+    and plainValuesEqual(spec.template, snapshot.template)
+    and plainValuesEqual(spec.values, snapshot.values)
+end
+
+-- The one key rule for dynamic lines: parts joined with "|".
+-- String parts spell themselves; integer parts carry a "#" prefix
+-- so an integer part can never collide with the string part that
+-- spells the same digits. Every supplied part is validated,
+-- including trailing ones: nil, empty, separator-carrying, and
+-- non-integer parts fail, so a key can never silently collide
+-- with a differently structured one.
 ---@param ... string|integer
 ---@return string
 function PreparedMenuText.key(...)
-  local parts = { ... }
-  assert(#parts >= 1, "prepared text keys name at least one part")
-  for index, part in ipairs(parts) do
+  local count = select("#", ...)
+  assert(count >= 1, "prepared text keys name at least one part")
+  local supplied = { ... }
+  local parts = {}
+  for index = 1, count do
+    local part = supplied[index]
     if type(part) == "string" then
       assert(
-        part ~= "" and part:find("|", 1, true) == nil,
-        "prepared text key part " .. index .. " is a non-empty string without '|'"
+        part ~= "" and part:find("|", 1, true) == nil and part:sub(1, 1) ~= "#",
+        "prepared text key part " .. index .. " is a non-empty string without '|' or a leading '#'"
       )
+      parts[index] = part
     else
       assert(
         type(part) == "number" and part % 1 == 0 and part ~= math.huge and part ~= -math.huge and part == part,
         "prepared text key part " .. index .. " is a string or finite integer"
       )
-      parts[index] = tostring(part)
+      parts[index] = "#" .. tostring(part)
     end
   end
   return table.concat(parts, "|")
@@ -305,7 +420,7 @@ end
 ---@return PreparedMenuText
 function PreparedMenuText.new()
   return setmetatable({
-    _committed = setmetatable({ _buckets = {} }, View),
+    _committed = setmetatable({ _buckets = {}, _snapshots = {}, _specs = {} }, View),
     _staged = nil,
   }, PreparedMenuText)
 end
@@ -325,11 +440,18 @@ end
 -- Builds the candidate view for these specs copy-on-write from the
 -- committed view: a bucket/key already committed (or built earlier
 -- in this same preparation) is reused as the very same lines table
--- without measuring, formatting, or preparing quads again. When
+-- without measuring, formatting, or preparing quads again, but only
+-- when the spec still matches its stored snapshot -- a mismatch
+-- (different font, width, origin, alignment, tokens, or template
+-- values under the same bucket/key) fails loudly naming the
+-- bucket/key and leaves the committed view untouched. Re-supplying
+-- the identical immutable spec table skips the comparison. When
 -- nothing is new the committed view itself is returned; otherwise
 -- the returned candidate is staged here and the committed view --
 -- including every bucket table inside it -- stays untouched, on
--- success and on failure alike.
+-- success and on failure alike. Preparation is synchronous: it
+-- always runs to completion or fails, never to a pending result
+-- that would discard the work already done.
 ---@param specs PreparedMenuText.Spec[] dense declarative line specs
 ---@return PreparedMenuText.View candidate view (the committed one when nothing changed)
 function PreparedMenuText:prepareCandidate(specs)
@@ -352,14 +474,18 @@ function PreparedMenuText:prepareCandidate(specs)
     if candidate ~= committed then
       local bucketLines = candidate._buckets[bucket]
       if bucketLines ~= nil and bucketLines[key] ~= nil then
-        return bucketLines[key]
+        local snapshots = candidate._snapshots[bucket]
+        local retained = candidate._specs[bucket]
+        return bucketLines[key], snapshots ~= nil and snapshots[key] or nil, retained ~= nil and retained[key] or nil
       end
     end
     local bucketLines = committed._buckets[bucket]
-    if bucketLines == nil then
-      return nil
+    if bucketLines == nil or bucketLines[key] == nil then
+      return nil, nil, nil
     end
-    return bucketLines[key]
+    local snapshots = committed._snapshots[bucket]
+    local retained = committed._specs[bucket]
+    return bucketLines[key], snapshots ~= nil and snapshots[key] or nil, retained ~= nil and retained[key] or nil
   end
 
   local function writable(bucket)
@@ -368,7 +494,15 @@ function PreparedMenuText:prepareCandidate(specs)
       for name, bucketLines in pairs(committed._buckets) do
         buckets[name] = bucketLines
       end
-      candidate = setmetatable({ _buckets = buckets }, View)
+      local snapshots = {}
+      for name, bucketSnapshots in pairs(committed._snapshots) do
+        snapshots[name] = bucketSnapshots
+      end
+      local retained = {}
+      for name, bucketSpecs in pairs(committed._specs) do
+        retained[name] = bucketSpecs
+      end
+      candidate = setmetatable({ _buckets = buckets, _snapshots = snapshots, _specs = retained }, View)
     end
     if copied[bucket] ~= true then
       copied[bucket] = true
@@ -377,6 +511,16 @@ function PreparedMenuText:prepareCandidate(specs)
         bucketCopy[key] = lines
       end
       candidate._buckets[bucket] = bucketCopy
+      local snapshotCopy = {}
+      for key, snapshot in pairs(candidate._snapshots[bucket] or {}) do
+        snapshotCopy[key] = snapshot
+      end
+      candidate._snapshots[bucket] = snapshotCopy
+      local retainedCopy = {}
+      for key, retainedSpec in pairs(candidate._specs[bucket] or {}) do
+        retainedCopy[key] = retainedSpec
+      end
+      candidate._specs[bucket] = retainedCopy
     end
     return candidate._buckets[bucket]
   end
@@ -385,6 +529,7 @@ function PreparedMenuText:prepareCandidate(specs)
     if type(spec) ~= "table" then
       fail("prepared menu text spec " .. index, "specs are records")
     end
+    local typedSpec = spec --[[@as PreparedMenuText.Spec]]
     local bucket = spec.bucket
     local key = spec.key
     local context = type(spec.role) == "string" and spec.role or (tostring(bucket) .. "/" .. tostring(key))
@@ -394,9 +539,26 @@ function PreparedMenuText:prepareCandidate(specs)
     if type(key) ~= "string" or key == "" then
       fail(context, "specs name their key (build dynamic keys with PreparedMenuText.key)")
     end
-    if existing(bucket, key) == nil then
-      local lines = buildLines(spec --[[@as PreparedMenuText.Spec]], context)
-      writable(bucket)[key] = lines
+    local bucketName = bucket --[[@as string]]
+    local keyName = key --[[@as string]]
+    local existingLines, storedSnapshot, retainedSpec = existing(bucketName, keyName)
+    if existingLines ~= nil then
+      -- The identical immutable declaration table skips comparison;
+      -- any other table must structurally match the snapshot.
+      if retainedSpec ~= spec and not snapshotMatches(assert(storedSnapshot), typedSpec) then
+        fail(
+          context,
+          "spec mismatch for bucket " .. string.format("%q", bucketName) .. " key " .. string.format("%q", keyName)
+        )
+      end
+    else
+      local lines = buildLines(typedSpec, context)
+      -- Snapshot after buildLines validation, from the spec as
+      -- supplied (tokens, or template+values).
+      local snapshot = specSnapshot(typedSpec, context)
+      writable(bucketName)[keyName] = lines
+      candidate._snapshots[bucketName][keyName] = snapshot
+      candidate._specs[bucketName][keyName] = typedSpec
     end
   end
 

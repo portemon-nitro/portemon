@@ -323,12 +323,18 @@ local function newHarness(manifest, opts)
   local pool, poolState = instrumentedPool(manifest)
   local graphics, graphicsState = trackingGraphics()
   local text1, text4 = fakeFont(), fakeFont()
-  local window = { releaseCalls = 0 }
+  local window = { releaseCalls = 0, preparedFrames = {} }
   function window:drawWindow(_rect, _frameIndex, _color) end
+  function window:prepareFrames(indices)
+    for _, index in ipairs(indices) do
+      self.preparedFrames[index] = true
+    end
+    return #indices
+  end
   function window:release()
     self.releaseCalls = self.releaseCalls + 1
   end
-  local itemIcons = { releaseCalls = 0 }
+  local itemIcons = { releaseCalls = 0, prepared = {} }
   function itemIcons:dimensions(_key)
     return { width = 16, height = 16 }
   end
@@ -336,6 +342,16 @@ local function newHarness(manifest, opts)
     return {}
   end
   function itemIcons:quadFor(_key)
+    return nil
+  end
+  function itemIcons:prepareIcons(keys)
+    for _, key in ipairs(keys) do
+      self.prepared[key] = true
+    end
+    return #keys
+  end
+  function itemIcons:preparedQuad(key)
+    Assert.isTrue(self.prepared[key] == true, "draw reads only prepared icon quads")
     return nil
   end
   function itemIcons:release()
@@ -604,6 +620,8 @@ function T.tests.prepared_selection_drives_the_leaf_and_warm_species_survive()
   Assert.notNil(alphaAssets.visuals.plants[ALPHA], "the alpha plant group is selected")
   Assert.notNil(alphaAssets.visuals.plants[ALPHA].bloom, "the alpha bloom stage is selected")
   Assert.notNil(alphaAssets.visuals.plants[ALPHA].ripe, "the alpha ripe stage is selected")
+  Assert.isTrue(harness.itemIcons.prepared[ALPHA] == true, "the planted species' flight icon warms at preparation")
+  Assert.isTrue(harness.window.preparedFrames[0] == true, "the status frame warms at preparation")
   Assert.equal(pathCount(state, "plant-alpha_berry-growing-1.g4im"), 2, "the alpha growing frame demands once per staging (discard, then reprepare)")
   Assert.equal(pathCount(state, "plant-alpha_berry-growing-2.g4im"), 2, "every alpha frame demands once per staging")
   Assert.equal(pathCount(state, "plant-beta_berry-growing-1.g4im"), 0, "beta stays undemanded")

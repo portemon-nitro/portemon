@@ -16,7 +16,7 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@class MenuVisualDeclaration
 ---@class MenuClipDeclaration
 ---@class PreparedBundleVisual
----@field draw fun(self: PreparedBundleVisual, graphics: love.graphics, x: integer, y: integer)
+---@field draw fun(self: PreparedBundleVisual, graphics: love.graphics, x: integer, y: integer, opts: PreparedMenuVisualDrawOptions?)
 ---@class PreparedBundleClip
 ---@field sample fun(self: PreparedBundleClip, tick: integer): PreparedBundleVisual
 ---@field frame fun(self: PreparedBundleClip, index: integer): PreparedBundleVisual
@@ -27,6 +27,7 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@field playback fun(self: PreparedBundleClip): string canonical playback, once or loop
 ---@field direction fun(self: PreparedBundleClip): string canonical direction, forward or reverse
 ---@field loopFrom fun(self: PreparedBundleClip): integer one-based first frame of the loop suffix
+---@field elapsedScale fun(self: PreparedBundleClip): integer positive multiplier from caller elapsed frames to canonical clip ticks
 ---@class MenuVisualBundleCandidate
 
 ---@class MenuVisualBundleAllowance
@@ -123,6 +124,10 @@ local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 ---@field _committed MenuVisualBundleGeneration?
 ---@field _stage MenuVisualBundleStage?
 ---@field _retiring table<string, unknown>?
+---@field prepare fun(self: MenuVisualBundleScope, selection: MenuVisualSelectionNode, allowance: MenuVisualBundleAllowance): MenuVisualBundlePrepareResult
+---@field adopt fun(self: MenuVisualBundleScope, candidate: MenuVisualBundleCandidate): fun(): string?
+---@field discard fun(self: MenuVisualBundleScope): string?
+---@field release fun(self: MenuVisualBundleScope): string?
 
 local MenuVisualBundle = {}
 
@@ -188,6 +193,7 @@ local function clipsEqual(left, right)
     left.direction ~= right.direction
     or left.playback ~= right.playback
     or left.loopFrom ~= right.loopFrom
+    or (left.elapsedScale or 1) ~= (right.elapsedScale or 1)
     or #left.frames ~= #right.frames
   then
     return false
@@ -528,7 +534,8 @@ end
 ---@param visual unknown
 ---@param x unknown
 ---@param y unknown
-local function drawLeaf(graphics, visual, x, y)
+---@param opts PreparedMenuVisualDrawOptions?
+local function drawLeaf(graphics, visual, x, y, opts)
   local record = type(visual) == "table" and preparedByToken[
     visual --[[@as table]]
   ] or nil
@@ -543,15 +550,17 @@ local function drawLeaf(graphics, visual, x, y)
     {
       x = x --[[@as integer]],
       y = y --[[@as integer]],
-    }
+    },
+    opts
   )
 end
 
 ---@param graphics love.graphics
 ---@param x number validated as a finite integer by drawLeaf
 ---@param y number validated as a finite integer by drawLeaf
-function PreparedImage:draw(graphics, x, y)
-  drawLeaf(graphics, self, x, y)
+---@param opts PreparedMenuVisualDrawOptions?
+function PreparedImage:draw(graphics, x, y, opts)
+  drawLeaf(graphics, self, x, y, opts)
 end
 
 ---@param token PreparedBundleClip
@@ -627,6 +636,12 @@ function PreparedClip:loopFrom()
   return (record.clip --[[@as MenuVisualPreparedClip]]).loopFrom
 end
 
+---@return integer
+function PreparedClip:elapsedScale()
+  local record = clipRecordOf(self)
+  return (record.clip --[[@as MenuVisualPreparedClip]]).elapsedScale or 1
+end
+
 ---@param index integer
 ---@return PreparedBundleVisual
 function PreparedClip:frame(index)
@@ -659,7 +674,7 @@ function MenuVisualBundle.image(record)
   return mintImageDeclaration(MenuVisual.visual(record))
 end
 
----@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer }
+---@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer, elapsedScale: integer? }
 ---@return MenuClipDeclaration
 function MenuVisualBundle.clip(spec)
   return mintClipDeclaration(MenuVisual.prepareClip(spec))
@@ -679,17 +694,20 @@ end
 
 ---@param record table<string, unknown>
 ---@param context string caller label carried by every rejection (for example "common clip soil")
+---@param opts { elapsedScale: integer? }? optional elapsed-scale override; a
+--- record value and an option value that disagree fail with `context`
 ---@return MenuClipDeclaration
-function MenuVisualBundle.clipDeclaration(record, context)
-  return mintClipDeclaration(MenuVisual.manifestClip(record, context))
+function MenuVisualBundle.clipDeclaration(record, context, opts)
+  return mintClipDeclaration(MenuVisual.manifestClip(record, context, opts))
 end
 
 ---@param graphics love.graphics
 ---@param visual PreparedBundleVisual
 ---@param x number validated as a finite integer by drawLeaf
 ---@param y number validated as a finite integer by drawLeaf
-function MenuVisualBundle.drawPrepared(graphics, visual, x, y)
-  drawLeaf(graphics, visual, x, y)
+---@param opts PreparedMenuVisualDrawOptions?
+function MenuVisualBundle.drawPrepared(graphics, visual, x, y, opts)
+  drawLeaf(graphics, visual, x, y, opts)
 end
 
 ---@param pool table<string, unknown>

@@ -804,22 +804,21 @@ local function buildPartyFinalize(results)
         "party animation frame path does not match its binding: " .. familyName
       )
       assert(frame.duration > 0, "party frame timing is not integral: " .. familyName)
-      local visual = {
+      frames[playbackIndex] = {
         image = frame.path,
         width = frame.width,
         height = frame.height,
+        offsetX = frame.originX or 0,
+        offsetY = frame.originY or 0,
         durationTicks = frame.duration,
       }
-      if frame.originX ~= 0 or frame.originY ~= 0 then
-        visual.offset = { x = frame.originX, y = frame.originY }
-      end
-      frames[playbackIndex] = visual
     end
     if #frames == 1 then
       playback = "static"
     end
     return {
       frames = frames,
+      direction = "forward",
       loopFrom = metadata.loopStartFrameIdx + 1,
       playback = playback,
     }
@@ -912,19 +911,18 @@ local function buildPartyFinalize(results)
       frame.path == assetPath("feedback-" .. frame.frameId),
       "party feedback frame path does not match its binding"
     )
-    local visual = {
+    feedbackFrames[index] = {
       image = frame.path,
       width = frame.width,
       height = frame.height,
+      offsetX = frame.originX or 0,
+      offsetY = frame.originY or 0,
       durationTicks = frame.duration,
     }
-    if frame.originX ~= 0 or frame.originY ~= 0 then
-      visual.offset = { x = frame.originX, y = frame.originY }
-    end
-    feedbackFrames[index] = visual
   end
   local feedbackVisual = {
     frames = feedbackFrames,
+    direction = "forward",
     loopFrom = 1,
     playback = "once",
     hideAtFrame = PartySources.feedback.hideAtFrame,

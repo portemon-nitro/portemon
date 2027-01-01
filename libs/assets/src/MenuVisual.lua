@@ -21,12 +21,13 @@
 ---@field loopFrom integer one-based first frame of the loop suffix
 ---@field totalTicks integer sum of every frame duration
 ---@field suffixTicks integer sum of the loop-suffix durations
+---@field elapsedScale integer positive multiplier from caller elapsed frames to canonical clip ticks
 
 local MenuVisual = {}
 
 local VISUAL_KEYS = { image = true, width = true, height = true, offsetX = true, offsetY = true, region = true }
 local REGION_KEYS = { x = true, y = true, width = true, height = true }
-local CLIP_KEYS = { frames = true, direction = true, playback = true, loopFrom = true }
+local CLIP_KEYS = { frames = true, direction = true, playback = true, loopFrom = true, elapsedScale = true }
 local FRAME_KEYS = { visual = true, durationTicks = true }
 
 ---@param value unknown
@@ -94,7 +95,7 @@ function MenuVisual.visual(record)
   return visual
 end
 
----@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer }
+---@param spec { frames: { visual: MenuVisualRecord, durationTicks: integer }[], direction: string, playback: string, loopFrom: integer, elapsedScale: integer? }
 ---@return MenuVisualPreparedClip detached prepared clip
 function MenuVisual.prepareClip(spec)
   assert(type(spec) == "table", "a menu clip specification is required")
@@ -113,6 +114,10 @@ function MenuVisual.prepareClip(spec)
   assert(spec.playback == "once" or spec.playback == "loop", "a menu clip playback is once or loop")
   local loopFrom = requireInteger(spec.loopFrom, "a menu clip loop start", 1)
   assert(loopFrom <= #frames, "a menu clip loop start addresses a frame")
+  local elapsedScale = 1
+  if spec.elapsedScale ~= nil then
+    elapsedScale = requireInteger(spec.elapsedScale, "a menu clip elapsed scale", 1)
+  end
 
   local prepared = {}
   local totalTicks = 0
@@ -141,6 +146,7 @@ function MenuVisual.prepareClip(spec)
     loopFrom = loopFrom,
     totalTicks = totalTicks,
     suffixTicks = suffixTicks,
+    elapsedScale = elapsedScale,
   }
 end
 
@@ -171,9 +177,11 @@ local MANIFEST_FRAME_KEYS = {
 }
 local MANIFEST_CLIP_KEYS = {
   frames = true,
+  direction = true,
   playback = true,
   loopFrom = true,
   totalTicks = true,
+  elapsedScale = true,
   playMode = true,
   loopStartFrameIdx = true,
   hideAtFrame = true,
@@ -297,19 +305,22 @@ local function manifestFrame(frame, context, index)
 end
 
 -- Converts one published manifest clip record to a prepared clip.
--- Playback forms: `playback` loop/once (forward) or static (normalized
--- to a validated one-frame once), or the source `playMode` forward,
+-- Playback forms: `playback` loop/once (forward unless an explicit
+-- canonical `direction` forward/reverse sits beside it) or static
+-- (normalized to a validated one-frame once; `direction` forward keeps
+-- that rule and reverse fails), or the source `playMode` forward,
 -- forward_loop, reverse, reverse_loop mapped onto direction/playback
 -- without changing sampling. The loop index is the one-based
 -- `loopFrom` beside `playback`, or the zero-based `loopStartFrameIdx`
--- beside `playMode`; mixing the two spellings, or carrying
--- `hideAtFrame`, which no canonical clip can express, fails loudly. A
--- published `totalTicks`, when present, must equal the summed frame
--- durations.
+-- beside `playMode`; mixing the two spellings, carrying `direction`
+-- beside `playMode`, or carrying `hideAtFrame`, which no canonical
+-- clip can express, fails loudly. A published `totalTicks`, when
+-- present, must equal the summed frame durations.
 ---@param record unknown
 ---@param context string caller label carried by every rejection
+---@param opts { elapsedScale: integer? }? optional elapsed-scale override
 ---@return MenuVisualPreparedClip detached prepared clip
-function MenuVisual.manifestClip(record, context)
+function MenuVisual.manifestClip(record, context, opts)
   local label = checkContext(context, "a manifest menu clip")
   assert(type(record) == "table", label .. " publishes its clip")
   local clip = record --[[@as table<string, unknown>]]
@@ -321,7 +332,38 @@ function MenuVisual.manifestClip(record, context)
   if clip.hideAtFrame ~= nil then
     manifestFail(label, "carries the unsupported hideAtFrame")
   end
+  local optsElapsedScale
+  if opts ~= nil then
+    assert(type(opts) == "table", label .. ": its options are a record")
+    for key in
+      pairs(opts --[[@as table<string, unknown>]])
+    do
+      if key ~= "elapsedScale" then
+        manifestFail(label, "carries the unsupported option " .. tostring(key))
+      end
+    end
+    optsElapsedScale = (opts --[[@as { elapsedScale: integer? }]]).elapsedScale
+  end
+  if clip.elapsedScale ~= nil and optsElapsedScale ~= nil and clip.elapsedScale ~= optsElapsedScale then
+    manifestFail(
+      label,
+      "carries elapsedScale "
+        .. tostring(clip.elapsedScale)
+        .. " beside a conflicting option "
+        .. tostring(optsElapsedScale)
+    )
+  end
+  local elapsedScale = clip.elapsedScale
+  if elapsedScale == nil then
+    elapsedScale = optsElapsedScale
+  end
   local direction, playback, loopFrom, isStatic
+  if clip.direction ~= nil and clip.playMode ~= nil then
+    manifestFail(label, "carries both direction and playMode")
+  end
+  if clip.direction ~= nil and clip.direction ~= "forward" and clip.direction ~= "reverse" then
+    manifestFail(label, "carries the unsupported direction: " .. tostring(clip.direction))
+  end
   if clip.playback ~= nil and clip.playMode ~= nil then
     manifestFail(label, "carries both playback and playMode")
   elseif clip.playMode ~= nil then
@@ -348,12 +390,16 @@ function MenuVisual.manifestClip(record, context)
     if clip.loopStartFrameIdx ~= nil then
       manifestFail(label, "carries loopStartFrameIdx beside playback; its loop index is loopFrom")
     end
+    local canonicalDirection = clip.direction or "forward"
     if clip.playback == "loop" then
-      direction, playback = "forward", "loop"
+      direction, playback = canonicalDirection, "loop"
     elseif clip.playback == "once" then
-      direction, playback = "forward", "once"
+      direction, playback = canonicalDirection, "once"
     elseif clip.playback == "static" then
-      direction, playback, isStatic = "forward", "once", true
+      if canonicalDirection == "reverse" then
+        manifestFail(label, "is static but carries the reverse direction")
+      end
+      direction, playback, isStatic = canonicalDirection, "once", true
     else
       manifestFail(label, "carries the unsupported playback: " .. tostring(clip.playback))
     end
@@ -383,6 +429,7 @@ function MenuVisual.manifestClip(record, context)
     direction = direction --[[@as string]],
     playback = playback --[[@as string]],
     loopFrom = loopFrom --[[@as integer]],
+    elapsedScale = elapsedScale --[[@as integer?]],
   })
   assert(ok, label .. ": " .. tostring(prepared))
   local preparedClip = prepared --[[@as MenuVisualPreparedClip]]
@@ -452,7 +499,8 @@ local function frameIndexAt(clip, tick)
 end
 
 ---@param clip MenuVisualPreparedClip prepared clip from prepareClip
----@param tick integer nonnegative elapsed fixed ticks from the caller clock
+---@param tick integer nonnegative caller elapsed frames; the clip's elapsed
+--- scale converts them to canonical clip ticks for frame selection
 ---@return MenuVisualRecord borrowed prepared visual
 ---@return integer one-based frame index in canonical array order
 function MenuVisual.sample(clip, tick)
@@ -469,11 +517,12 @@ function MenuVisual.sample(clip, tick)
       and isInteger(clip.totalTicks)
       and clip.totalTicks >= 1
       and isInteger(clip.suffixTicks)
-      and clip.suffixTicks >= 1,
+      and clip.suffixTicks >= 1
+      and (clip.elapsedScale == nil or (isInteger(clip.elapsedScale) and clip.elapsedScale >= 1)),
     "sampling requires a prepared clip"
   )
   assert(isInteger(tick) and tick >= 0, "sampling requires a nonnegative integer tick")
-  local index = frameIndexAt(clip, tick --[[@as integer]])
+  local index = frameIndexAt(clip, tick --[[@as integer]] * (clip.elapsedScale or 1))
   return clip.frames[index].visual, index
 end
 

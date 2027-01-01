@@ -930,7 +930,6 @@ function MenuInteraction:moveFocus(direction)
   return self:focusChange(direction).id
 end
 
----@return MenuInteraction.Event[]
 function MenuInteraction:activateFocused()
   if self._focusId == nil then
     return {}

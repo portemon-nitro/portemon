@@ -146,7 +146,7 @@ function T.dynamic_templates_splice_positional_values_under_the_declared_key()
   local font = fakeFont(fontDef())
   local texts = PreparedMenuText.new()
   local key = PreparedMenuText.key("hasBerries", "cheri", 3)
-  Assert.equal(key, "hasBerries|cheri|3", "the key builder is the one concatenation rule")
+  Assert.equal(key, "hasBerries|cheri|#3", "the key builder is the one concatenation rule")
   texts:adopt(texts:prepareCandidate({
     {
       bucket = "combos",
@@ -327,6 +327,90 @@ function T.failed_and_superseded_candidates_leave_the_committed_view_untouched()
   Assert.isTrue(texts:committed() == committed, "a quad failure leaves the committed view identical")
 end
 
+function T.spec_mismatch_fails_loudly_and_leaves_committed_untouched()
+  local font = fakeFont(fontDef())
+  local texts = PreparedMenuText.new()
+  local committedSpec = { bucket = "roles", key = "idle", font = font, width = 152, tokens = plain("AB") }
+  local committed = texts:prepareCandidate({ committedSpec })
+  texts:adopt(committed)
+  local committedLines = texts:get("roles", "idle")
+
+  -- Same content under a fresh token table reuses the committed lines.
+  local again = texts:prepareCandidate({
+    { bucket = "roles", key = "idle", font = font, width = 152, tokens = plain("AB") },
+  })
+  Assert.isTrue(again == committed, "an identical spec reuses the committed view")
+  Assert.isTrue(texts:get("roles", "idle") == committedLines, "an identical spec reuses the same lines identity")
+
+  local widthErr = Assert.throws(function()
+    texts:prepareCandidate({
+      { bucket = "roles", key = "idle", font = font, width = 216, tokens = plain("AB") },
+    })
+  end, "the same key at a different width must fail instead of reusing stale lines")
+  Assert.notNil(tostring(widthErr):find("spec mismatch", 1, true), "the failure names the spec mismatch")
+  Assert.notNil(tostring(widthErr):find("roles", 1, true), "the failure names the bucket")
+  Assert.notNil(tostring(widthErr):find("idle", 1, true), "the failure names the key")
+  Assert.isTrue(texts:committed() == committed, "a spec mismatch leaves the committed view identical")
+  Assert.isTrue(texts:get("roles", "idle") == committedLines, "a spec mismatch leaves committed lines identical")
+
+  local otherFont = fakeFont(fontDef())
+  local fontErr = Assert.throws(function()
+    texts:prepareCandidate({
+      { bucket = "roles", key = "idle", font = otherFont, width = 152, tokens = plain("AB") },
+    })
+  end, "a different font table with the same content must fail")
+  Assert.notNil(tostring(fontErr):find("spec mismatch", 1, true), "a font change names the spec mismatch")
+  Assert.isTrue(texts:committed() == committed, "a font spec mismatch leaves the committed view identical")
+  Assert.isTrue(texts:get("roles", "idle") == committedLines, "a font spec mismatch leaves committed lines identical")
+end
+
+function T.many_new_specs_prepare_synchronously_in_one_call()
+  local font = fakeFont(fontDef())
+  local texts = PreparedMenuText.new()
+  local idle = { bucket = "roles", key = "idle", font = font, width = 152, tokens = plain("AB") }
+  texts:adopt(texts:prepareCandidate({ idle }))
+  local committedBefore = texts:committed()
+
+  -- Preparation is not budgeted: every new spec builds in this one
+  -- call, and the previously committed view stays usable until the
+  -- candidate adopts.
+  local candidate = texts:prepareCandidate({
+    idle,
+    { bucket = "roles", key = "extra", font = font, width = 216, tokens = plain("C") },
+    { bucket = "rows", key = "water", font = font, width = 112, tokens = plain("AB") },
+    { bucket = "rows", key = "name", font = font, width = 176, tokens = plain("ABC") },
+  })
+  Assert.isTrue(texts:committed() == committedBefore, "the committed view is untouched until adoption")
+  Assert.notNil(texts:get("roles", "idle"), "committed lines stay readable while the candidate stages")
+  texts:adopt(candidate)
+  Assert.notNil(texts:get("roles", "extra"), "the first new line publishes")
+  Assert.notNil(texts:get("rows", "water"), "the second new line publishes")
+  Assert.notNil(texts:get("rows", "name"), "the last new line publishes")
+end
+
+function T.values_that_would_collide_under_joined_serialization_still_mismatch()
+  local font = fakeFont(fontDef())
+  local texts = PreparedMenuText.new()
+  local function templateSpec(values)
+    return {
+      bucket = "combos",
+      key = "combo",
+      font = font,
+      width = 216,
+      template = { { kind = "substitution", args = { 0 } }, { kind = "eos" } },
+      values = values,
+    }
+  end
+  texts:adopt(texts:prepareCandidate({ templateSpec({ [0] = "AB" }) }))
+  -- Slot 1 appearing under the same key is a different spec, even
+  -- though a separator-joined encoding of the two value tables
+  -- could be made to spell the same string.
+  Assert.throws(function()
+    texts:prepareCandidate({ templateSpec({ [0] = "A", [1] = "B" }) })
+  end, "structurally different values under one key must mismatch")
+  Assert.notNil(texts:get("combos", "combo"), "the committed combo survives the rejected substitution")
+end
+
 function T.key_builder_rejects_ambiguous_parts()
   Assert.throws(function()
     PreparedMenuText.key("a|b")
@@ -337,6 +421,19 @@ function T.key_builder_rejects_ambiguous_parts()
   Assert.throws(function()
     PreparedMenuText.key("a", 1.5)
   end, "a fractional part must fail")
+  Assert.throws(function()
+    PreparedMenuText.key("a", nil)
+  end, "a nil part must fail")
+  Assert.throws(function()
+    PreparedMenuText.key("a", nil, "b")
+  end, "a nil middle part must fail")
+  Assert.throws(function()
+    PreparedMenuText.key()
+  end, "a key with no parts must fail")
+  Assert.isTrue(PreparedMenuText.key("a", 1) ~= PreparedMenuText.key("a", "1"), "integer and string parts never collide")
+  Assert.throws(function()
+    PreparedMenuText.key("#1")
+  end, "a string part spelling an integer part must fail")
 end
 
 return { tests = T }

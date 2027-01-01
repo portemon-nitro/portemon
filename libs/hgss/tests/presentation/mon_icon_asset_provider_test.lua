@@ -56,12 +56,15 @@ local function seed(manifestOverride, imageBytes)
   return cache
 end
 
-local function stubGraphics()
+local function stubGraphics(quadCalls)
   return {
     newImage = function(_)
       error("icon pages borrow the shared image owner instead of constructing images", 0)
     end,
     newQuad = function(x, y, w, h, imgW, imgH)
+      if quadCalls ~= nil then
+        quadCalls.count = quadCalls.count + 1
+      end
       return { x = x, y = y, w = w, h = h, imgW = imgW, imgH = imgH }
     end,
   }
@@ -666,6 +669,86 @@ function T.decoded_frames_read_page_regions_without_lease_demand()
   local missing = MonIconAssetProvider.new(seed(), { imagePool = iconPool(), graphics = stubGraphics() })
   Assert.isNil(missing:decodedFrames("CHIKORITA/f0"), "an undecodable page answers nil, never invented pixels")
   missing:release()
+end
+
+function T.prepare_icons_warms_frame_one_quads_once_and_validates_keys()
+  local quadCalls = { count = 0 }
+  local pool = iconPool()
+  local provider = MonIconAssetProvider.new(seed(), {
+    graphics = stubGraphics(quadCalls),
+    imagePool = pool,
+    derivedAssets = readyDerivedAssets(),
+  })
+  prepareUntilReady(provider, { "CHIKORITA/f0", "CHIKORITA/egg" })
+  Assert.equal(provider:prepareIcons({ "CHIKORITA/f0", "CHIKORITA/egg" }), 2)
+  Assert.equal(quadCalls.count, 2, "preparation builds frame-one quads per key")
+  Assert.equal(provider:prepareIcons({ "CHIKORITA/f0", "CHIKORITA/egg" }), 2)
+  Assert.equal(quadCalls.count, 2, "a second preparation builds no new quads")
+  provider:quadFor("CHIKORITA/f0")
+  Assert.equal(quadCalls.count, 2, "painting reuses the prepared quads")
+  Assert.throws(function()
+    provider:prepareIcons({})
+  end, "an empty key array fails")
+  Assert.throws(function()
+    provider:prepareIcons({ "" })
+  end, "an empty key fails")
+  Assert.throws(function()
+    provider:prepareIcons({ [1] = "CHIKORITA/f0", [3] = "CHIKORITA/egg" })
+  end, "a sparse key array fails")
+  throwsCode("MON_ICON_UNKNOWN_KEY", function()
+    provider:prepareIcons({ "MISSINGNO/f0" })
+  end)
+  provider:release()
+  local err = Assert.throws(function()
+    provider:prepareIcons({ "CHIKORITA/f0" })
+  end, "preparation after release fails")
+  Assert.isTrue(tostring(err):find("released", 1, true) ~= nil, "the release failure names the released provider")
+end
+
+function T.prepare_icon_frames_warms_each_pair_once_and_validates_parallel_arrays()
+  local quadCalls = { count = 0 }
+  local pool = iconPool()
+  local provider = MonIconAssetProvider.new(seed(), {
+    graphics = stubGraphics(quadCalls),
+    imagePool = pool,
+    derivedAssets = readyDerivedAssets(),
+  })
+  prepareUntilReady(provider, { "CHIKORITA/f0", "CHIKORITA/egg" })
+  Assert.equal(provider:prepareIconFrames({ "CHIKORITA/f0", "CHIKORITA/egg" }, { 1, 2 }), 2)
+  Assert.equal(quadCalls.count, 2, "preparation builds one quad per key/frame pair")
+  Assert.equal(provider:prepareIconFrames({ "CHIKORITA/f0", "CHIKORITA/egg" }, { 1, 2 }), 2)
+  Assert.equal(quadCalls.count, 2, "a second preparation builds no new quads")
+  Assert.equal(provider:prepareIconFrames({ "CHIKORITA/f0" }, { 2 }), 1)
+  Assert.equal(quadCalls.count, 3, "an unwarmed pair builds exactly its quad")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { 1, 2 })
+  end, "more frames than keys fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0", "CHIKORITA/egg" }, { 1 })
+  end, "fewer frames than keys fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, {})
+  end, "an empty frame array fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { [1] = 1, [3] = 2 })
+  end, "a sparse frame array fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { 0 })
+  end, "a zero frame index fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { 1.5 })
+  end, "a fractional frame index fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { 3 })
+  end, "an unpublished frame index fails")
+  Assert.throws(function()
+    provider:prepareIconFrames({ "" }, { 1 })
+  end, "an empty key fails")
+  provider:release()
+  local err = Assert.throws(function()
+    provider:prepareIconFrames({ "CHIKORITA/f0" }, { 1 })
+  end, "preparation after release fails")
+  Assert.isTrue(tostring(err):find("released", 1, true) ~= nil, "the release failure names the released provider")
 end
 
 return { tests = T }

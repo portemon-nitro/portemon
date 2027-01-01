@@ -18,7 +18,7 @@ local SchemaCheck = require("libs.assets.src.SchemaCheck")
 ---@class PartyAssetSchema
 local PartyAssetSchema = {}
 
-PartyAssetSchema.SCHEMA = "g4-party-presentation-v9"
+PartyAssetSchema.SCHEMA = "g4-party-presentation-v10"
 PartyAssetSchema.PANE_WIDTH = 256
 PartyAssetSchema.PANE_HEIGHT = 192
 PartyAssetSchema.SLOT_COUNT = 6
@@ -254,11 +254,15 @@ local function checkFrame(value, context, what)
   if type(value) ~= "table" then
     fail(what .. " must be a record", context)
   end
-  checkKeys(value, { image = true, width = true, height = true, offset = true, durationTicks = true }, context, what)
+  checkKeys(
+    value,
+    { image = true, width = true, height = true, offsetX = true, offsetY = true, durationTicks = true },
+    context,
+    what
+  )
   checkVisual({ image = value.image, width = value.width, height = value.height }, context, what)
-  if value.offset ~= nil then
-    checkPoint(value.offset, context, what .. ".offset")
-  end
+  checkInt(value.offsetX, context, what .. ".offsetX")
+  checkInt(value.offsetY, context, what .. ".offsetY")
   if type(value.durationTicks) ~= "number" or value.durationTicks % 1 ~= 0 or value.durationTicks <= 0 then
     fail(what .. ".durationTicks must be a positive integer", context)
   end
@@ -268,13 +272,28 @@ local function checkAnimated(value, context, what, allowHide)
   if type(value) ~= "table" then
     fail(what .. " must be a record", context)
   end
-  local allowed = { frames = true, loopFrom = true, playback = true, hideAtFrame = true }
+  local allowed = { frames = true, direction = true, loopFrom = true, playback = true, hideAtFrame = true }
   checkKeys(value, allowed, context, what)
   if type(value.frames) ~= "table" or #value.frames == 0 then
     fail(what .. " carries no frames", context)
   end
+  -- Dense frame records, exactly as the runtime clip parser
+  -- admits them: holes or extra indices fail here, not at paint.
+  local frameCount = 0
+  for key in pairs(value.frames) do
+    frameCount = frameCount + 1
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #value.frames then
+      fail(what .. ".frames must be dense", context)
+    end
+  end
+  if frameCount ~= #value.frames then
+    fail(what .. ".frames must be dense", context)
+  end
   for index, frame in ipairs(value.frames) do
     checkFrame(frame, context, what .. ".frames[" .. index .. "]")
+  end
+  if value.direction ~= "forward" and value.direction ~= "reverse" then
+    fail(what .. ".direction must be forward or reverse", context)
   end
   checkInt(value.loopFrom, context, what .. ".loopFrom")
   if value.loopFrom < 1 or value.loopFrom > #value.frames then
@@ -282,6 +301,17 @@ local function checkAnimated(value, context, what, allowHide)
   end
   if PLAYBACKS[value.playback] == nil then
     fail(what .. ".playback must be static, loop or once", context)
+  end
+  -- The canonical clip rules the runtime parser enforces: static
+  -- is a single forward frame, never a reversed or multi-frame
+  -- sequence.
+  if value.playback == "static" then
+    if value.direction ~= "forward" then
+      fail(what .. " is static but carries the reverse direction", context)
+    end
+    if #value.frames ~= 1 then
+      fail(what .. " is static but carries " .. #value.frames .. " frames", context)
+    end
   end
   if value.hideAtFrame ~= nil and allowHide ~= true then
     fail(what .. ".hideAtFrame belongs to feedback only", context)

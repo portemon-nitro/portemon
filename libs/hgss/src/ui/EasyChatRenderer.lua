@@ -134,47 +134,19 @@ local function checkManifest(manifest)
   return manifest --[[@as table<string, unknown>]]
 end
 
--- The decoded playback modes lowered onto the canonical clip
--- direction/playback pair: looping modes wrap over their suffix and
--- reversed modes walk the sequence backwards.
-local CLIP_MODES = {
-  forward = { direction = "forward", playback = "once" },
-  forward_loop = { direction = "forward", playback = "loop" },
-  reverse = { direction = "reverse", playback = "once" },
-  reverse_loop = { direction = "reverse", playback = "loop" },
-}
-
--- Converts every manifest sequence once into a prepared canonical clip:
--- frame durations and signed offsets detach from the trusted manifest
--- here so draws only sample. An omitted offset is the documented zero.
+-- Converts every manifest sequence once into a prepared canonical clip
+-- through the shared manifest conversion: manifests publish the
+-- canonical direction/playback/loopFrom/durationTicks shape (UI v4),
+-- looping modes wrap over their suffix and reversed modes walk the
+-- sequence backwards. An omitted offset is the documented zero.
 ---@param manifest table<string, unknown>
 ---@return table<string, MenuVisualPreparedClip> prepared clips by role
 local function prepareClips(manifest)
   local sequences = assert(manifest.sequences, "the editor manifest carries its sequences")
   local clips = {}
   for _, role in ipairs(SEQUENCE_ROLES) do
-    local sequence = assert(sequences[role], "the editor manifest carries its " .. role .. " sequence")
-    local mode = assert(CLIP_MODES[sequence.playMode], "sprite sequences carry a decoded playback mode")
-    local sourceFrames = assert(sequence.frames, "sprite sequences carry their frames")
-    local frames = {}
-    for index, frame in ipairs(sourceFrames) do
-      frames[index] = {
-        visual = MenuVisual.visual({
-          image = frame.image,
-          width = frame.width,
-          height = frame.height,
-          offsetX = frame.offsetX or 0,
-          offsetY = frame.offsetY or 0,
-        }),
-        durationTicks = frame.duration,
-      }
-    end
-    clips[role] = MenuVisual.prepareClip({
-      frames = frames,
-      direction = mode.direction,
-      playback = mode.playback,
-      loopFrom = assert(sequence.loopStartFrameIdx, "sprite sequences carry their loop index") + 1,
-    })
+    local sequence = assert(sequences[role], "sprite sequence " .. role .. " carries its sequence")
+    clips[role] = MenuVisual.manifestClip(sequence, "sprite sequence " .. role)
   end
   return clips
 end

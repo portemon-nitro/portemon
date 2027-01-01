@@ -628,6 +628,20 @@ function ApplicationLayout.nativeDual(context, upperNative, lowerNative, options
   }
 end
 
+-- Combined logical envelope of a native pair: panes add along the main
+-- axis and share the larger extent along the cross axis.
+---@param upperNative ApplicationLayout.Native
+---@param lowerNative ApplicationLayout.Native
+---@param horizontal boolean
+---@return integer envelopeWidth
+---@return integer envelopeHeight
+local function pairEnvelopeSize(upperNative, lowerNative, horizontal)
+  if horizontal then
+    return upperNative.width + lowerNative.width, math.max(upperNative.height, lowerNative.height)
+  end
+  return math.max(upperNative.width, lowerNative.width), upperNative.height + lowerNative.height
+end
+
 ---@param envelopeWidth number
 ---@param envelopeHeight number
 ---@param upperNative ApplicationLayout.Native
@@ -701,15 +715,7 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
   else
     cap = upperFit.preferredScale or lowerFit.preferredScale
   end
-  local envelopeWidth
-  local envelopeHeight
-  if horizontal then
-    envelopeWidth = upperNative.width + lowerNative.width
-    envelopeHeight = math.max(upperNative.height, lowerNative.height)
-  else
-    envelopeWidth = math.max(upperNative.width, lowerNative.width)
-    envelopeHeight = upperNative.height + lowerNative.height
-  end
+  local envelopeWidth, envelopeHeight = pairEnvelopeSize(upperNative, lowerNative, horizontal)
   if effectiveMode(context) == "fit" then
     -- One-display pairs share one uniform magnification from the combined
     -- envelope, and both panes derive from it so neither stretches. The
@@ -812,8 +818,9 @@ end
 
 -- Fractional pair fallback for one display: the two native panes share one
 -- uniform fractional magnification of their combined envelope (upper
--- left/lower right, or upper above/lower below), centered in the primary
--- usable bounds. Returns nil when no drawable space remains so the leaf
+-- left/lower right, or upper above/lower below, each pane centered along
+-- the cross axis inside the envelope), centered in the primary usable
+-- bounds. Returns nil when no drawable space remains so the leaf
 -- publishes its inactive plan.
 ---@param context ApplicationLayout.Context
 ---@param upperNative ApplicationLayout.Native
@@ -830,8 +837,7 @@ function ApplicationLayout.fractionalPair(context, upperNative, lowerNative, hor
   if usable == nil then
     return nil
   end
-  local envelopeWidth = horizontal and 512 or 256
-  local envelopeHeight = horizontal and 192 or 384
+  local envelopeWidth, envelopeHeight = pairEnvelopeSize(upperNative, lowerNative, horizontal)
   local scale = math.min(usable.width / envelopeWidth, usable.height / envelopeHeight)
   if not (scale > 0) then
     return nil
@@ -852,16 +858,133 @@ function ApplicationLayout.fractionalPair(context, upperNative, lowerNative, hor
       logicalHeight = native.height,
     }
   end
-  local upper = placement(upperNative, 0, 0)
-  local lower
+  local upperX, upperY, lowerX, lowerY
   if horizontal then
-    lower = placement(lowerNative, upperNative.width, 0)
+    upperX, upperY = 0, (envelopeHeight - upperNative.height) / 2
+    lowerX, lowerY = upperNative.width, (envelopeHeight - lowerNative.height) / 2
   else
-    lower = placement(lowerNative, 0, upperNative.height)
+    upperX, upperY = (envelopeWidth - upperNative.width) / 2, 0
+    lowerX, lowerY = (envelopeWidth - lowerNative.width) / 2, upperNative.height
   end
+  local upper = placement(upperNative, upperX, upperY)
+  local lower = placement(lowerNative, lowerX, lowerY)
   return {
     placements = { [upperNative.id] = upper, [lowerNative.id] = lower },
     frames = {},
+  }
+end
+
+---@class ApplicationLayout.PairOptions
+---@field nativeLikeCase (fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan)? resolver replacing the default nativeLike case
+---@field nativeDualOptions { upper: ApplicationLayout.FixedFitOptions?, lower: ApplicationLayout.FixedFitOptions? }? options passed to nativeDual
+---@field pairOptions { upper: ApplicationLayout.FixedFitOptions?, lower: ApplicationLayout.FixedFitOptions? }? options passed to sideBySide/stacked
+
+---@param opts ApplicationLayout.PairOptions?
+---@return ApplicationLayout.PairOptions
+local function normalizePairOptions(opts)
+  if opts == nil then
+    return {}
+  end
+  assert(type(opts) == "table", "pair options must be a record")
+  for key in pairs(opts) do
+    assert(
+      key == "nativeLikeCase" or key == "nativeDualOptions" or key == "pairOptions",
+      "unknown pair option " .. tostring(key)
+    )
+  end
+  if opts.nativeLikeCase ~= nil then
+    assert(type(opts.nativeLikeCase) == "function", "pair nativeLikeCase must be a resolver")
+  end
+  if opts.nativeDualOptions ~= nil then
+    assert(type(opts.nativeDualOptions) == "table", "pair nativeDualOptions must be a record")
+  end
+  if opts.pairOptions ~= nil then
+    assert(type(opts.pairOptions) == "table", "pair pairOptions must be a record")
+  end
+  return opts
+end
+
+---@param geometry ApplicationLayout.Geometry?
+---@param upperNative ApplicationLayout.Native
+---@param lowerNative ApplicationLayout.Native
+---@return boolean true when both pane placements are present
+local function hasPairPlacements(geometry, upperNative, lowerNative)
+  return geometry ~= nil and geometry.placements[upperNative.id] ~= nil and geometry.placements[lowerNative.id] ~= nil
+end
+
+-- Pair geometry for one display case: dualDisplay maps each pane onto its
+-- physical surface, wide/tall compose one-display pairs and fall back to
+-- the fractional pair when the integer composition cannot place both
+-- panes. Returns nil when no geometry places both panes; callers turn
+-- that into their inactive plan instead of a partial pair.
+---@param context ApplicationLayout.Context
+---@param upperNative ApplicationLayout.Native
+---@param lowerNative ApplicationLayout.Native
+---@param caseKey string one of dualDisplay, wide, tall
+---@param opts ApplicationLayout.PairOptions?
+---@return ApplicationLayout.Geometry?
+function ApplicationLayout.pairGeometry(context, upperNative, lowerNative, caseKey, opts)
+  assertNative(upperNative, "pairGeometry upper")
+  assertNative(lowerNative, "pairGeometry lower")
+  assert(upperNative.id ~= lowerNative.id, "a pair needs distinct pane ids")
+  assert(
+    caseKey == "dualDisplay" or caseKey == "wide" or caseKey == "tall",
+    "pair geometry needs a dualDisplay, wide, or tall case"
+  )
+  local options = normalizePairOptions(opts)
+  if caseKey == "dualDisplay" then
+    local geometry = ApplicationLayout.nativeDual(context, upperNative, lowerNative, options.nativeDualOptions)
+    if not hasPairPlacements(geometry, upperNative, lowerNative) then
+      return nil
+    end
+    return geometry
+  end
+  local horizontal = caseKey == "wide"
+  local geometry
+  if horizontal then
+    geometry = ApplicationLayout.sideBySide(context, upperNative, lowerNative, options.pairOptions)
+  else
+    geometry = ApplicationLayout.stacked(context, upperNative, lowerNative, options.pairOptions)
+  end
+  if hasPairPlacements(geometry, upperNative, lowerNative) then
+    return geometry
+  end
+  return ApplicationLayout.fractionalPair(context, upperNative, lowerNative, horizontal)
+end
+
+-- The four presentation cases for one native pair over a caller-composed
+-- plan builder: buildPlan(context, geometry, view) owns panes, content,
+-- render, and input mapping, and receives nil geometry when no case can
+-- place both panes so the caller publishes its inactive plan. nativeLike
+-- reuses the tall case unless opts.nativeLikeCase replaces it.
+---@param upperNative ApplicationLayout.Native
+---@param lowerNative ApplicationLayout.Native
+---@param buildPlan fun(context: ApplicationLayout.Context, geometry: ApplicationLayout.Geometry?, view: table<string, unknown>): ApplicationPlan
+---@param opts ApplicationLayout.PairOptions?
+---@return { dualDisplay: fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan, nativeLike: fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan, wide: fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan, tall: fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan }
+function ApplicationLayout.pairDefaults(upperNative, lowerNative, buildPlan, opts)
+  assertNative(upperNative, "pairDefaults upper")
+  assertNative(lowerNative, "pairDefaults lower")
+  assert(upperNative.id ~= lowerNative.id, "a pair needs distinct pane ids")
+  assert(type(buildPlan) == "function", "pairDefaults needs its plan builder")
+  local options = normalizePairOptions(opts)
+  local function dualDisplay(context, view)
+    local geometry = ApplicationLayout.pairGeometry(context, upperNative, lowerNative, "dualDisplay", options)
+    return buildPlan(context, geometry, view)
+  end
+  local function wide(context, view)
+    local geometry = ApplicationLayout.pairGeometry(context, upperNative, lowerNative, "wide", options)
+    return buildPlan(context, geometry, view)
+  end
+  local function tall(context, view)
+    local geometry = ApplicationLayout.pairGeometry(context, upperNative, lowerNative, "tall", options)
+    return buildPlan(context, geometry, view)
+  end
+  return {
+    dualDisplay = dualDisplay,
+    nativeLike = options.nativeLikeCase or tall,
+    wide = wide,
+    tall = tall,
   }
 end
 

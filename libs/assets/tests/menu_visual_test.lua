@@ -289,6 +289,46 @@ function T.clip_preparation_and_sampling_reject_malformed_timing_and_indices()
   Assert.isFalse(pcall(MenuVisual.sample, nil, 0), "sampling without a prepared clip fails")
 end
 
+function T.elapsed_scale_multiplies_caller_frames_onto_canonical_clip_ticks()
+  local MenuVisual = menuVisualModule()
+  local spec = clipSpec({ 2, 3, 5 }, 2, "forward", "loop")
+  spec.elapsedScale = 2
+  local clip = MenuVisual.prepareClip(spec)
+  Assert.equal(clip.elapsedScale, 2, "the prepared clip stores its elapsed scale")
+  Assert.equal(clip.totalTicks, 10, "total ticks stay in canonical clip ticks")
+  Assert.equal(clip.suffixTicks, 8, "suffix ticks stay in canonical clip ticks")
+  -- Caller elapsed frames 0.. map to canonical ticks 0, 2, 4, 6, ...: the
+  -- first frame lasts one caller frame, and the loop re-enters at caller
+  -- frame 5 (canonical tick 10) exactly as unscaled tick 10 does.
+  Assert.equal(sampledFrame(clip, 0), 1, "elapsed frame 0 samples canonical tick 0")
+  Assert.equal(sampledFrame(clip, 1), 2, "elapsed frame 1 samples canonical tick 2")
+  Assert.equal(sampledFrame(clip, 2), 2, "elapsed frame 2 samples canonical tick 4")
+  Assert.equal(sampledFrame(clip, 3), 3, "elapsed frame 3 samples canonical tick 6")
+  Assert.equal(sampledFrame(clip, 4), 3, "elapsed frame 4 samples canonical tick 8")
+  Assert.equal(sampledFrame(clip, 5), 2, "elapsed frame 5 crosses the loop boundary to the suffix start")
+  Assert.equal(sampledFrame(clip, 6), 2, "elapsed frame 6 samples canonical tick 12 in the suffix")
+  Assert.equal(sampledFrame(clip, 7), 3, "elapsed frame 7 samples canonical tick 14 in the suffix")
+  Assert.equal(sampledFrame(clip, 9), 2, "elapsed frame 9 wraps the scaled suffix again")
+
+  local unscaled = MenuVisual.prepareClip(clipSpec({ 2, 3, 5 }, 2, "forward", "loop"))
+  Assert.equal(unscaled.elapsedScale, 1, "an omitted elapsed scale defaults to one on the prepared clip")
+  Assert.equal(sampledFrame(unscaled, 1), 1, "a default-scale clip samples caller frames unchanged")
+
+  local function rejected(scale, why)
+    local badSpec = clipSpec({ 2 }, 1, "forward", "once")
+    badSpec.elapsedScale = scale
+    Assert.isFalse(pcall(MenuVisual.prepareClip, badSpec), why)
+  end
+  rejected(0, "a zero elapsed scale fails preparation")
+  rejected(-2, "a negative elapsed scale fails preparation")
+  rejected(1.5, "a fractional elapsed scale fails preparation")
+  rejected("2", "a non-numeric elapsed scale fails preparation")
+
+  local corrupted = MenuVisual.prepareClip(clipSpec({ 2, 3 }, 1, "forward", "loop"))
+  corrupted.elapsedScale = 0
+  Assert.isFalse(pcall(MenuVisual.sample, corrupted, 0), "sampling a clip with a non-positive elapsed scale fails")
+end
+
 function T.manifest_visual_accepts_the_published_offset_spellings_and_rejects_mixed_ones()
   local MenuVisual = menuVisualModule()
   local flat = MenuVisual.manifestVisual(visualRecord("flat", -2, 3), "background top")
@@ -443,6 +483,81 @@ function T.manifest_clip_accepts_the_berry_pots_party_and_easy_chat_shapes()
   Assert.equal(select(1, sampledFrame(shifted, 4)), 2, "the shifted loop re-enters at frame 2")
 end
 
+function T.manifest_clip_accepts_canonical_direction_with_playback_and_samples_it()
+  local MenuVisual = menuVisualModule()
+  local function canonicalFrame(name, durationTicks)
+    local frame = visualRecord(name, 1, -1)
+    frame.durationTicks = durationTicks
+    return frame
+  end
+
+  -- Canonical forward loop: direction forward beside playback loop,
+  -- one-based loopFrom, durationTicks frames. Durations 2/3/5, suffix 2..3.
+  local forwardLoop = MenuVisual.manifestClip({
+    frames = { canonicalFrame("f-1", 2), canonicalFrame("f-2", 3), canonicalFrame("f-3", 5) },
+    direction = "forward",
+    playback = "loop",
+    loopFrom = 2,
+  }, "sprite sequence cursor")
+  Assert.equal(forwardLoop.direction, "forward", "canonical forward direction reaches the prepared clip")
+  Assert.equal(forwardLoop.playback, "loop", "canonical playback reaches the prepared clip")
+  Assert.equal(select(1, sampledFrame(forwardLoop, 0)), 1, "canonical forward loop starts on frame 1")
+  Assert.equal(select(1, sampledFrame(forwardLoop, 10)), 2, "canonical forward loop re-enters at the suffix start")
+  Assert.equal(select(1, sampledFrame(forwardLoop, 13)), 3, "canonical forward loop advances through the suffix")
+
+  -- Canonical reverse loop walks the whole pass and suffix backwards.
+  local reverseLoop = MenuVisual.manifestClip({
+    frames = { canonicalFrame("r-1", 2), canonicalFrame("r-2", 3), canonicalFrame("r-3", 5) },
+    direction = "reverse",
+    playback = "loop",
+    loopFrom = 2,
+  }, "sprite sequence cursor")
+  Assert.equal(reverseLoop.direction, "reverse", "canonical reverse direction reaches the prepared clip")
+  Assert.equal(reverseLoop.playback, "loop", "canonical reverse playback reaches the prepared clip")
+  Assert.equal(select(1, sampledFrame(reverseLoop, 0)), 3, "canonical reverse loop starts on the last frame")
+  Assert.equal(select(1, sampledFrame(reverseLoop, 5)), 2, "canonical reverse loop walks backwards")
+  Assert.equal(select(1, sampledFrame(reverseLoop, 10)), 3, "canonical reverse loop re-enters the suffix from its end")
+  Assert.equal(select(1, sampledFrame(reverseLoop, 15)), 2, "canonical reverse loop walks the suffix backwards")
+
+  -- Canonical reverse once clamps on frame 1, matching the legacy
+  -- reverse playMode mapping.
+  local reverseOnce = MenuVisual.manifestClip({
+    frames = { canonicalFrame("o-1", 2), canonicalFrame("o-2", 3), canonicalFrame("o-3", 5) },
+    direction = "reverse",
+    playback = "once",
+    loopFrom = 1,
+  }, "sprite sequence cursor")
+  Assert.equal(select(1, sampledFrame(reverseOnce, 0)), 3, "canonical reverse once starts on the last frame")
+  Assert.equal(select(1, sampledFrame(reverseOnce, 9999)), 1, "canonical reverse once clamps on frame 1")
+  local legacyReverse = MenuVisual.manifestClip({
+    frames = {
+      { image = "assets/generated/menu/o-1.g4im", width = 8, height = 8, offsetX = 1, offsetY = -1, duration = 2 },
+      { image = "assets/generated/menu/o-2.g4im", width = 8, height = 8, offsetX = 1, offsetY = -1, duration = 3 },
+      { image = "assets/generated/menu/o-3.g4im", width = 8, height = 8, offsetX = 1, offsetY = -1, duration = 5 },
+    },
+    playMode = "reverse",
+    loopStartFrameIdx = 0,
+  }, "sprite sequence cursor")
+  for _, tick in ipairs({ 0, 4, 5, 8, 9999 }) do
+    Assert.equal(
+      select(1, sampledFrame(reverseOnce, tick)),
+      select(1, sampledFrame(legacyReverse, tick)),
+      "canonical reverse sampling matches the legacy reverse playMode at tick " .. tick
+    )
+  end
+
+  -- Static with direction forward keeps the one-frame rule.
+  local staticForward = MenuVisual.manifestClip({
+    frames = { canonicalFrame("s-1", 4) },
+    direction = "forward",
+    playback = "static",
+    loopFrom = 1,
+  }, "sprite sequence cursor")
+  Assert.equal(staticForward.direction, "forward", "static forward keeps its direction")
+  Assert.equal(staticForward.playback, "once", "static forward normalizes to one-frame once")
+  Assert.equal(select(1, sampledFrame(staticForward, 9999)), 1, "static forward never drifts")
+end
+
 function T.manifest_clip_rejects_unsupported_combinations_with_its_context()
   local MenuVisual = menuVisualModule()
   local function rejected(record, why)
@@ -501,8 +616,20 @@ function T.manifest_clip_rejects_unsupported_combinations_with_its_context()
     frames = { berryFrame("a", 2) },
     playback = "loop",
     loopFrom = 1,
+    direction = "sideways",
+  }, "an unknown canonical direction fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
     direction = "forward",
-  }, "a canonical direction field on a manifest clip fails")
+    playMode = "forward_loop",
+    loopStartFrameIdx = 0,
+  }, "a canonical direction beside playMode fails")
+  rejected({
+    frames = { berryFrame("a", 2) },
+    playback = "static",
+    loopFrom = 1,
+    direction = "reverse",
+  }, "a static clip with the reverse direction fails")
   rejected({
     frames = { berryFrame("a", 2) },
     loopFrom = 1,
@@ -534,6 +661,48 @@ function T.manifest_clip_rejects_unsupported_combinations_with_its_context()
   }, "a frame naming its visual indirectly fails instead of guessing a lookup")
 
   Assert.isFalse(pcall(MenuVisual.manifestClip, { frames = { berryFrame("a", 1) } }, nil), "a contextless manifest clip fails")
+end
+
+function T.manifest_clip_elapsed_scale_record_and_option_agree_or_fail_with_context()
+  local MenuVisual = menuVisualModule()
+  local function record(elapsedScale)
+    local result = {
+      frames = { berryFrame("soil-1", 2), berryFrame("soil-2", 3) },
+      playback = "loop",
+      loopFrom = 2,
+    }
+    if elapsedScale ~= nil then
+      result.elapsedScale = elapsedScale
+    end
+    return result
+  end
+
+  local fromRecord = MenuVisual.manifestClip(record(2), "common clip soil")
+  Assert.equal(fromRecord.elapsedScale, 2, "a record elapsed scale reaches the prepared clip")
+  Assert.equal(select(1, sampledFrame(fromRecord, 3)), 2, "a record scale of two advances two canonical ticks per caller frame")
+
+  local agreeing = MenuVisual.manifestClip(record(2), "common clip soil", { elapsedScale = 2 })
+  Assert.equal(agreeing.elapsedScale, 2, "an option agreeing with the record is accepted")
+
+  local fromOption = MenuVisual.manifestClip(record(nil), "common clip soil", { elapsedScale = 3 })
+  Assert.equal(fromOption.elapsedScale, 3, "an option-only elapsed scale reaches the prepared clip")
+
+  local defaulted = MenuVisual.manifestClip(record(nil), "common clip soil")
+  Assert.equal(defaulted.elapsedScale, 1, "neither record nor option keeps the default scale of one")
+
+  local function rejected(candidate, opts, why)
+    local ok, failure = pcall(MenuVisual.manifestClip, candidate, "common clip soil", opts)
+    Assert.isFalse(ok, why)
+    Assert.isTrue(
+      tostring(failure):find("common clip soil", 1, true) ~= nil,
+      why .. " names its context: " .. tostring(failure)
+    )
+  end
+  rejected(record(2), { elapsedScale = 3 }, "a record/option elapsed scale conflict fails")
+  rejected(record(0), nil, "a zero record elapsed scale fails")
+  rejected(record(nil), { elapsedScale = 0 }, "a zero option elapsed scale fails")
+  rejected(record(nil), { elapsedScale = 1.5 }, "a fractional option elapsed scale fails")
+  rejected(record(nil), { bogus = 2 }, "an unknown manifest clip option fails")
 end
 
 return { tests = T }

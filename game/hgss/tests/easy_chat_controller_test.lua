@@ -1628,7 +1628,7 @@ function T.tests.settled_browser_draws_the_transferred_sub_cursor()
     return { foreground = rgb(), shadow = rgb(), background = { r = 4, g = 5, b = 6, a = 1 } }
   end
   local manifest = {
-    schema = "hgss-easy-chat-ui-v3",
+    schema = "hgss-easy-chat-ui-v4",
     variants = { {
       layers = layers,
       patches = patches,

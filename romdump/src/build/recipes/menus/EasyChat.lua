@@ -451,12 +451,23 @@ local function buildEasyChatFinalize(results, versionId)
     }
   end
 
+  local playModes = {
+    forward = { direction = "forward", playback = "once" },
+    forward_loop = { direction = "forward", playback = "loop" },
+    reverse = { direction = "reverse", playback = "once" },
+    reverse_loop = { direction = "reverse", playback = "loop" },
+  }
   local sequences = {}
   for _, selection in ipairs(EasyChatSources.presentation.sequences) do
     local result = resultOf("easy-chat.sequence-" .. selection.role)
+    local mode = playModes[result.playMode]
+    assert(mode ~= nil, "word editor sequence " .. selection.role .. " names no playback mode")
     assert(
-      type(result.playMode) == "string" and result.playMode ~= "",
-      "word editor sequence " .. selection.role .. " names no playback mode"
+      type(result.loopStartFrameIdx) == "number"
+        and result.loopStartFrameIdx % 1 == 0
+        and result.loopStartFrameIdx >= 0
+        and result.loopStartFrameIdx < #result.frames,
+      "word editor sequence " .. selection.role .. " carries no valid loop origin"
     )
     local frames = {}
     for index, frame in ipairs(result.frames) do
@@ -468,15 +479,16 @@ local function buildEasyChatFinalize(results, versionId)
         image = stagedImage(frame),
         width = frame.width,
         height = frame.height,
-        duration = frame.duration,
+        durationTicks = frame.duration,
         offsetX = frame.emptyCell and 0 or frame.originX,
         offsetY = frame.emptyCell and 0 or frame.originY,
       }
     end
     sequences[selection.role] = {
-      playMode = result.playMode,
-      loopStartFrameIdx = result.loopStartFrameIdx,
       frames = frames,
+      direction = mode.direction,
+      playback = mode.playback,
+      loopFrom = result.loopStartFrameIdx + 1,
     }
   end
 

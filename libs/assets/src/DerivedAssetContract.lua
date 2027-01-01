@@ -361,7 +361,7 @@
 local DerivedAssetContract = {}
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 
-DerivedAssetContract.revision = 29
+DerivedAssetContract.revision = 30
 
 DerivedAssetContract.map = {
   cacheFormat = NativeAssetContract.map.cacheFormat,
@@ -882,9 +882,11 @@ DerivedAssetContract.apricornBox = {
 -- and the Rare Candy move-learning templates.
 -- v9 requires the ordered-name slot on every item, quantity, and move
 -- template substitution, so a repeated source buffer reads one name.
+-- v10 publishes canonical clips only (direction/loopFrom/playback
+-- with flat offsetX/offsetY frame anchors); stale v9 caches rebuild.
 DerivedAssetContract.party = {
   cacheFormat = "party-cache-v1",
-  schema = "g4-party-presentation-v9",
+  schema = "g4-party-presentation-v10",
 }
 
 -- The PC family retains its source-independent Storage, Mailbox, Mail and
@@ -1008,11 +1010,13 @@ DerivedAssetContract.pokedex = {
 -- password words, avatar tables) and the editor presentation manifest
 -- (six native palette variants of the five layer planes, source patches,
 -- semantic sprite sequences, and palette roles) as two independently
--- published scopes under one versioned identity.
+-- published scopes under one versioned identity. UI v4 publishes
+-- canonical clips only (direction/loopFrom/playback with
+-- durationTicks timing); stale v3 caches rebuild.
 DerivedAssetContract.easyChat = {
   cacheFormat = "hgss-easy-chat-v1",
   catalogSchema = "hgss-easy-chat-catalog-v1",
-  schema = "hgss-easy-chat-ui-v3",
+  schema = "hgss-easy-chat-ui-v4",
 }
 
 -- The Ruins of Alph inscription family carries the legend screen closure

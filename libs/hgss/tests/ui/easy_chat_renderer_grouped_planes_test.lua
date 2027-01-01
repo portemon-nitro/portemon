@@ -84,14 +84,14 @@ local function manifestDouble()
       height = 8,
       offsetX = 0,
       offsetY = 0,
-      duration = 4,
+      durationTicks = 4,
     }
   end
   for _, role in ipairs(BLINK_ROLES) do
-    sequences[role] = { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { frameFor(role) } }
+    sequences[role] = { direction = "forward", playback = "loop", loopFrom = 1, frames = { frameFor(role) } }
   end
   for _, role in ipairs(STATIC_ROLES) do
-    sequences[role] = { playMode = "forward", loopStartFrameIdx = 0, frames = { frameFor(role) } }
+    sequences[role] = { direction = "forward", playback = "once", loopFrom = 1, frames = { frameFor(role) } }
   end
   sequences.mainButtonCursorInactive = sequences.wordSlotCursorInactive
   sequences.sentenceCursorInactive = sequences.wordSlotCursorInactive
@@ -119,7 +119,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v4", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double

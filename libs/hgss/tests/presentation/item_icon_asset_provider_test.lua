@@ -36,7 +36,7 @@ local function seed(manifestOverride, imageBytes)
   return cache
 end
 
-local function stubGraphics(created)
+local function stubGraphics(created, quadCalls)
   return {
     newImage = function(_)
       local image = { released = false }
@@ -54,6 +54,9 @@ local function stubGraphics(created)
       return image
     end,
     newQuad = function(x, y, w, h, imgW, imgH)
+      if quadCalls ~= nil then
+        quadCalls.count = quadCalls.count + 1
+      end
       return { x = x, y = y, w = w, h = h, imgW = imgW, imgH = imgH }
     end,
   }
@@ -117,6 +120,48 @@ function T.missing_artifacts_fail_at_construction()
       graphics = stubGraphics(created),
     })
   end)
+end
+
+function T.prepared_quad_refuses_a_key_that_was_never_prepared()
+  local created = {}
+  local quadCalls = { count = 0 }
+  local provider = ItemIconAssetProvider.new(seed(), { graphics = stubGraphics(created, quadCalls) })
+  Assert.throws(function()
+    provider:preparedQuad("POTION")
+  end, "an unprepared quad must fail instead of allocating at draw")
+  Assert.equal(quadCalls.count, 0, "the refusal builds no quad")
+  provider:release()
+end
+
+function T.prepare_icons_warms_quads_once_and_validates_keys()
+  local created = {}
+  local quadCalls = { count = 0 }
+  local provider = ItemIconAssetProvider.new(seed(), { graphics = stubGraphics(created, quadCalls) })
+  Assert.equal(provider:prepareIcons({ "POTION", "POKE_BALL" }), 2)
+  Assert.equal(quadCalls.count, 2, "preparation builds one quad per key")
+  Assert.equal(provider:prepareIcons({ "POTION", "POKE_BALL" }), 2)
+  Assert.equal(quadCalls.count, 2, "a second preparation builds no new quads")
+  provider:quadFor("POTION")
+  Assert.equal(quadCalls.count, 2, "painting reuses the prepared quads")
+  Assert.isTrue(provider:preparedQuad("POTION") == provider:quadFor("POTION"), "draw reads the prepared quad itself")
+  Assert.equal(quadCalls.count, 2, "reading a prepared quad builds nothing")
+  Assert.throws(function()
+    provider:prepareIcons({})
+  end, "an empty key array fails")
+  Assert.throws(function()
+    provider:prepareIcons({ "" })
+  end, "an empty key fails")
+  Assert.throws(function()
+    provider:prepareIcons({ [1] = "POTION", [3] = "POKE_BALL" })
+  end, "a sparse key array fails")
+  throwsCode("ITEM_ICON_UNKNOWN_KEY", function()
+    provider:prepareIcons({ "MISSINGNO" })
+  end)
+  provider:release()
+  local err = Assert.throws(function()
+    provider:prepareIcons({ "POTION" })
+  end, "preparation after release fails")
+  Assert.isTrue(tostring(err):find("released", 1, true) ~= nil, "the release failure names the released provider")
 end
 
 return { tests = T }

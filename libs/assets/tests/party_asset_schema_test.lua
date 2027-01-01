@@ -14,7 +14,14 @@ local function imageRef(path, width, height)
 end
 
 local function frameRef(path, width, height, durationTicks)
-  return { image = path, width = width or 32, height = height or 32, durationTicks = durationTicks or 8 }
+  return {
+    image = path,
+    width = width or 32,
+    height = height or 32,
+    offsetX = 0,
+    offsetY = 0,
+    durationTicks = durationTicks or 8,
+  }
 end
 
 local function rect(x, y, width, height)
@@ -80,26 +87,26 @@ local function manifest()
     visuals = {
       cursor = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/cursor-0.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/cursor-0.g4im") }, direction = "forward", loopFrom = 1, playback = "static" },
         },
       },
       balls = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/ball-0.g4im") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/ball-1.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-0.g4im") }, direction = "forward", loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-1.g4im") }, direction = "forward", loopFrom = 1, playback = "static" },
         },
       },
       buttons = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/button-0.g4im") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/button-1.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-0.g4im") }, direction = "forward", loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-1.g4im") }, direction = "forward", loopFrom = 1, playback = "static" },
         },
       },
       held = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/held-0.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-1.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-2.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-0.g4im", 8, 8) }, direction = "forward", loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-1.g4im", 8, 8) }, direction = "forward", loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-2.g4im", 8, 8) }, direction = "forward", loopFrom = 1, playback = "static" },
         },
       },
       status = {
@@ -115,6 +122,7 @@ local function manifest()
           frameRef("assets/generated/party/feedback-0.g4im", 16, 16, 3),
           frameRef("assets/generated/party/feedback-1.g4im", 16, 16, 2),
         },
+        direction = "forward",
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
@@ -179,11 +187,13 @@ local function manifest()
       leaves = {
         frames = { frameRef("assets/generated/party/leaf-0.g4im", 16, 16, 4) },
         loopFrom = 1,
+        direction = "forward",
         playback = "loop",
       },
       crown = {
         frames = { frameRef("assets/generated/party/crown-0.g4im", 16, 16, 4) },
         loopFrom = 1,
+        direction = "forward",
         playback = "loop",
       },
     },
@@ -327,7 +337,7 @@ end
 
 local function v7manifest()
   local data = v3manifest()
-  data.schema = "g4-party-presentation-v9"
+  data.schema = "g4-party-presentation-v10"
   local commandRaised = textRoleTriple(colorRef(248, 248, 248), colorRef(88, 88, 88), colorRef(0, 0, 0))
   local commandDepressed = textRoleTriple(colorRef(248, 248, 248), colorRef(88, 88, 88), colorRef(40, 40, 40))
   local fieldRaised = textRoleTriple(colorRef(132, 197, 247), colorRef(0, 82, 165), colorRef(0, 0, 0))
@@ -437,11 +447,13 @@ function T.producer_tail_sequences_remain_validated()
   local currentProducer = v7manifest()
   currentProducer.visuals.buttons.sequences[3] = {
     frames = { frameRef("assets/generated/party/button-2.g4im") },
+    direction = "forward",
     loopFrom = 1,
     playback = "static",
   }
   currentProducer.visuals.buttons.sequences[4] = {
     frames = { frameRef("assets/generated/party/button-3.g4im") },
+    direction = "forward",
     loopFrom = 1,
     playback = "static",
   }
@@ -543,14 +555,30 @@ function T.schema_rejects_off_pane_hitboxes_but_permits_negative_crop_offsets()
     PartyAssetSchema.assertManifest(bad)
   end)
   local cropped = v7manifest()
-  cropped.visuals.held.sequences[1].frames[1].offset = { x = -4, y = -2 }
+  cropped.visuals.held.sequences[1].frames[1].offsetX = -4
+  cropped.visuals.held.sequences[1].frames[1].offsetY = -2
   Assert.isTrue(PartyAssetSchema.isValidManifest(cropped), "negative sprite crop offsets stay valid")
 end
 
 function T.modded_animated_visuals_pass_without_a_fixed_frame_count()
   local modded = v7manifest()
   modded.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.g4im", 40, 40, 12)
+  modded.visuals.balls.sequences[1].playback = "once"
   Assert.isTrue(PartyAssetSchema.isValidManifest(modded), "animated visual frame counts and sizes remain flexible")
+end
+
+function T.static_clips_must_be_single_forward_frames()
+  local reversed = v7manifest()
+  reversed.visuals.balls.sequences[1].direction = "reverse"
+  Assert.isFalse(PartyAssetSchema.isValidManifest(reversed), "a static reverse clip fails validation, not rendering")
+  local multiFrame = v7manifest()
+  multiFrame.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.g4im", 40, 40, 12)
+  Assert.isFalse(PartyAssetSchema.isValidManifest(multiFrame), "a multi-frame static clip fails validation")
+  local holed = v7manifest()
+  holed.visuals.balls.sequences[1].playback = "once"
+  holed.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.g4im", 40, 40, 12)
+  holed.visuals.balls.sequences[1].frames[1] = nil
+  Assert.isFalse(PartyAssetSchema.isValidManifest(holed), "a frame list with a hole fails validation")
 end
 
 function T.schema_rejects_source_identities_in_the_runtime_manifest()
@@ -562,7 +590,7 @@ function T.schema_rejects_source_identities_in_the_runtime_manifest()
 end
 
 function T.schema_identity_is_the_current_contract()
-  Assert.equal(PartyAssetSchema.SCHEMA, "g4-party-presentation-v9")
+  Assert.equal(PartyAssetSchema.SCHEMA, "g4-party-presentation-v10")
   Assert.equal(PartyAssetSchema.SCHEMA, DerivedAssetContract.party.schema)
 end
 

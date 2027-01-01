@@ -413,6 +413,76 @@ function MonIconAssetProvider:quadFor(iconKey, frameIndex)
   return quad
 end
 
+---@param keys string[]
+---@return integer count
+local function requireIconKeys(keys)
+  assert(type(keys) == "table", "icon preparation requires a dense icon key array")
+  local seen = 0
+  for key in pairs(keys) do
+    seen = seen + 1
+    assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #keys, "icon preparation keys are dense")
+  end
+  assert(seen == #keys and seen > 0, "icon preparation keys are nonempty and dense")
+  for position = 1, #keys do
+    local iconKey = keys[position]
+    assert(type(iconKey) == "string" and iconKey ~= "", "icon preparation keys are nonempty strings")
+  end
+  return seen
+end
+
+---@param frameIndices integer[]
+---@param expected integer
+local function requireFrameIndices(frameIndices, expected)
+  assert(type(frameIndices) == "table", "icon frame preparation requires a dense frame index array")
+  local seen = 0
+  for key in pairs(frameIndices) do
+    seen = seen + 1
+    assert(
+      type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #frameIndices,
+      "icon frame preparation indices are dense"
+    )
+  end
+  assert(seen == expected and seen > 0, "icon frame preparation indices match the icon keys")
+  for position = 1, #frameIndices do
+    local frameIndex = frameIndices[position]
+    assert(
+      type(frameIndex) == "number" and frameIndex % 1 == 0 and frameIndex >= 1,
+      "icon frame preparation indices are positive integers"
+    )
+  end
+end
+
+-- Warms frame 1 of each key at preparation time so painting never
+-- builds a quad; already-cached quads reuse without constructing
+-- another.
+---@param keys string[] dense icon keys to warm
+---@return integer warmed number of key entries warmed
+function MonIconAssetProvider:prepareIcons(keys)
+  assert(not self._released, "the icon provider is released")
+  local count = requireIconKeys(keys)
+  for _, iconKey in ipairs(keys) do
+    self:quadFor(iconKey, 1)
+  end
+  return count
+end
+
+-- Warms each (key, frame) pair at preparation time so painting never
+-- builds a quad; already-cached quads reuse without constructing
+-- another. The arrays are parallel: entry `i` of `frameIndices` is the
+-- frame warmed for entry `i` of `keys`.
+---@param keys string[] dense icon keys to warm
+---@param frameIndices integer[] dense parallel frame indices, one per key
+---@return integer warmed number of key entries warmed
+function MonIconAssetProvider:prepareIconFrames(keys, frameIndices)
+  assert(not self._released, "the icon provider is released")
+  local count = requireIconKeys(keys)
+  requireFrameIndices(frameIndices, count)
+  for position, iconKey in ipairs(keys) do
+    self:quadFor(iconKey, frameIndices[position])
+  end
+  return count
+end
+
 ---@param iconKey string
 ---@return { width: integer, height: integer }
 function MonIconAssetProvider:dimensions(iconKey)

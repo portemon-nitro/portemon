@@ -156,7 +156,10 @@ handlers so plans admit under executable bindings.
 
 Focus is declared per control (`focusable`, `neighbors`) or as one
 graph in `opts.focus`; controls named by either are focusable by
-default. A target's `hitRect` is the effective touch rectangle
+default. `opts.spatialFocus = true` derives neighbors spatially
+(from rects, via `FocusGraph.spatialCandidate`) for focusable
+controls that declare neither; explicit neighbors and `opts.focus`
+always win, and derivation never wraps. A target's `hitRect` is the effective touch rectangle
 (source ∩ effective hit clip), present exactly when `touchable` is true;
 focus-only targets stay queryable with no hit rect. `targets` and
 `hitTest` read the same resolved records, so admission never disagrees
@@ -228,7 +231,11 @@ input is ignored.
   `MenuGesture`; owners that support only release activation assert
   the down outcome is nil, so a policy change fails loudly
   instead of being silently discarded.
-- Focus: `focusChange(direction)` retains the focused id across plans
+- Focus: `focusByIndex(ids, index)`, `focusIndex(ids)`, and
+  `moveFocusCursor(direction, ids)` bind a domain-owned cursor (a
+dense id list plus an index) to the interaction focus without
+  string-parsing target ids; `moveFocusCursor` seeds the first id
+  when no focus is published yet. `focusChange(direction)` retains the focused id across plans
   over the published graph (`FocusGraph.move`) and reports
   `{ previousId, id, direction, moved }` — the caller supplies its
   source cue exactly when `moved` is true. `moveFocus` returns just
@@ -281,6 +288,14 @@ the previous host/menu pair, markers, capture, and feedback intact for
 a retry before the next input. `publish(nil)` is scope retirement at
 close/dispose only, never a missing-layout fallback: a live screen
 whose candidate lacks its required token rejects instead.
+`MenuSession` composes this whole sequence: give it the presentation
+and interaction plus `tokenOf`/`stageKinds`/`focusId` resolvers, then
+`publish(measurement, status, { memoKey = ... })` (or
+`publishWithAssets` for a ready lease bundle, adopting assets first
+and retiring last). A memo-key hit returns the remembered plan
+without re-resolving the host but re-syncs the menu token and focus
+when they drifted (for example across a child excursion); the caller
+guarantees status and measurement coherence under the key.
 
 ## Animated composition: rest plan plus sampled paint
 

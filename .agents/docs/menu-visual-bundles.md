@@ -156,13 +156,28 @@ Normalization never changes sampling: `static` becomes a validated
 one-frame `once`, `loop`/`once` stay forward, and each `playMode`
 maps onto the canonical direction/playback pair. Ambiguous or
 unsupported combinations fail loudly with the context: mixing
-`playback` with `playMode` (or their loop spellings), half an
-`offsetX`/`offsetY` pair or both offset spellings at once, more than
-one duration spelling on a frame, a multi-frame `static`, a
-disagreeing `totalTicks`, `hideAtFrame`, a canonical `direction`
-field, unknown fields, and frames that name their visual indirectly
-(such as Summary's visual-name lookup, which needs its family's
-resolver and is not a manifest visual record).
+`playback` with `playMode` (or their loop spellings), mixing a
+canonical `direction` field with `playMode`, a reverse `static`,
+half an `offsetX`/`offsetY` pair or both offset spellings at once,
+more than one duration spelling on a frame, a multi-frame `static`,
+a disagreeing `totalTicks`, `hideAtFrame`, unknown fields, and
+frames that name their visual indirectly (such as Summary's
+visual-name lookup, which needs its family's resolver and is not a
+manifest visual record). The Easy Chat and Party producers now emit
+the canonical shape (flat offsets, `durationTicks`, `direction` +
+`playback` + one-based `loopFrom`); the reader accepts that
+canonical `direction` beside `playback` as well as the legacy
+spellings still present in older caches. `clipDeclaration(record,
+context, opts)` and `manifestClip(record, context, opts)` accept an
+optional `{ elapsedScale = n }` option (or an `elapsedScale` record
+field; both present must agree): sampling then treats the caller's
+tick as elapsed source frames and multiplies by the scale, so a
+consumer never restates a per-clip tick rate at the sample site.
+Prepared leaves and clip frames accept draw options
+(`rotation`, `scaleX`/`scaleY`, `flipX`/`flipY`, `centerX`/`centerY`,
+and a `tint` color) as an optional last argument to `draw` /
+`drawPrepared`; integer anchors and the graphics-identity check are
+unchanged.
 
 For standard `MenuSurface`/`MenuPainter` surfaces, omit the `image`
 adapter and put prepared leaves (or clip frames) in
@@ -182,6 +197,30 @@ directly, as Berry Pots does.
 - Text, fonts, windows, item icons, and other non-bundle collaborators
   keep their existing owners and preparation paths; the bundle owns
   only menu images, quads, and clip playback.
+
+## Lease and session owners
+
+`libs/hgss/src/ui/MenuLease.lua` generalizes the per-open lease
+(Berry Pots is the migrated example): one bundle scope plus one
+`PreparedMenuText` owner, a lazy manifest, an optional semantic
+demand gate and renderer builder, bound once at acquire, and hooks
+for selection, declarative text specs, and the assets record. The
+lease alone prepares text through its owner (synchronously, never
+budgeted) and stamps its exact visual/text products onto the
+committed record; the assets builder's context carries no
+projection, because it runs only when a product changed. Equivalent
+re-preparation reuses the committed assets record itself; hook
+failures publish a failed outcome with the staged candidate
+discarded. `libs/ui/src/MenuSession.lua` composes the host
+(`ApplicationPresentation`) and menu (`MenuInteraction`) sides so a
+screen publishes the pair — with assets, via `publishWithAssets` — in
+one call; its optional memo key reuses a published plan untouched
+while re-preparing (and only then adopting) the menu resync when
+the token, stage scope, or focus drifted (for example across a
+child excursion). `publishWithAssets` requires the status to carry
+the outcome's exact assets, prepares every fallible adoption before
+any side adopts, exposes the new snapshot through `onPublish`, and
+retires the previous bundle last.
 
 ## Reference
 

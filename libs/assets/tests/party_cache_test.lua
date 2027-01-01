@@ -15,7 +15,7 @@ local function imageRef(path, width, height)
 end
 
 local function frameRef(path, width, height, durationTicks)
-  return { image = path, width = width, height = height, durationTicks = durationTicks }
+  return { image = path, width = width, height = height, offsetX = 0, offsetY = 0, durationTicks = durationTicks }
 end
 
 local function rect(x, y, width, height)
@@ -114,7 +114,7 @@ local function manifest()
     return { image = path, width = width, height = height }
   end
   return {
-    schema = "g4-party-presentation-v9",
+    schema = "g4-party-presentation-v10",
     panes = {
       main = { width = 256, height = 192 },
       sub = { width = 256, height = 192 },
@@ -151,7 +151,8 @@ local function manifest()
       cursor = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/cursor-0.g4im", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/cursor-0.g4im", width = 32, height = 32, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
@@ -160,12 +161,14 @@ local function manifest()
       balls = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/ball-0.g4im", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-0.g4im", width = 32, height = 32, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/ball-1.g4im", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-1.g4im", width = 32, height = 32, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
@@ -174,12 +177,14 @@ local function manifest()
       buttons = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/button-0.g4im", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-0.g4im", width = 32, height = 32, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/button-1.g4im", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-1.g4im", width = 32, height = 32, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
@@ -188,17 +193,20 @@ local function manifest()
       held = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/held-0.g4im", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-0.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-1.g4im", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-1.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-2.g4im", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-2.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, durationTicks = 8 } },
+            direction = "forward",
             loopFrom = 1,
             playback = "static",
           },
@@ -214,9 +222,10 @@ local function manifest()
       },
       feedback = {
         frames = {
-          { image = "assets/generated/party/feedback-0.g4im", width = 16, height = 16, durationTicks = 3 },
-          { image = "assets/generated/party/feedback-1.g4im", width = 16, height = 16, durationTicks = 2 },
+          { image = "assets/generated/party/feedback-0.g4im", width = 16, height = 16, offsetX = 0, offsetY = 0, durationTicks = 3 },
+          { image = "assets/generated/party/feedback-1.g4im", width = 16, height = 16, offsetX = 0, offsetY = 0, durationTicks = 2 },
         },
+        direction = "forward",
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
@@ -304,11 +313,13 @@ local function manifest()
       paletteBank = 1,
       leaves = {
         frames = { frameRef("assets/generated/party/leaf-0.g4im", 16, 16, 4) },
+        direction = "forward",
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
         frames = { frameRef("assets/generated/party/crown-0.g4im", 16, 16, 4) },
+        direction = "forward",
         loopFrom = 1,
         playback = "loop",
       },
@@ -341,7 +352,7 @@ end
 -- Values are synthetic; only readiness participation is under test.
 local function v7manifest()
   local data = manifest()
-  data.schema = "g4-party-presentation-v9"
+  data.schema = "g4-party-presentation-v10"
   local sequences = {}
   for sequenceNo = 1, 6 do
     sequences[sequenceNo] =
@@ -453,7 +464,7 @@ function T.complete_v7_family_is_ready()
   writeReadyV6(cache)
   Assert.isTrue(PartyCache.isReady(cache), "the complete v7 family reads as ready")
   local loaded = PartyCache.loadManifest(cache)
-  Assert.equal(loaded.schema, "g4-party-presentation-v9")
+  Assert.equal(loaded.schema, "g4-party-presentation-v10")
 end
 
 function T.context_frame_paths_are_referenced_exactly_once()

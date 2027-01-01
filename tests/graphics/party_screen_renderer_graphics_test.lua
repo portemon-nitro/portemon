@@ -86,7 +86,7 @@ end
 local function manifestFor(versionId)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PartyCache.loadManifest(cacheFs)
-  Assert.equal(manifest.schema, "g4-party-presentation-v9", versionId .. " renders the current party manifest")
+  Assert.equal(manifest.schema, "g4-party-presentation-v10", versionId .. " renders the current party manifest")
   return cacheFs, manifest
 end
 
@@ -404,8 +404,8 @@ function T.focus_uses_selected_panel_chrome(scope)
       cursorPixels,
       0,
       0,
-      cursorAnchor.left + (focusCursor.offset and focusCursor.offset.x or 0),
-      cursorAnchor.top + (focusCursor.offset and focusCursor.offset.y or 0),
+      cursorAnchor.left + (focusCursor.offsetX or (focusCursor.offset and focusCursor.offset.x) or 0),
+      cursorAnchor.top + (focusCursor.offsetY or (focusCursor.offset and focusCursor.offset.y) or 0),
       focusCursor.width,
       focusCursor.height
     )
@@ -418,8 +418,8 @@ function T.focus_uses_selected_panel_chrome(scope)
       ballPixels,
       0,
       0,
-      ballAnchor.x + (ballFrame.offset and ballFrame.offset.x or 0),
-      ballAnchor.y + (ballFrame.offset and ballFrame.offset.y or 0),
+      ballAnchor.x + (ballFrame.offsetX or (ballFrame.offset and ballFrame.offset.x) or 0),
+      ballAnchor.y + (ballFrame.offsetY or (ballFrame.offset and ballFrame.offset.y) or 0),
       ballFrame.width,
       ballFrame.height
     )
@@ -443,8 +443,8 @@ function T.cancel_focus_uses_the_generated_button_without_a_slot_cursor(scope)
     local frame = assert(buttonSequence.frames[1], versionId .. " carries the focused Cancel frame")
     local button = visualPixels(scope, cacheFs, frame)
     local anchor = manifest.controls.cancel.anchor
-    local drawX = anchor.x + (frame.offset and frame.offset.x or 0)
-    local drawY = anchor.y + (frame.offset and frame.offset.y or 0)
+    local drawX = anchor.x + (frame.offsetX or (frame.offset and frame.offset.x) or 0)
+    local drawY = anchor.y + (frame.offsetY or (frame.offset and frame.offset.y) or 0)
     local drawW = math.min(frame.width, 256 - drawX)
     local drawH = math.min(frame.height, 192 - drawY)
     -- The generated Cancel label owns its text band over the button, so
@@ -534,8 +534,8 @@ function T.mail_and_capsule_draw_at_generated_indicator_anchors(scope)
       mailSource,
       0,
       0,
-      mailAnchor.x + (mailFrame.offset and mailFrame.offset.x or 0),
-      mailAnchor.y + (mailFrame.offset and mailFrame.offset.y or 0),
+      mailAnchor.x + (mailFrame.offsetX or (mailFrame.offset and mailFrame.offset.x) or 0),
+      mailAnchor.y + (mailFrame.offsetY or (mailFrame.offset and mailFrame.offset.y) or 0),
       mailFrame.width,
       mailFrame.height
     )
@@ -554,8 +554,8 @@ function T.mail_and_capsule_draw_at_generated_indicator_anchors(scope)
       capsuleSource,
       0,
       0,
-      capsuleAnchor.x + (capsuleFrame.offset and capsuleFrame.offset.x or 0),
-      capsuleAnchor.y + (capsuleFrame.offset and capsuleFrame.offset.y or 0),
+      capsuleAnchor.x + (capsuleFrame.offsetX or (capsuleFrame.offset and capsuleFrame.offset.x) or 0),
+      capsuleAnchor.y + (capsuleFrame.offsetY or (capsuleFrame.offset and capsuleFrame.offset.y) or 0),
       capsuleFrame.width,
       capsuleFrame.height
     )

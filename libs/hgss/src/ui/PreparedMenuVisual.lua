@@ -20,6 +20,16 @@ local ImageSampling = require("libs.nds.src.love.ImageSampling")
 ---@field lease table<string, unknown> borrowed prepared lease for visual.image
 ---@field quad love.Quad? caller-owned atlas viewport, present exactly for region visuals
 
+---@class PreparedMenuVisualDrawOptions
+---@field rotation number? draw rotation in radians
+---@field scaleX number? horizontal scale before flip mirroring
+---@field scaleY number? vertical scale before flip mirroring
+---@field flipX boolean? mirror horizontally through a negative scale
+---@field flipY boolean? mirror vertically through a negative scale
+---@field centerX number? draw origin offset x forwarded to the host draw
+---@field centerY number? draw origin offset y forwarded to the host draw
+---@field tint { [integer]: number, r: number?, g: number?, b: number?, a: number? }? tint as positional {r, g, b, a} or named fields; alpha defaults to 1
+
 local PreparedMenuVisual = {}
 
 ---@param lease table<string, unknown>
@@ -128,10 +138,132 @@ function PreparedMenuVisual.prepare(images, visual, quad)
   return { visual = visual, lease = lease, quad = quad }
 end
 
+local DRAW_OPTION_KEYS = {
+  rotation = true,
+  scaleX = true,
+  scaleY = true,
+  flipX = true,
+  flipY = true,
+  centerX = true,
+  centerY = true,
+  tint = true,
+}
+
+---@param value unknown
+---@param what string
+---@return number
+local function requireFiniteNumber(value, what)
+  assert(
+    type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge,
+    what .. " must be a finite number"
+  )
+  return value --[[@as number]]
+end
+
+---@param value number?
+---@param key string
+---@return number?
+local function optionalFinite(value, key)
+  if value == nil then
+    return nil
+  end
+  return requireFiniteNumber(value, "a prepared draw option " .. key)
+end
+
+---@param tint { [integer]: number, r: number?, g: number?, b: number?, a: number? }
+---@return number r
+---@return number g
+---@return number b
+---@return number a
+local function tintComponents(tint)
+  assert(type(tint) == "table", "a prepared draw tint must be a color record")
+  local fields = tint --[[@as table<string|integer, unknown>]]
+  local hasNamed = fields.r ~= nil or fields.g ~= nil or fields.b ~= nil or fields.a ~= nil
+  local hasPositional = fields[1] ~= nil or fields[2] ~= nil or fields[3] ~= nil or fields[4] ~= nil
+  assert(not (hasNamed and hasPositional), "a prepared draw tint mixes positional and named color fields")
+  local r, g, b, a
+  if hasNamed then
+    for key in pairs(fields) do
+      assert(
+        key == "r" or key == "g" or key == "b" or key == "a",
+        "a prepared draw tint carries no unknown field " .. tostring(key)
+      )
+    end
+    r, g, b, a = fields.r, fields.g, fields.b, fields.a
+  else
+    for key in pairs(fields) do
+      assert(
+        key == 1 or key == 2 or key == 3 or key == 4,
+        "a prepared draw tint carries no unknown field " .. tostring(key)
+      )
+    end
+    r, g, b, a = fields[1], fields[2], fields[3], fields[4]
+  end
+  assert(r ~= nil and g ~= nil and b ~= nil, "a prepared draw tint requires r, g, and b components")
+  return requireFiniteNumber(r, "a prepared draw tint component"),
+    requireFiniteNumber(g, "a prepared draw tint component"),
+    requireFiniteNumber(b, "a prepared draw tint component"),
+    a == nil and 1 or requireFiniteNumber(a, "a prepared draw tint component")
+end
+
+-- Resolves validated draw options to the placement arguments forwarded
+-- after the anchor: rotation, scaled axes (negated by a flip), and the
+-- center origin. A flip boolean is strict; a present tint resolves to
+-- its four finite components.
+---@param opts PreparedMenuVisualDrawOptions?
+---@return number? rotation
+---@return number? sx
+---@return number? sy
+---@return number? ox
+---@return number? oy
+---@return number? tintR
+---@return number? tintG
+---@return number? tintB
+---@return number? tintA
+local function resolvedDrawOptions(opts)
+  if opts == nil then
+    return nil, nil, nil, nil, nil, nil, nil, nil, nil
+  end
+  assert(type(opts) == "table", "prepared drawing options must be a record")
+  local fields = opts --[[@as table<string, unknown>]]
+  for key in pairs(fields) do
+    assert(DRAW_OPTION_KEYS[key] == true, "prepared drawing options carry no unknown field " .. tostring(key))
+  end
+  if fields.flipX ~= nil then
+    assert(type(fields.flipX) == "boolean", "a prepared draw flipX must be a boolean")
+  end
+  if fields.flipY ~= nil then
+    assert(type(fields.flipY) == "boolean", "a prepared draw flipY must be a boolean")
+  end
+  local sx = optionalFinite(opts.scaleX, "scaleX") or 1
+  local sy = optionalFinite(opts.scaleY, "scaleY") or 1
+  if fields.flipX == true then
+    sx = -sx
+  end
+  if fields.flipY == true then
+    sy = -sy
+  end
+  local tintR, tintG, tintB, tintA
+  if fields.tint ~= nil then
+    tintR, tintG, tintB, tintA =
+      tintComponents(fields.tint --[[@as { [integer]: number, r: number?, g: number?, b: number?, a: number? }]])
+  end
+  return optionalFinite(opts.rotation, "rotation") or 0,
+    sx,
+    sy,
+    optionalFinite(opts.centerX, "centerX") or 0,
+    optionalFinite(opts.centerY, "centerY") or 0,
+    tintR,
+    tintG,
+    tintB,
+    tintA
+end
+
 ---@param graphics love.graphics host graphics namespace
 ---@param prepared PreparedMenuVisualRecord record built by prepare
 ---@param anchor { x: number, y: number } caller anchor the signed offsets apply to
-function PreparedMenuVisual.drawPrepared(graphics, prepared, anchor)
+---@param opts PreparedMenuVisualDrawOptions? optional placement and tint applied for this one draw
+function PreparedMenuVisual.drawPrepared(graphics, prepared, anchor, opts)
   assert(type(graphics) == "table", "prepared drawing requires its graphics namespace")
   assert(
     type(prepared) == "table" and type(prepared.visual) == "table" and type(prepared.lease) == "table",
@@ -141,14 +273,51 @@ function PreparedMenuVisual.drawPrepared(graphics, prepared, anchor)
     type(anchor) == "table" and type(anchor.x) == "number" and type(anchor.y) == "number",
     "prepared drawing requires its anchor"
   )
+  local rotation, sx, sy, ox, oy, tintR, tintG, tintB, tintA =
+    resolvedDrawOptions(opts --[[@as PreparedMenuVisualDrawOptions?]])
   local visual = prepared.visual --[[@as MenuVisualRecord]]
-  ImageSampling.draw(
-    graphics,
-    prepared.lease --[[@as ImageSamplingHandle]],
-    prepared.quad,
-    anchor.x + visual.offsetX,
-    anchor.y + visual.offsetY
+  local x = anchor.x + visual.offsetX
+  local y = anchor.y + visual.offsetY
+  local lease = prepared.lease --[[@as ImageSamplingHandle]]
+  if tintR == nil then
+    if opts == nil then
+      ImageSampling.draw(graphics, lease, prepared.quad, x, y)
+    else
+      ImageSampling.draw(graphics, lease, prepared.quad, x, y, rotation, sx, sy, ox, oy)
+    end
+    return
+  end
+  -- A tint spans exactly this draw: capture the caller's color where the
+  -- host exposes it, restore it afterwards even when the draw fails
+  -- (the draw error still propagates). Hosts without getColor fall back
+  -- to restoring opaque white (1, 1, 1, 1).
+  assert(type(graphics.setColor) == "function", "a tinted prepared draw requires the host setColor")
+  ---@type number?
+  local previousR
+  ---@type number?
+  local previousG
+  ---@type number?
+  local previousB
+  ---@type number?
+  local previousA
+  if type(graphics.getColor) == "function" then
+    previousR, previousG, previousB, previousA = graphics.getColor()
+  end
+  graphics.setColor(
+    assert(tintR, "a prepared draw tint carries its red component"),
+    assert(tintG, "a prepared draw tint carries its green component"),
+    assert(tintB, "a prepared draw tint carries its blue component"),
+    assert(tintA, "a prepared draw tint carries its alpha component")
   )
+  local ok, failure = pcall(ImageSampling.draw, graphics, lease, prepared.quad, x, y, rotation, sx, sy, ox, oy)
+  local restoreOk, restoreFailure =
+    pcall(graphics.setColor, previousR or 1, previousG or 1, previousB or 1, previousA or 1)
+  if not ok then
+    error(failure, 0)
+  end
+  if not restoreOk then
+    error(restoreFailure, 0)
+  end
 end
 
 return PreparedMenuVisual

@@ -9,6 +9,7 @@ local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuListMenu = require("libs.hgss.src.ui.MenuListMenu")
 local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
 
 ---@class BerryPotsSurface
@@ -51,10 +52,16 @@ end
 
 ---@param rows integer 2 or 3
 ---@param row integer zero-based row
----@return table<string, integer> rect
+---@return MenuSurface.Rect rect
 function BerryPotsSurface.rowRect(rows, row)
-  local outerY = BerryPotsSurface.listOuterY(rows)
-  return { x = 128, y = outerY + 8 + 24 * row, width = 112, height = 16 }
+  -- The shared list geometry is the one source: controls, paint,
+  -- and this accessor all derive from MenuListMenu.rowRects.
+  return MenuListMenu.rowRects({
+    x = 128,
+    topY = BerryPotsSurface.listOuterY(rows),
+    width = 112,
+    rowCount = row + 1,
+  })[row + 1]
 end
 
 -- Renderer anchors shared with the hit geometry above: pot sprites
@@ -69,7 +76,6 @@ local CAN_Y = 56
 local CLOSE_ANCHOR_X = BerryPotsSurface.CLOSE_RECT.x + BerryPotsSurface.CLOSE_RECT.width / 2
 local CLOSE_ANCHOR_Y = BerryPotsSurface.CLOSE_RECT.y + BerryPotsSurface.CLOSE_RECT.height / 2
 local LIST_LEFT_X = 120
-local LIST_RIGHT_X = 240
 
 ---@param index integer zero-based pot index
 ---@return integer anchor x
@@ -152,25 +158,26 @@ function BerryPotsSurface.buildSurface(view, commands)
     end
   end
   if stage.controls == "rows" then
-    local rows = assert(view.contextRows, "context surfaces read their rows")
-    local count = #rows
-    for index, _ in ipairs(rows) do
-      local row = index - 1
-      local rect = BerryPotsSurface.rowRect(count, row)
-      controls[#controls + 1] = MenuSurface.control({
-        id = "row" .. row,
-        layer = LAYER,
-        gesture = "activateOnDown",
-        focusable = true,
-        neighbors = {
-          up = { "row" .. ((row + count - 1) % count) },
-          down = { "row" .. ((row + 1) % count) },
-        },
-        rect = rect,
-        hitRect = rect,
-        action = { kind = "row", index = row },
-        children = MenuSurface.list({}),
-      })
+    local roles = assert(view.contextRows, "context surfaces read their rows") --[[@as string[] ]]
+    local count = #roles
+    local rects = MenuListMenu.rowRects({
+      x = 128,
+      topY = BerryPotsSurface.listOuterY(count),
+      width = 112,
+      rowCount = count,
+    })
+    -- Row commands carry exactly kind+index, so the shared helper's
+    -- role annotation stays out of this surface's actions.
+    local rowControls = MenuListMenu.controls({
+      layer = LAYER,
+      rects = rects,
+      roles = roles,
+      actionKind = "row",
+      idPrefix = "row",
+      includeRole = false,
+    })
+    for _, control in ipairs(rowControls) do
+      controls[#controls + 1] = control
     end
   elseif stage.controls == "pots" then
     addPotControls()
@@ -215,21 +222,6 @@ local function pairPlan(geometry, inputKey, view, commands)
   }
 end
 
----@param context table<string, unknown>
----@param horizontal boolean
----@param inputKey string
----@param view table<string, unknown> committed screen status
----@param commands table<string, unknown> the screen's one executable command binding
----@return table<string, unknown>
-local function fractionalPair(context, horizontal, inputKey, view, commands)
-  local geometry =
-    ApplicationLayout.fractionalPair(context, BerryPotsSurface.SUB_NATIVE, BerryPotsSurface.MAIN_NATIVE, horizontal)
-  if geometry == nil then
-    return inactivePlan(inputKey)
-  end
-  return pairPlan(geometry, inputKey, view, commands)
-end
-
 ---@param view table<string, unknown> committed screen status
 ---@return string input key
 local function inputKeyFor(view)
@@ -244,31 +236,18 @@ end
 function BerryPotsSurface.defaults(commands)
   assert(type(commands) == "table", "the pot interface binds its command set")
 
-  local function dualDisplay(context, view)
-    local geometry = ApplicationLayout.nativeDual(context, BerryPotsSurface.SUB_NATIVE, BerryPotsSurface.MAIN_NATIVE)
-    if geometry == nil or geometry.placements == nil or geometry.placements[BerryPotsSurface.MAIN_NATIVE.id] == nil then
+  ---@param _ table<string, unknown>
+  ---@param geometry table<string, unknown>?
+  ---@param view table<string, unknown> committed screen status
+  ---@return table<string, unknown>
+  local function buildPlan(_, geometry, view)
+    if geometry == nil then
       return inactivePlan(inputKeyFor(view))
     end
     return pairPlan(geometry, inputKeyFor(view), view, commands)
   end
 
-  local function wide(context, view)
-    local geometry = ApplicationLayout.sideBySide(context, BerryPotsSurface.SUB_NATIVE, BerryPotsSurface.MAIN_NATIVE)
-    if geometry == nil or geometry.placements == nil or geometry.placements[BerryPotsSurface.MAIN_NATIVE.id] == nil then
-      return fractionalPair(context, true, inputKeyFor(view), view, commands)
-    end
-    return pairPlan(geometry, inputKeyFor(view), view, commands)
-  end
-
-  local function tall(context, view)
-    local geometry = ApplicationLayout.stacked(context, BerryPotsSurface.SUB_NATIVE, BerryPotsSurface.MAIN_NATIVE)
-    if geometry == nil or geometry.placements == nil or geometry.placements[BerryPotsSurface.MAIN_NATIVE.id] == nil then
-      return fractionalPair(context, false, inputKeyFor(view), view, commands)
-    end
-    return pairPlan(geometry, inputKeyFor(view), view, commands)
-  end
-
-  return { dualDisplay = dualDisplay, nativeLike = tall, wide = wide, tall = tall }
+  return ApplicationLayout.pairDefaults(BerryPotsSurface.SUB_NATIVE, BerryPotsSurface.MAIN_NATIVE, buildPlan)
 end
 
 -- Draws the committed whole bundle through the identical placements
@@ -378,17 +357,6 @@ local function newRenderer(opts)
 end
 
 ---@param self BerryPotsSurface.Renderer
----@param graphics love.graphics
----@param tiles table<string, unknown> prepared list tiles in source order
----@param tileIndex integer one-based list tile index
----@param x number tile origin x on the pane
----@param y number tile origin y on the pane
-function Renderer:_drawTile(graphics, tiles, tileIndex, x, y)
-  local tile = assert(tiles[tileIndex], "list tile " .. tostring(tileIndex) .. " is selected")
-  tile:draw(graphics, x, y)
-end
-
----@param self BerryPotsSurface.Renderer
 ---@param lines table<string, unknown>[] prepared positioned lines
 ---@param text table<string, unknown> borrowed font renderer
 ---@param palette table<string, unknown> palette triple
@@ -400,9 +368,8 @@ function Renderer:_drawLines(lines, text, palette, originX, originY)
   end
 end
 
--- Draws the source list menu: top/separator/bottom three-tile groups
--- with the focused row's highlight (+12) and the separator below it
--- (+18), row fills and centered Font4 labels in the normal ink. The
+-- Draws the source list menu through the shared list frame: row
+-- fills and centered Font4 labels paint in the normal ink, and the
 -- chosen row alone takes the selected ink pair while its feedback
 -- blink shows it, swapping every two ticks.
 ---@param self BerryPotsSurface.Renderer
@@ -412,63 +379,37 @@ end
 ---@param texts table<string, unknown> prepared text view
 function Renderer:_drawListMenu(graphics, view, visuals, texts)
   local tiles = assert(visuals.listMenu and visuals.listMenu.tiles, "list tiles are selected")
-  local rows = assert(view.contextRows, "the menu stands over its rows")
+  --[[@as MenuListMenu.TileLeaf[] ]]
+  local rows = assert(view.contextRows, "the menu stands over its rows") --[[@as string[] ]]
   local count = #rows
   if count == 0 then
     return
   end
-  local focused = view.focusedRow or 0
+  local focused = (view.focusedRow or 0) --[[@as integer]]
   local feedbackTicks = view.feedbackTicks or 0
   local blinking = view.phase == "contextFeedback"
   local chosenSelected = blinking and math.floor(feedbackTicks / 2) % 2 == 0
   local outerY = BerryPotsSurface.listOuterY(count)
-  local function focusedAt(row)
-    return row == focused
-  end
-  local function selectedAt(row)
-    return focusedAt(row) and chosenSelected
-  end
-  local function border(base, at, highlighted)
-    local tileBase = base + (highlighted and 12 or 0)
-    self:_drawTile(graphics, tiles, tileBase + 1, LIST_LEFT_X, outerY + at)
-    for column = 1, 14 do
-      self:_drawTile(graphics, tiles, tileBase + 2, LIST_LEFT_X + 8 * column, outerY + at)
-    end
-    self:_drawTile(graphics, tiles, tileBase + 3, LIST_RIGHT_X, outerY + at)
-  end
-  border(0, 0, focusedAt(0))
-  for row = 0, count - 1 do
-    local rect = BerryPotsSurface.rowRect(count, row)
-    local rectY = rect.y
-    local palette = selectedAt(row) and self._listSelectedPalette or self._listNormalPalette
-    graphics.setColor(palette.background.r / 255, palette.background.g / 255, palette.background.b / 255, 1)
-    graphics.rectangle("fill", rect.x, rectY, rect.width, rect.height)
-    graphics.setColor(1, 1, 1, 1)
-    local sideBase = 3 + (focusedAt(row) and 12 or 0)
-    for step = 0, 1 do
-      self:_drawTile(graphics, tiles, sideBase + 1, LIST_LEFT_X, rectY + 8 * step)
-      self:_drawTile(graphics, tiles, sideBase + 3, LIST_RIGHT_X, rectY + 8 * step)
-    end
-    local role = rows[row + 1]
+  local function drawListLabel(labelGraphics, rowIndex, rect, state)
+    local palette = state.selected and self._listSelectedPalette or self._listNormalPalette
+    labelGraphics.setColor(palette.background.r / 255, palette.background.g / 255, palette.background.b / 255, 1)
+    labelGraphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+    labelGraphics.setColor(1, 1, 1, 1)
+    local role = rows[rowIndex + 1]
     local lines =
       assert(texts:get(BerryPotsTextContract.ROW_BUCKET, role), "menu rows publish their labels: " .. tostring(role))
-    self:_drawLines(lines, self._text4, palette, rect.x, rectY)
-    if row < count - 1 then
-      local separatorBase = 6
-      if focusedAt(row) then
-        separatorBase = separatorBase + 12
-      elseif focusedAt(row + 1) then
-        separatorBase = separatorBase + 18
-      end
-      local separatorY = outerY + 24 + 24 * row
-      self:_drawTile(graphics, tiles, separatorBase + 1, LIST_LEFT_X, separatorY)
-      for column = 1, 14 do
-        self:_drawTile(graphics, tiles, separatorBase + 2, rect.x + 8 * (column - 1), separatorY)
-      end
-      self:_drawTile(graphics, tiles, separatorBase + 3, LIST_RIGHT_X, separatorY)
-    end
+    self:_drawLines(lines, self._text4, palette, rect.x, rect.y)
   end
-  border(9, 24 * count, focusedAt(count - 1))
+  MenuListMenu.draw(graphics, {
+    tiles = tiles,
+    x = LIST_LEFT_X,
+    topY = outerY,
+    widthTiles = 14,
+    rowCount = count,
+    focused = focused,
+    blinkSelected = chosenSelected,
+    drawLabel = drawListLabel,
+  })
 end
 
 ---@param self BerryPotsSurface.Renderer
@@ -525,7 +466,7 @@ function Renderer:drawPair(graphics, status, plan)
         local closeClip = view.closePressed and common.cancelPressed or common.cancel
         local closeTicks = view.closePressed and (view.closeElapsed or 0) or elapsed
         assert(closeClip ~= nil, "close clips publish")
-        closeClip:sample(closeTicks * 2):draw(graphics, CLOSE_ANCHOR_X, CLOSE_ANCHOR_Y)
+        closeClip:sample(closeTicks):draw(graphics, CLOSE_ANCHOR_X, CLOSE_ANCHOR_Y)
         local soilClip = assert(common.soil, "soil clips publish")
         for index = 0, 3 do
           local pot = pots[index + 1]
@@ -540,7 +481,7 @@ function Renderer:drawPair(graphics, status, plan)
             seed:frame(soilFrame(pot, "seed")):draw(graphics, BerryPotsSurface.potAnchorX(index), PLANT_Y)
           elseif stage == 2 then
             local sprout = assert(common.sprout, "sprout clips publish")
-            sprout:sample((pot.clipElapsed or 0) * 2):draw(graphics, BerryPotsSurface.potAnchorX(index), PLANT_Y)
+            sprout:sample(pot.clipElapsed or 0):draw(graphics, BerryPotsSurface.potAnchorX(index), PLANT_Y)
           elseif stage >= 3 then
             local stageRole = stage == 3 and "growing" or stage == 4 and "bloom" or stage == 5 and "ripe" or nil
             assert(stageRole ~= nil, "plant stage is invalid: " .. tostring(stage))
@@ -550,27 +491,27 @@ function Renderer:drawPair(graphics, status, plan)
               "missing prepared plant: " .. tostring(pot.berryKey) .. " stage " .. stageRole
             )
             local clip = assert(plant[stageRole], "missing prepared plant stage: " .. stageRole)
-            clip:sample((pot.clipElapsed or 0) * 2):draw(graphics, BerryPotsSurface.potAnchorX(index), PLANT_Y)
+            clip:sample(pot.clipElapsed or 0):draw(graphics, BerryPotsSurface.potAnchorX(index), PLANT_Y)
           end
         end
         for index = 0, 3 do
           local effect = effects[index]
           if effect ~= nil then
             local growthEffect = assert(common.growthEffect, "growth effect clips publish")
-            growthEffect:sample((effect.age or 0) * 2):draw(graphics, BerryPotsSurface.potAnchorX(index), EFFECT_Y)
+            growthEffect:sample(effect.age or 0):draw(graphics, BerryPotsSurface.potAnchorX(index), EFFECT_Y)
           end
         end
         local can = view.can
         if can ~= nil and can.visible ~= false then
           local clip = can.mode == "pour" and common.canPour or common.canRest
           assert(clip ~= nil, "can clips publish")
-          clip:sample((can.elapsed or 0) * 2):draw(graphics, can.x or 31, CAN_Y)
+          clip:sample(can.elapsed or 0):draw(graphics, can.x or 31, CAN_Y)
         end
         if view.cursorVisible ~= false then
           local selected = view.selectedIndex or 0
           local clip = view.cursorTall and common.cursorTall or common.cursorShort
           assert(clip ~= nil, "cursor clips publish")
-          clip:sample((view.cursorElapsed or 0) * 2):draw(graphics, BerryPotsSurface.potAnchorX(selected), PLANT_Y)
+          clip:sample(view.cursorElapsed or 0):draw(graphics, BerryPotsSurface.potAnchorX(selected), PLANT_Y)
         end
         local icons = self._itemIcons
         if icons ~= nil then
@@ -582,7 +523,7 @@ function Renderer:drawPair(graphics, status, plan)
               local size = icons:dimensions(flight.berryKey)
               graphics.draw(
                 icons:image(),
-                icons:quadFor(flight.berryKey),
+                icons:preparedQuad(flight.berryKey),
                 flight.x - size.width / 2,
                 flight.y - size.height / 2
               )

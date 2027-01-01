@@ -184,6 +184,48 @@ function ItemIconAssetProvider:quadFor(iconKey)
   return quad
 end
 
+---@param keys string[]
+---@return integer count
+local function requireIconKeys(keys)
+  assert(type(keys) == "table", "icon preparation requires a dense icon key array")
+  local seen = 0
+  for key in pairs(keys) do
+    seen = seen + 1
+    assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #keys, "icon preparation keys are dense")
+  end
+  assert(seen == #keys and seen > 0, "icon preparation keys are nonempty and dense")
+  for position = 1, #keys do
+    local iconKey = keys[position]
+    assert(type(iconKey) == "string" and iconKey ~= "", "icon preparation keys are nonempty strings")
+  end
+  return seen
+end
+
+-- The already-prepared quad for a key: drawing reads only quads
+-- `prepareIcons` warmed, so paint can never allocate one. An
+-- unprepared key fails loudly at the draw boundary instead.
+---@param iconKey string
+---@return love.Quad quad
+function ItemIconAssetProvider:preparedQuad(iconKey)
+  assert(not self._released, "the icon provider is released")
+  local quad = self._quads[iconKey]
+  assert(quad ~= nil, "icon quad for " .. tostring(iconKey) .. " was not prepared")
+  return quad
+end
+
+-- Warms each key's quad at preparation time so painting never builds
+-- one; already-cached quads reuse without constructing another.
+---@param keys string[] dense icon keys to warm
+---@return integer warmed number of key entries warmed
+function ItemIconAssetProvider:prepareIcons(keys)
+  assert(not self._released, "the icon provider is released")
+  local count = requireIconKeys(keys)
+  for _, iconKey in ipairs(keys) do
+    self:quadFor(iconKey)
+  end
+  return count
+end
+
 ---@param iconKey string
 ---@return { width: integer, height: integer }
 function ItemIconAssetProvider:dimensions(iconKey)

@@ -12,6 +12,7 @@
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local MenuInput = require("libs.ui.src.MenuInput")
 local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local MenuSession = require("libs.ui.src.MenuSession")
 local BerryPotsSurface = require("game.hgss.src.berrypots.BerryPotsSurface")
 local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextContract")
 
@@ -28,11 +29,9 @@ local BerryPotsTextContract = require("game.hgss.src.berrypots.BerryPotsTextCont
 ---@field _berryName fun(itemKey: string): string nut-name formatter for lease projections
 ---@field _session ApplicationPresentation owned presentation session
 ---@field _interaction MenuInteraction per-open capture and command owner
+---@field _menuSession MenuSession composed host/menu publication owner over _session and _interaction
 ---@field _commands table<string, unknown> the one executable command binding
 ---@field _assets table<string, unknown>? committed ready bundle
----@field _cachedPlan table<string, unknown>? published host plan retained for reuse
----@field _cachedPlanKey string? plan-relevant key behind the retained plan
----@field _cachedMeasurementKey string? measurement signature behind the retained plan
 ---@field _publishedStatus table<string, unknown>? last coherent published parent snapshot
 ---@field _initialEntered boolean true once the one initial entry catch-up has run
 ---@field _blocked boolean true while a changed projection awaits its ready bundle
@@ -154,6 +153,31 @@ end
 ---@field publishMode fun(mode: string)? modality publisher for the Bag route
 ---@field berryName fun(itemKey: string): string nut-name formatter for lease projections
 
+-- The menu token a host candidate carries, when it carries one.
+---@param plan table<string, unknown>
+---@return MenuSurface.Plan?
+local function menuSurfaceTokenOf(plan)
+  local content = plan.content
+  if type(content) ~= "table" then
+    return nil
+  end
+  return content.menuSurface --[[@as MenuSurface.Plan?]]
+end
+
+-- The desired interaction focus for one candidate view: the pot the
+-- selection stands on while pots own input, the focused row while
+-- the menu stands, and no focus otherwise.
+---@param candidateView table<string, unknown>
+---@return string? focusId
+local function desiredFocusId(candidateView)
+  if candidateView.phase == "idle" or candidateView.phase == "growth" or candidateView.phase == "watering" then
+    return "pot" .. (candidateView.selectedIndex or 0)
+  elseif candidateView.phase == "context" then
+    return "row" .. (candidateView.focusedRow or 0)
+  end
+  return nil
+end
+
 ---@param opts BerryPotsScreenState.Options
 ---@return BerryPotsScreenState
 function BerryPotsScreenState.new(opts)
@@ -200,11 +224,9 @@ function BerryPotsScreenState.new(opts)
     _berryName = opts.berryName,
     _session = nil,
     _interaction = nil,
+    _menuSession = nil,
     _commands = nil,
     _assets = nil,
-    _cachedPlan = nil,
-    _cachedPlanKey = nil,
-    _cachedMeasurementKey = nil,
     _publishedStatus = nil,
     _initialEntered = false,
     _blocked = false,
@@ -324,13 +346,22 @@ function BerryPotsScreenState.new(opts)
   self._commands = commands
   self._interaction = MenuInteraction.new({ commands = commands })
   self._session = ApplicationPresentation.new(BerryPotsSurface.defaults(commands))
+  local function stageKindsForMenuSession(view)
+    return BerryPotsSurface.stageKinds(view)
+  end
+  self._menuSession = MenuSession.new({
+    presentation = self._session,
+    interaction = self._interaction,
+    tokenOf = menuSurfaceTokenOf,
+    stageKinds = stageKindsForMenuSession,
+    focusId = desiredFocusId,
+  })
 
   local ok, err = pcall(function()
     self:_publishPreparing()
   end)
   if not ok then
-    self._interaction:publish(nil)
-    self._session:dispose()
+    self._menuSession:dispose()
     self._disposed = true
     error(err, 0)
   end
@@ -820,12 +851,10 @@ function BerryPotsScreenState:status()
   return status
 end
 
--- Drops the retained published plan so no stale plan can be reused
+-- Forgets the menu session memo so no stale plan can be reused
 -- after a failure or a cleared presentation.
 function BerryPotsScreenState:_clearCachedPlan()
-  self._cachedPlan = nil
-  self._cachedPlanKey = nil
-  self._cachedMeasurementKey = nil
+  self._menuSession:clearMemo()
 end
 
 -- The structural identity of one display measurement: its stable
@@ -898,99 +927,6 @@ local function planKeyFor(candidateStatus, measurementKey)
   return inputKey .. "|" .. controlKey .. "|" .. measurementKey
 end
 
--- The desired interaction focus for one candidate view: the pot the
--- selection stands on while pots own input, the focused row while
--- the menu stands, and no focus otherwise.
----@param plan table<string, unknown>
----@return MenuSurface.Plan?
-local function menuSurfaceTokenOf(plan)
-  local content = plan.content
-  if type(content) ~= "table" then
-    return nil
-  end
-  return content.menuSurface --[[@as MenuSurface.Plan?]]
-end
-
----@param candidateView table<string, unknown>
----@return string? focusId
-local function desiredFocusId(candidateView)
-  if candidateView.phase == "idle" or candidateView.phase == "growth" or candidateView.phase == "watering" then
-    return "pot" .. (candidateView.selectedIndex or 0)
-  elseif candidateView.phase == "context" then
-    return "row" .. (candidateView.focusedRow or 0)
-  end
-  return nil
-end
-
--- Stages one host plan and its menu publication for a candidate
--- status without adopting anything: the host candidate resolves
--- against the candidate view, and the menu publication is prepared
--- against the phases the candidate admits (a nil token clears).
--- When the plan-relevant inputs are unchanged since the retained
--- published plan adopted, that plan is reused whole: no host
--- preparation and no surface rebuild run, and the menu publication
--- is re-issued only when the interaction no longer holds the reused
--- token at the desired focus (a Bag excursion publishes nil, so the
--- return always resyncs). The retained plan updates only when a
--- freshly prepared host plan actually adopts.
----@param candidateStatus table<string, unknown>
----@return table<string, unknown> plan, fun(): table<string, unknown> adoptHost, fun(): MenuSurface.Plan? adoptMenu
-function BerryPotsScreenState:_preparePlan(candidateStatus)
-  local measurement = self._measureDisplay()
-  local measurementKey = measurementKeyFor(measurement)
-  local planKey = planKeyFor(candidateStatus, measurementKey)
-  local candidateView = candidateStatus.view
-  if
-    planKey ~= nil
-    and self._cachedPlan ~= nil
-    and self._cachedPlanKey == planKey
-    and self._cachedMeasurementKey == measurementKey
-    and type(candidateView) == "table"
-  then
-    local plan = assert(self._cachedPlan, "a cached menu plan is retained for reuse")
-    local token = menuSurfaceTokenOf(plan)
-    local focusId = desiredFocusId(candidateView)
-    local allowedKinds = BerryPotsSurface.stageKinds(candidateView)
-    local adoptedHost = false
-    local function adoptHost()
-      assert(not adoptedHost, "a prepared adoption is single-use")
-      adoptedHost = true
-      return plan
-    end
-    local adoptedMenu = false
-    local function adoptMenu()
-      assert(not adoptedMenu, "a prepared menu publication is single-use")
-      adoptedMenu = true
-      if self._interaction:plan() ~= token or self._interaction:focusId() ~= focusId then
-        local publish = self._interaction:preparePublish(token, { allowedKinds = allowedKinds, focusId = focusId })
-        return publish()
-      end
-      return token
-    end
-    return plan, adoptHost, adoptMenu
-  end
-  local plan, adoptHostPrepared = self._session:prepare(measurement, candidateStatus)
-  local token = menuSurfaceTokenOf(plan)
-  -- The published focus rides the candidate view so the interaction
-  -- focus and the screen selection can never drift apart.
-  local focusId = desiredFocusId(candidateView)
-  local adoptMenu = self._interaction:preparePublish(token, {
-    allowedKinds = BerryPotsSurface.stageKinds(candidateView),
-    focusId = focusId,
-  })
-  local adoptedHost = false
-  local function adoptHost()
-    assert(not adoptedHost, "a prepared adoption is single-use")
-    local adoptedPlan = adoptHostPrepared()
-    adoptedHost = true
-    self._cachedPlan = plan
-    self._cachedPlanKey = planKey
-    self._cachedMeasurementKey = measurementKey
-    return adoptedPlan
-  end
-  return plan, adoptHost, adoptMenu
-end
-
 -- Publishes the inactive preparing snapshot: current geometry, no
 -- assets, no commands, and no held pointer capture. The previously
 -- committed bundle stays leased privately.
@@ -1006,9 +942,9 @@ function BerryPotsScreenState:_publishPreparing()
     uiInput = self.uiInput,
     view = self:_view(),
   }
-  local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
-  adoptHost()
-  adoptMenu()
+  local measurement = self._measureDisplay()
+  local memoKey = planKeyFor(candidateStatus, measurementKeyFor(measurement))
+  local plan = self._menuSession:publish(measurement, candidateStatus, { memoKey = memoKey })
   candidateStatus.presentation = plan
   self._publishedStatus = candidateStatus
 end
@@ -1030,18 +966,30 @@ function BerryPotsScreenState:_publishReady(outcome)
   }
   local adopted = false
   local ok, failure = pcall(function()
-    local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
-    local retire = outcome.adopt()
-    adopted = true
-    adoptHost()
-    adoptMenu()
-    candidateStatus.presentation = plan
-    self._publishedStatus = candidateStatus
-    self._assets = assets
-    local retireFailure = retire()
-    if retireFailure ~= nil then
-      error(retireFailure, 0)
+    local measurement = self._measureDisplay()
+    local memoKey = planKeyFor(candidateStatus, measurementKeyFor(measurement))
+    local function adoptTrackedOutcome()
+      adopted = true
+      return outcome.adopt()
     end
+    local trackedOutcome = {
+      kind = "ready",
+      assets = assets,
+      adopt = adoptTrackedOutcome,
+    }
+    -- The session exposes the new snapshot after adopting both
+    -- sides and before retiring the previous bundle, so a
+    -- retirement failure can never leave the screen pointing at
+    -- the superseded generation.
+    local function publishCandidate(plan)
+      candidateStatus.presentation = plan
+      self._publishedStatus = candidateStatus
+      self._assets = assets
+    end
+    self._menuSession:publishWithAssets(measurement, candidateStatus, trackedOutcome, {
+      memoKey = memoKey,
+      onPublish = publishCandidate,
+    })
   end)
   if not ok then
     return false, tostring(failure), adopted
@@ -1070,9 +1018,9 @@ function BerryPotsScreenState:_publishStanding()
     candidateStatus.preparing = false
     candidateStatus.open = false
   end
-  local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
-  adoptHost()
-  adoptMenu()
+  local measurement = self._measureDisplay()
+  local memoKey = planKeyFor(candidateStatus, measurementKeyFor(measurement))
+  local plan = self._menuSession:publish(measurement, candidateStatus, { memoKey = memoKey })
   candidateStatus.presentation = plan
   self._publishedStatus = candidateStatus
 end
@@ -1094,9 +1042,9 @@ function BerryPotsScreenState:_publishFailed()
       view = self:_view(),
       preparationError = self._preparationError,
     }
-    local plan, adoptHost, adoptMenu = self:_preparePlan(candidateStatus)
-    adoptHost()
-    adoptMenu()
+    local measurement = self._measureDisplay()
+    local memoKey = planKeyFor(candidateStatus, measurementKeyFor(measurement))
+    local plan = self._menuSession:publish(measurement, candidateStatus, { memoKey = memoKey })
     candidateStatus.presentation = plan
     self._publishedStatus = candidateStatus
     self._assets = nil
@@ -2065,10 +2013,11 @@ function BerryPotsScreenState:cancelPointerCapture()
 end
 
 -- Idempotent release of the per-open lifetime: the Bag child, the
--- interaction, the session, and the lease release exactly once in
--- every phase; a pending result or uncommitted harvest is discarded
--- and only this screen's watering cue stops. On the Bag route only, a
--- result the owner already took publishes the shared modality here.
+-- menu session (interaction and host session alike), and the lease
+-- release exactly once in every phase; a pending result or
+-- uncommitted harvest is discarded and only this screen's watering
+-- cue stops. On the Bag route only, a result the owner already took
+-- publishes the shared modality here.
 ---@return string? first cleanup failure
 function BerryPotsScreenState:dispose()
   if self._disposed then
@@ -2101,11 +2050,8 @@ function BerryPotsScreenState:dispose()
   track("watering cue stop", function()
     self:_stopWaterCue()
   end)
-  track("interaction publish", function()
-    return self._interaction:publish(nil)
-  end)
-  track("session dispose", function()
-    return self._session:dispose()
+  track("menu session dispose", function()
+    return self._menuSession:dispose()
   end)
   local leaseFailure = self:_releaseLease()
   if leaseFailure ~= nil then

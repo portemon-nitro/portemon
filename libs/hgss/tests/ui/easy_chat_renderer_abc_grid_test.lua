@@ -80,8 +80,7 @@ local function manifestDouble()
     "listArrowDown",
   }) do
     sequences[role] = {
-      playMode = "forward_loop",
-      loopStartFrameIdx = 0,
+      direction = "forward", playback = "loop", loopFrom = 1,
       frames = {
         {
           image = "assets/generated/easy-chat/test-" .. role .. ".g4im",
@@ -89,7 +88,7 @@ local function manifestDouble()
           height = 8,
           offsetX = 0,
           offsetY = 0,
-          duration = 4,
+          durationTicks = 4,
         },
       },
     }
@@ -118,7 +117,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v4", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double

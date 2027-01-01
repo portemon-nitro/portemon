@@ -1532,9 +1532,9 @@ function T.tests.a_late_growth_effect_starts_at_its_own_age()
   screen:dispose()
 end
 
--- The renderer samples each growth effect at its own task age
--- (30Hz to 60Hz doubled), regardless of any screen-global clock the
--- view still carries.
+-- The renderer samples each growth effect at its own task age,
+-- regardless of any screen-global clock the view still carries;
+-- the prepared clip's elapsed scale doubles it inside sample.
 function T.tests.the_renderer_samples_each_growth_effect_at_its_own_age()
   local Surface = require("game.hgss.src.berrypots.BerryPotsSurface")
   local ink = {
@@ -1630,7 +1630,7 @@ function T.tests.the_renderer_samples_each_growth_effect_at_its_own_age()
   }
   renderer:drawPair(graphics, { view = view, assets = assets }, plan)
   Assert.equal(#effectDraws, 1, "the one active effect draws once")
-  Assert.equal(effectDraws[1].ticks, 6, "the effect samples at its own age doubled, not the screen clock")
+  Assert.equal(effectDraws[1].ticks, 3, "the effect samples at its own age, not the screen clock")
   Assert.equal(effectDraws[1].x, 81, "the effect draws at its pot anchor")
   Assert.equal(effectDraws[1].y, 88, "the effect draws at the effect anchor height")
 end
@@ -1762,6 +1762,10 @@ end
 
 -- Counts fresh host preparations and menu publications at the two
 -- seams the publication memoization must skip on unchanged ticks.
+-- A menu publication counts only when its adoption actually
+-- changes the held token: the memo resync may re-prepare (and
+-- re-adopt) the identical token through the interaction's own
+-- fast path, which is a reuse, not a republication.
 ---@param screen table
 ---@return { host: integer, menu: integer } counters
 local function countPublications(screen)
@@ -1772,9 +1776,16 @@ local function countPublications(screen)
     return sessionPrepare(self, ...)
   end
   local interactionPrepare = screen._interaction.preparePublish
-  screen._interaction.preparePublish = function(self, ...)
-    counters.menu = counters.menu + 1
-    return interactionPrepare(self, ...)
+  screen._interaction.preparePublish = function(self, plan, opts)
+    local adopt = interactionPrepare(self, plan, opts)
+    return function()
+      local heldBefore = self:plan()
+      local result = adopt()
+      if self:plan() ~= heldBefore then
+        counters.menu = counters.menu + 1
+      end
+      return result
+    end
   end
   return counters
 end
@@ -1793,7 +1804,7 @@ function T.tests.unchanged_ready_ticks_reuse_the_published_plan()
   Assert.equal(presentationOf(screen), plan, "unchanged ticks keep the exact host plan")
   Assert.equal(menuTokenOf(screen), token, "unchanged ticks keep the exact menu token")
   Assert.equal(screen._interaction:plan(), token, "the interaction still holds the reused token")
-  Assert.equal(screen._cachedPlan, plan, "the retained plan is the published plan")
+  Assert.equal(screen._menuSession._memoPlan, plan, "the retained plan is the published plan")
   Assert.equal(counters.host, 0, "no host plan is rebuilt on unchanged ticks")
   Assert.equal(counters.menu, 0, "no menu publication is re-issued on unchanged ticks")
   Assert.isTrue(
@@ -1944,7 +1955,7 @@ function T.tests.a_failed_preparation_never_reuses_the_stale_plan()
   Assert.notNil(Drive.preparationErrorOf(screen), "the failure surfaces its diagnostic")
   Assert.isTrue(presentationOf(screen) ~= idlePlan, "the failed snapshot does not stand the idle plan")
   Assert.isTrue(menuTokenOf(screen) ~= idleToken, "the failed snapshot does not stand the idle token")
-  Assert.isTrue(screen._cachedPlan ~= idlePlan, "no stale idle plan is retained after the failure")
+  Assert.isTrue(screen._menuSession._memoPlan ~= idlePlan, "no stale idle plan is retained after the failure")
   Assert.equal(screen._interaction:plan(), menuTokenOf(screen), "the interaction holds the failed token")
   Drive.step(screen, 2)
   Assert.isTrue(presentationOf(screen) ~= idlePlan, "failed ticks never resurrect the idle plan")
